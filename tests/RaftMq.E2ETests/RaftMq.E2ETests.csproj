@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    End-to-end tests that need Docker (Testcontainers). Run locally only:
+      dotnet test (from tests/RaftMq.E2ETests)
+    CI excludes this project; see .github/workflows/ci.yml.
+  -->
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/RaftMq.Transport.RabbitMQ/RaftMq.Transport.RabbitMQ.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Testcontainers.RabbitMq" />
+  </ItemGroup>
+
+</Project>

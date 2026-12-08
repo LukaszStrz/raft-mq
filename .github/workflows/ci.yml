@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  build-test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore RaftMq.slnx
+
+      # Builds everything, E2E tests included, so they keep compiling.
+      - name: Build
+        run: dotnet build RaftMq.slnx --configuration Release --no-restore
+
+      # RaftMq.CI.slnf leaves out the Docker-based E2E tests, which run locally only.
+      - name: Test
+        run: >
+          dotnet test --solution RaftMq.CI.slnf
+          --configuration Release --no-build
+          --filter-not-trait "Category=E2E"
+          --report-trx
+          --coverage --coverage-output-format cobertura
+          --results-directory "${{ github.workspace }}/artifacts/test-results"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ matrix.os }}
+          path: artifacts/test-results/
+          if-no-files-found: warn
+
+      - name: Pack
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            suffix="pr.${{ github.event.pull_request.number }}.${{ github.run_number }}"
+          else
+            suffix="ci.${{ github.run_number }}"
+          fi
+          dotnet pack RaftMq.CI.slnf --configuration Release --no-build \
+            --output artifacts/packages --version-suffix "$suffix"
+
+      - name: Upload packages
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: artifacts/packages/
+          if-no-files-found: error

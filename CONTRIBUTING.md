@@ -10,7 +10,17 @@ Thank you for your interest in contributing to `raft-mq`!
 ## Development Setup
 
 - **Line endings & formatting:** This repository enforces `LF` line endings across platforms via [`.gitattributes`](.gitattributes) and [`.editorconfig`](.editorconfig) (with `CRLF` reserved for `.sln`, `.cmd`, and `.bat`). Ensure your editor respects `.editorconfig`.
-- **.NET SDK:** Once the solution skeleton lands, the required .NET SDK version will be pinned in `global.json`.
+- **.NET SDK:** The required SDK is pinned in [`global.json`](global.json) (.NET 11). Libraries target `net10.0` (LTS) and `net11.0`; tests run on `net11.0`.
+- **Build and test:**
+  ```sh
+  dotnet build RaftMq.slnx
+  dotnet test --solution RaftMq.CI.slnf     # unit and integration tests, as CI runs them
+  ```
+- **End-to-end tests** in `tests/RaftMq.E2ETests` use [Testcontainers](https://dotnet.testcontainers.org/) and need a running Docker engine. CI does not run them; run them locally with:
+  ```sh
+  dotnet test --project tests/RaftMq.E2ETests
+  ```
+  Mark every E2E test class with `[Trait("Category", "E2E")]`, and add any new CI-safe test project to `RaftMq.CI.slnf`.
 
 ## Pull Request Workflow
 
