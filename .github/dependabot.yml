@@ -10,3 +10,19 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    labels:
+      - "type: dependencies"
+    groups:
+      testing:
+        patterns:
+          - "xunit*"
+          - "Microsoft.Testing.*"
+          - "Testcontainers*"
+      runtime:
+        patterns:
+          - "*"

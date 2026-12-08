@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>RaftMq.Transport.RabbitMQ</RootNamespace>
+    <PackageId>RaftMq.Transport.RabbitMQ</PackageId>
+    <Description>RabbitMQ transport plugin for raft-mq.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../RaftMq.Core/RaftMq.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="RabbitMQ.Client" />
+  </ItemGroup>
+
+</Project>
