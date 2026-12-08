@@ -1,0 +1,10 @@
+{
+  "solution": {
+    "path": "RaftMq.slnx",
+    "projects": [
+      "src/RaftMq.Core/RaftMq.Core.csproj",
+      "src/RaftMq.Transport.RabbitMQ/RaftMq.Transport.RabbitMQ.csproj",
+      "tests/RaftMq.Core.Tests/RaftMq.Core.Tests.csproj"
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>RaftMq</RootNamespace>
+    <PackageId>RaftMq.Core</PackageId>
+    <Description>Raft consensus engine for .NET that communicates through a message queue instead of direct node-to-node connections.</Description>
+  </PropertyGroup>
+
+</Project>

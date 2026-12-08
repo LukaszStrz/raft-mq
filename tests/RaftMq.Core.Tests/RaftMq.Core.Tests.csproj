@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/RaftMq.Core/RaftMq.Core.csproj" />
+    <ProjectReference Include="../../src/RaftMq.Transport.RabbitMQ/RaftMq.Transport.RabbitMQ.csproj" />
+  </ItemGroup>
+
+</Project>

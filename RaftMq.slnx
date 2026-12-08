@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+  </Folder>
+  <Folder Name="/src/">
+    <File Path="src/Directory.Build.props" />
+    <Project Path="src/RaftMq.Core/RaftMq.Core.csproj" />
+    <Project Path="src/RaftMq.Transport.RabbitMQ/RaftMq.Transport.RabbitMQ.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <File Path="tests/Directory.Build.props" />
+    <Project Path="tests/RaftMq.Core.Tests/RaftMq.Core.Tests.csproj" />
+    <Project Path="tests/RaftMq.E2ETests/RaftMq.E2ETests.csproj" />
+  </Folder>
+</Solution>
