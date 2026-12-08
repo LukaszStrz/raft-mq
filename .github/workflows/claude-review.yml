@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   review:
-    # Secrets are not available to forks or Dependabot, and drafts are not ready for review.
+    # Forks and Dependabot cannot mint the OIDC token used for Claude API auth,
+    # and drafts are not ready for review.
     if: >
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -32,7 +33,13 @@ jobs:
       - name: Review with Claude
         uses: anthropics/claude-code-action@v1
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Keyless auth via Anthropic Workload Identity Federation: the job's GitHub
+          # OIDC token (id-token: write) is exchanged for a short-lived access token.
+          # These IDs are identifiers, not secrets.
+          anthropic_federation_rule_id: fdrl_016BAq6nM9xuSMvHzGfbshv7
+          anthropic_organization_id: db4f3781-bed2-4ac5-bd0e-e49e0d8decb3
+          anthropic_service_account_id: svac_01GvhRZxz2bt5KJgFLUUcxda
+          anthropic_workspace_id: wrkspc_018YctfdHgnywQazTbHh3vFV
           track_progress: true
           prompt: |
             REPO: ${{ github.repository }}
