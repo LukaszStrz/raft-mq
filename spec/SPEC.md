@@ -26,7 +26,7 @@ replicated, strongly consistent state machine with nothing more than broker cred
 
 ### User stories (V1)
 
-1. As a developer, I add the `RaftMq` and `RaftMq.RabbitMq` packages, give the node a cluster name
+1. As a developer, I add the `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` packages, give the node a cluster name
    and RabbitMQ connection settings, and N instances of my service form one Raft cluster without
    any peer list.
 2. As a developer, I implement `IStateMachine`, submit commands with `ProposeAsync`, and every
@@ -349,9 +349,9 @@ under `spec/` if this document grows too large; for V1 this single spec is the s
 
 ## Tech Stack
 
-- **.NET 11** (released 2026-11-10, STS) and **C# 15**. **[GUESS]** Library packages
-  multi-target `net10.0;net11.0` so consumers on the current LTS can use them; samples and tests
-  target `net11.0` only (Q-1).
+- **.NET 11** (released 2026-11-10, STS) and **C# 15**. Library packages
+  multi-target `net10.0;net11.0` so consumers on the current LTS can use them (already set up this
+  way in the solution skeleton); samples and tests target `net11.0` only (Q-1).
 - SDK pinned in `global.json` (`rollForward: latestFeature`).
 - Central Package Management (`Directory.Packages.props`), shared `Directory.Build.props`
   (nullable enabled, warnings as errors, analyzers at `latest-recommended`, deterministic builds,
@@ -369,47 +369,49 @@ under `spec/` if this document grows too large; for V1 this single spec is the s
 ```bash
 dotnet restore
 dotnet build -c Release
-dotnet test -c Release --filter "Category!=E2E"           # what CI runs
-dotnet test -c Release --filter "Category=E2E"            # local only, needs Docker
+dotnet test --solution RaftMq.CI.slnf -c Release        # what CI runs (excludes E2E)
+dotnet test --project tests/RaftMq.E2ETests -c Release   # local only, needs Docker
 dotnet pack -c Release -o artifacts/packages
 dotnet format --verify-no-changes                          # lint
 docker compose -f samples/docker-compose.yml up -d         # RabbitMQ for the sample
 dotnet run --project samples/RaftMq.Samples.Dashboard
 ```
 
-**[GUESS]** The final filter syntax depends on whether the solution runs on Microsoft.Testing.Platform
-(xUnit v3 default) or VSTest; the skeleton PR decides it and this section follows.
+Matches the solution skeleton (PR #6): SDK 11.0.100 pinned in `global.json`, Microsoft.Testing.Platform
+as the test runner, and CI testing through `RaftMq.CI.slnf`, which leaves out the E2E project.
 
 ## Project Structure
 
 ```
-raft-mq.slnx                         solution (new XML format)
+RaftMq.slnx                           solution (new XML format)
+RaftMq.CI.slnf                        solution filter CI tests through (no E2E project)
 global.json, Directory.Build.props, Directory.Packages.props
 src/
-  RaftMq/                            core: engine, membership, storage, hosting, InMemory transport
-  RaftMq.RabbitMq/                   RabbitMQ transport plugin
+  RaftMq.Core/                        core: engine, membership, storage, hosting, InMemory transport
+  RaftMq.Transport.RabbitMQ/          RabbitMQ transport plugin
 tests/
-  RaftMq.Tests/                      unit + deterministic simulation tests (CI)
-  RaftMq.IntegrationTests/           multi-node clusters over InMemory transport (CI)
-  RaftMq.Transport.Conformance/      shared ITransport contract tests (library, not a test run)
-  RaftMq.RabbitMq.Tests/             plugin unit tests + conformance against RabbitMQ (see Testing)
-  RaftMq.E2ETests/                   Testcontainers, real RabbitMQ, Category=E2E (local only)
+  RaftMq.Core.Tests/                  unit + deterministic simulation tests (CI)
+  RaftMq.IntegrationTests/            multi-node clusters over InMemory transport (CI)
+  RaftMq.Transport.Conformance/       shared ITransport contract tests (library, not a test run)
+  RaftMq.Transport.RabbitMQ.Tests/    plugin unit tests + conformance against RabbitMQ (see Testing)
+  RaftMq.E2ETests/                    Testcontainers, real RabbitMQ (local only, not in RaftMq.CI.slnf)
 samples/
-  docker-compose.yml                 RabbitMQ with management UI
-  RaftMq.Samples.Node/               worker process: one Raft node + KeyValueStateMachine
-  RaftMq.Samples.Dashboard/          web dashboard: spawn/stop/kill nodes, live cluster view
-spec/                                this spec, later module specs
-docs/                                user docs (getting started, plugin authoring, protocol)
+  docker-compose.yml                  RabbitMQ with management UI
+  RaftMq.Samples.Node/                worker process: one Raft node + KeyValueStateMachine
+  RaftMq.Samples.Dashboard/           web dashboard: spawn/stop/kill nodes, live cluster view
+spec/                                 this spec, later module specs
+docs/                                 user docs (getting started, plugin authoring, protocol)
 ```
 
 **[GUESS]** The InMemory transport lives inside the core package (it is small, useful for users'
-own tests, and keeps the package count down) rather than a separate `RaftMq.InMemory` package.
-Future plugins follow `RaftMq.<Broker>` (e.g. `RaftMq.Kafka`). Names must match the solution
-skeleton being set up in parallel; if they differ, this section follows whichever lands first.
+own tests, and keeps the package count down) rather than a separate `RaftMq.Transport.InMemory` package.
+Future plugins follow `RaftMq.Transport.<Broker>` (e.g. `RaftMq.Transport.Kafka`), matching the
+solution skeleton (PR #6). `RaftMq.IntegrationTests`, `RaftMq.Transport.Conformance`,
+`RaftMq.Transport.RabbitMQ.Tests` and the sample projects are new and get added as the work starts.
 
 ### NuGet packaging
 
-- Package ids `RaftMq` and `RaftMq.RabbitMq` (**[GUESS]**, availability on nuget.org not yet
+- Package ids `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` (**[GUESS]**, availability on nuget.org not yet
   checked; Q-8).
 - Versioning from git tags (`v1.2.3`) via MinVer **[GUESS]**; pre-releases `-alpha.N` until the
   success criteria below are met.
@@ -450,13 +452,13 @@ internal sealed partial class RaftStateMachine
 
 | Level | Project | Runs in | What it proves |
 |---|---|---|---|
-| Unit | `RaftMq.Tests` | CI | Engine transitions per Raft rule, envelope/serializer, options validation, discovery state machine |
-| Deterministic simulation | `RaftMq.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost. A failing seed is printed and replayable. |
+| Unit | `RaftMq.Core.Tests` | CI | Engine transitions per Raft rule, envelope/serializer, options validation, discovery state machine |
+| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost. A failing seed is printed and replayable. |
 | Integration | `RaftMq.IntegrationTests` | CI | Real hosted nodes (DI, hosted service, file storage in temp dirs) over InMemory transport: bootstrap modes, auto-join, graceful leave, stale removal, leader transfer, snapshot install. |
 | Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI for InMemory; RabbitMQ see Q-4 | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect). |
-| E2E | `RaftMq.E2ETests` | Local only (`Category=E2E`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
+| E2E | `RaftMq.E2ETests` | Local only (excluded from `RaftMq.CI.slnf`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
 
-Coverage target **[GUESS]**: 85 % line coverage on `RaftMq` core reported in CI, not a hard gate
+Coverage target **[GUESS]**: 85 % line coverage on `RaftMq.Core` reported in CI, not a hard gate
 until the engine stabilizes. The `.gitignore` already anticipates Stryker; mutation testing on the
 engine runs nightly or on demand, not per PR.
 
@@ -485,7 +487,7 @@ but slower and needs the Docker socket; deferred (Q-9).
 
 ## Boundaries
 
-- **Always:** keep the core broker-agnostic (no broker types in `RaftMq`); route every membership
+- **Always:** keep the core broker-agnostic (no broker types in `RaftMq.Core`); route every membership
   change through the Raft log; add or update a simulation invariant when fixing a consensus bug;
   run unit + integration tests before pushing; update this spec before changing a behavior it
   defines.
@@ -510,7 +512,7 @@ but slower and needs the Docker socket; deferred (Q-9).
    bug found was turned into a fixed-seed regression test.
 6. Throughput baseline is measured and published in docs (proposals/s and p99 commit latency, 3
    nodes, local RabbitMQ). **[GUESS]** No hard target for V1.
-7. `RaftMq` and `RaftMq.RabbitMq` are published to nuget.org as pre-release with README, symbols
+7. `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` are published to nuget.org as pre-release with README, symbols
    and SourceLink; the getting-started doc works copy-paste.
 8. The sample dashboard can spawn, kill, pause and stop nodes and shows the resulting elections
    and membership changes live.
@@ -554,7 +556,7 @@ but slower and needs the Docker socket; deferred (Q-9).
 7. **Q-7 What "message queue library" means.** The repo description says "Raft consensus and
    message queue library". Is the MQ part only the transport (as this spec assumes), or should V1
    also offer a replicated queue / work-distribution primitive to applications?
-8. **Q-8 Package ids.** `RaftMq` / `RaftMq.RabbitMq`, or a prefix such as `LukaszStrz.RaftMq.*`
+8. **Q-8 Package ids.** `RaftMq.Core` / `RaftMq.Transport.RabbitMQ`, or a prefix such as `LukaszStrz.RaftMq.*`
    (reserved-prefix friendly)? Needs a nuget.org availability check.
 9. **Q-9 Sample node isolation.** Child processes (recommended) or Docker containers per node?
 10. **Q-10 Mixed versions.** Should V1 support rolling upgrades across protocol versions, or is
