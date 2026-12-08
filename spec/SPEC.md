@@ -1,0 +1,561 @@
+# Spec: raft-mq — V1
+
+Status: **draft** (2026-12-08). Not yet approved. Items marked **[GUESS]** are assumptions made
+by the author that need confirmation; numbered **Q-n** items are collected under
+[Open Questions](#open-questions).
+
+## Objective
+
+raft-mq is a .NET library that runs the Raft consensus algorithm with a **message broker as the
+only network transport**. Nodes never open connections to each other; every Raft RPC, every
+discovery announcement and every heartbeat travels through a broker (RabbitMQ first, Kafka and
+others via plugins).
+
+Why this matters: most Raft implementations need every node to know and reach every other node's
+address (static peer lists, open ports, service discovery, mTLS between peers). Many .NET shops
+already run a broker that every service can reach. raft-mq lets them get leader election and a
+replicated, strongly consistent state machine with nothing more than broker credentials.
+
+### Users
+
+- **Application developer** who needs leader election, a distributed lock, or a small replicated
+  state (config, job ownership, sequence numbers) across N instances of a service and already has a
+  broker.
+- **Plugin author** who wants to add support for another broker.
+- **Evaluator** who runs the sample app to see the cluster form, elect, fail over and resize.
+
+### User stories (V1)
+
+1. As a developer, I add the `RaftMq` and `RaftMq.RabbitMq` packages, give the node a cluster name
+   and RabbitMQ connection settings, and N instances of my service form one Raft cluster without
+   any peer list.
+2. As a developer, I implement `IStateMachine`, submit commands with `ProposeAsync`, and every
+   node applies committed commands in the same order.
+3. As a developer, I subscribe to leadership changes (`IsLeader`, `LeaderChanged`) to run
+   leader-only work.
+4. As an operator, I start a new instance and it joins the running cluster automatically; I stop
+   one gracefully and it leaves; I kill one and the cluster removes it after a timeout and keeps
+   serving as long as a majority remains.
+5. As an evaluator, I run `docker compose up` for RabbitMQ, start the sample dashboard, spawn and
+   kill nodes from the browser, and watch roles, terms, log indexes and membership change live.
+
+## Concepts and architecture
+
+### Layers
+
+```
+┌───────────────────────────────────────────────────────────┐
+│ Application: IStateMachine, ProposeAsync, LeaderChanged   │
+├───────────────────────────────────────────────────────────┤
+│ RaftMq (core)                                             │
+│   Raft engine (election, replication, commit, snapshots)  │
+│   Membership manager (learners, single-server changes)    │
+│   Discovery (announce / heartbeat / stale detection)      │
+│   Storage abstraction (log, term/vote, snapshots)         │
+│   Serialization + message envelope                        │
+├───────────────────────────────────────────────────────────┤
+│ ITransport  (the only thing a broker plugin implements)   │
+├──────────────┬───────────────┬────────────────────────────┤
+│ InMemory     │ RabbitMq      │ Kafka (post-V1, see Q-2)   │
+└──────────────┴───────────────┴────────────────────────────┘
+```
+
+The core is broker-agnostic. A plugin only moves opaque byte payloads between logical addresses;
+it never interprets Raft messages.
+
+### Why a broker is a valid Raft transport
+
+Raft is designed for an unreliable network: messages may be lost, duplicated, delayed or
+reordered, and correctness never depends on delivery. The engine therefore asks very little of the
+broker:
+
+- **At-most-once is enough.** No acknowledgements, no redelivery, no persistence of RPC messages.
+  Retries are Raft's own (heartbeats and re-sent AppendEntries).
+- **Stale messages are worthless.** RPC messages carry a short TTL (default 2 × election timeout)
+  so a node returning from a pause is not flooded with an old backlog.
+- **No ordering guarantee is relied on.** Every message carries term and index; the engine
+  discards anything stale.
+- **Latency is higher than direct TCP** (a broker hop each way). Default timings are scaled for
+  that; see [Timing](#timing).
+
+### Transport contract
+
+```csharp
+public interface ITransport : IAsyncDisposable
+{
+    // Start receiving messages addressed to this node and broadcasts for this cluster.
+    Task StartAsync(TransportContext context, CancellationToken ct);
+
+    // Point-to-point: Raft RPCs and their responses.
+    ValueTask SendAsync(NodeId to, ReadOnlyMemory<byte> payload, CancellationToken ct);
+
+    // Cluster-wide: discovery announcements and heartbeats.
+    ValueTask BroadcastAsync(ReadOnlyMemory<byte> payload, CancellationToken ct);
+
+    // Optional capabilities (see Bootstrap). Null when the broker has no such primitive.
+    IBootstrapLock? BootstrapLock { get; }
+}
+
+public sealed record TransportContext(
+    string ClusterName,
+    NodeId Self,
+    Func<InboundMessage, ValueTask> OnMessage);
+```
+
+Contract rules for every plugin (enforced by a shared conformance test suite, see Testing):
+
+- Messages sent to a node are delivered only to that node; broadcasts reach every live node of
+  the same cluster, including the sender (the sender filters itself out).
+- Clusters with different `ClusterName` on the same broker never see each other's traffic.
+- Losing messages, duplicating them, or delivering them late is allowed. Delivering a message to
+  the wrong node or the wrong cluster is not.
+- `SendAsync` and `BroadcastAsync` never block on the remote side; back-pressure surfaces as a
+  dropped message plus a metric, not as an exception into the engine.
+- A broker disconnect must be retried by the plugin with backoff; the engine sees it only as
+  silence (and a `TransportState` health signal).
+
+### RabbitMQ mapping (V1 plugin)
+
+| Logical | RabbitMQ object | Properties |
+|---|---|---|
+| Node inbox | queue `raftmq.{cluster}.node.{nodeId}` | non-durable, exclusive, auto-delete, `x-message-ttl` |
+| Point-to-point | direct exchange `raftmq.{cluster}.rpc`, routing key = nodeId | non-durable |
+| Broadcast | fanout exchange `raftmq.{cluster}.control`, bound to every inbox | non-durable |
+| Bootstrap lock | exclusive queue `raftmq.{cluster}.bootstrap` | exclusive declare is atomic per broker |
+
+Messages are published without publisher confirms and without `mandatory`; consumers use
+auto-ack. Using one inbox for both channels keeps one consumer per node. **[GUESS]** One
+connection and two channels per node (publish / consume) are enough for V1.
+
+### Message envelope
+
+Every payload on the wire is an envelope:
+
+| Field | Purpose |
+|---|---|
+| `v` | Protocol version (starts at 1). Unknown major version → drop and log once. |
+| `cluster` | Cluster name, checked defensively even though topology already isolates clusters. |
+| `from`, `to` | NodeIds (`to` empty for broadcast). |
+| `type` | `RequestVote`, `RequestVoteResult`, `AppendEntries`, `AppendEntriesResult`, `InstallSnapshot`, `InstallSnapshotResult`, `TimeoutNow`, `Announce`, `Heartbeat`, `Leave`, `ForwardProposal`, `ForwardProposalResult`. |
+| `term` | Sender's current term. |
+| `body` | Type-specific body. |
+
+Serialization is pluggable (`IMessageSerializer`). Default: **[GUESS]** MessagePack-CSharp
+(compact binary, fast). Alternative default: System.Text.Json with source generation, which has no
+third-party dependency but is larger on the wire (Q-5). Application commands and snapshots are
+opaque `byte[]` to the engine; the application serializes them.
+
+Messages larger than the transport's `MaxMessageSize` (RabbitMQ default 128 MiB, Kafka default
+1 MiB) are split: AppendEntries batches are capped by size, and snapshots are sent in chunks
+(`InstallSnapshot` with offset/done, as in the Raft paper).
+
+## Raft engine
+
+Implements the Raft paper (Ongaro & Ousterhout, 2014) and the single-server membership change
+from Ongaro's dissertation (§4). V1 features:
+
+- Leader election with randomized timeouts and **PreVote** (dissertation §9.6), so a node that
+  was partitioned away does not disrupt the cluster when it returns. PreVote matters more here than
+  usual because broker hiccups look like partitions.
+- **CheckQuorum**: a leader that has not heard from a majority within an election timeout steps
+  down.
+- Log replication with batching and pipelining limits, commit on majority, apply in order.
+- Snapshots: application-driven via `IStateMachine.CreateSnapshotAsync`, triggered by log size
+  (configurable entry count / byte threshold); log compaction after snapshot.
+- Leadership transfer (`TimeoutNow`) used on graceful leader shutdown.
+- Proposals on a follower are forwarded to the known leader (`ForwardProposal`), or fail with
+  `NotLeaderException` carrying the leader id if forwarding is disabled or the leader is unknown.
+- Reads: V1 offers **local reads** of the applied state (possibly stale) plus
+  `ReadBarrierAsync()`, which confirms leadership with a quorum heartbeat round and waits until the
+  local state has applied up to the leader's commit index at that time (the ReadIndex scheme). No
+  lease reads in V1 (clock assumptions).
+
+The engine is single-threaded per node (one actor loop over a `Channel<T>` of inputs: inbound
+messages, timer ticks, proposals). Time comes from `TimeProvider` so tests can control it.
+
+### Public API sketch
+
+```csharp
+builder.Services
+    .AddRaftMq(o =>
+    {
+        o.ClusterName = "orders";
+        o.NodeId = NodeId.FromEnvironmentOrNew(); // stable across restarts when storage persists it
+        o.Bootstrap = BootstrapMode.ExpectInitialMembers(3);
+    })
+    .UseRabbitMq(r => r.ConnectionString = "amqp://guest:guest@localhost:5672")
+    .UseFileStorage("/var/lib/orders/raft")
+    .UseStateMachine<OrdersStateMachine>();
+
+public interface IStateMachine
+{
+    ValueTask<ReadOnlyMemory<byte>> ApplyAsync(LogEntry entry, CancellationToken ct);
+    ValueTask CreateSnapshotAsync(Stream destination, CancellationToken ct);
+    ValueTask RestoreSnapshotAsync(Stream source, CancellationToken ct);
+}
+
+public interface IRaftNode
+{
+    NodeId Id { get; }
+    RaftRole Role { get; }          // Follower, PreCandidate, Candidate, Leader, Learner
+    NodeId? LeaderId { get; }
+    long Term { get; }
+    ClusterConfiguration Configuration { get; }
+    bool IsLeader { get; }
+
+    Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, CancellationToken ct);
+    Task ReadBarrierAsync(CancellationToken ct);
+    Task LeaveAsync(CancellationToken ct);  // graceful removal, also run on host shutdown
+
+    event EventHandler<LeaderChangedEventArgs>? LeaderChanged;
+    event EventHandler<RoleChangedEventArgs>? RoleChanged;
+    event EventHandler<MembershipChangedEventArgs>? MembershipChanged;
+}
+```
+
+Integrates with `Microsoft.Extensions.Hosting` (node runs as an `IHostedService`),
+`Microsoft.Extensions.Options` and `Microsoft.Extensions.Logging`. A non-DI builder
+(`RaftNodeBuilder`) exists for console tools and tests.
+
+A ready-made `KeyValueStateMachine` ships in the core package for demos, tests, and simple use.
+**[GUESS]** It is useful enough to ship rather than keep in the sample (Q-7).
+
+### Storage
+
+`IRaftStorage` persists current term, voted-for, log entries and the latest snapshot. Raft's
+safety depends on these surviving a restart.
+
+- `InMemoryStorage`: for tests and the sample. A node using it must rejoin as a **new** node
+  (new NodeId) after a restart, because it forgot its vote. The engine enforces this: in-memory
+  storage forces a fresh NodeId on every start.
+- `FileStorage`: append-only segment files plus a small metadata file, `fsync` on term/vote change
+  and before acknowledging AppendEntries (configurable `FlushMode` for people who accept the risk).
+
+Other backends (SQLite, RocksDB) are out of scope for V1.
+
+## Discovery and membership
+
+Discovery tells the cluster which nodes **exist**. Membership is the Raft configuration, which
+decides who **votes**. Discovery never changes votes directly; it only feeds the leader, which
+changes membership through the Raft log. This keeps auto-discovery from ever breaking Raft safety.
+
+### Node lifecycle
+
+```
+start ─► Discovering ─► (bootstrap or join) ─► Learner ─► Voter ─► Leaving ─► stopped
+                                                  ▲                    │
+                                                  └── stale: removed ◄─┘ (by leader)
+```
+
+1. **Announce.** On start a node broadcasts `Announce {nodeId, version, startedAt, metadata}` on
+   the control channel and then sends a `Heartbeat` every `DiscoveryHeartbeatInterval`
+   (default 1 s). Metadata is free-form key/values from the app (e.g. host, zone).
+2. **Join.** A leader that sees an `Announce` or `Heartbeat` from an unknown node appends a
+   configuration entry adding it as a **learner** (non-voting). The learner receives log entries
+   or a snapshot.
+3. **Promote.** When the learner's match index is within `PromotionLag` entries of the commit
+   index (default 100) for one full election timeout, the leader appends an entry promoting it to
+   voter.
+4. **Graceful leave.** `LeaveAsync` (and host shutdown) broadcasts `Leave`. If the node is leader
+   it first transfers leadership. The leader removes the node via the log; the leaving node waits
+   (bounded by `LeaveTimeout`) for that entry to commit before stopping.
+5. **Stale removal.** The leader tracks the last time it heard from each member (discovery
+   heartbeat or any Raft response). A voter silent for `StaleNodeTimeout` (default 30 s, must be
+   ≫ election timeout) is demoted to learner; a learner silent for the same timeout is removed.
+   Demoting first means a node that comes back quickly re-promotes without a snapshot.
+
+Rules that keep this safe:
+
+- **One configuration change at a time.** The leader never appends a new configuration entry
+  until the previous one is committed (single-server changes, dissertation §4.1, including the
+  fix of committing a no-op entry in the new term before any configuration change).
+- **Minimum size floor.** Auto-removal never takes the voter count below `MinVoters`
+  (default 3, or the initial size if smaller). Below the floor, stale nodes stay as voters and the
+  cluster reports `Degraded`. This prevents a slow broker outage from shrinking the cluster to a
+  single node that then believes it alone is the majority.
+- **Removal needs a quorum of the current configuration**, like any entry. A leader cut off with a
+  minority cannot remove anyone; CheckQuorum makes it step down.
+- **Removed NodeIds never return.** A removed node that wakes up sees it is not in the
+  configuration, stops voting, and restarts discovery with a **new** NodeId. This avoids the
+  known hazard of a removed server disrupting elections.
+- **`AutoMembership` can be turned off** (`Manual` mode): discovery still reports nodes, and the
+  app calls `AddMemberAsync` / `RemoveMemberAsync` itself.
+
+### Bootstrap (forming the first configuration)
+
+Bootstrapping is the one point where auto-discovery could create two clusters (two nodes start at
+once, both see an empty world, both become a one-node cluster). Strategies, chosen by
+`BootstrapMode`:
+
+| Mode | How it works | Use |
+|---|---|---|
+| `ExpectInitialMembers(n)` (default, **[GUESS]** n = 3) | Nodes announce and wait. Once a node sees `n` distinct announcers with no existing leader, the configuration is the `n` lowest NodeIds; every node computes the same set. Others join later as learners. | Production |
+| `BrokerLock` | A node that wins the transport's `IBootstrapLock` (RabbitMQ: exclusive queue) and sees no leader for `DiscoveryWindow` bootstraps a single-node cluster; others join it. Lock released once a leader exists. | Brokers that have such a primitive; sample app |
+| `Single` | Bootstrap immediately as a one-node cluster. | Dev / tests |
+
+Any node with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that sees
+heartbeats from an existing leader always joins instead of bootstrapping. Q-3 asks which default
+the owner wants.
+
+### Timing
+
+Defaults, all configurable, chosen for a broker hop of ~1–10 ms:
+
+| Setting | Default |
+|---|---|
+| `HeartbeatInterval` (leader → followers) | 150 ms |
+| `ElectionTimeout` (randomized range) | 1000–2000 ms |
+| `DiscoveryHeartbeatInterval` | 1 s |
+| `StaleNodeTimeout` | 30 s |
+| RPC message TTL | 2 × max election timeout |
+
+**[GUESS]** These are starting points; the E2E suite will measure failover time against
+RabbitMQ and the defaults will be tuned before 1.0.
+
+## Security
+
+V1 relies on the broker for authentication and transport encryption: TLS and credentials are
+passed through to the broker client, and the cluster should run on a dedicated vhost/ACL. Anyone
+who can publish to the cluster's exchanges can impersonate a node; the spec states this plainly in
+the docs. Optional message signing (HMAC with a shared cluster key) is deferred (Q-6).
+
+## Observability
+
+- `ILogger` categories per component (`RaftMq.Engine`, `RaftMq.Discovery`, `RaftMq.Transport.*`).
+  Elections, role changes and membership changes at Information; per-message traffic at Trace.
+- `System.Diagnostics.Metrics` meter `RaftMq`: term, role, commit index, applied index, log size,
+  messages sent/received/dropped by type, election count, proposal latency histogram.
+- `ActivitySource` `RaftMq` for proposals (propose → commit → apply), so OpenTelemetry users get
+  traces for free.
+- `IRaftNode.GetStatus()` returns a snapshot DTO (role, term, leader, indexes, members with
+  last-seen times) used by health checks and the sample dashboard.
+- An `IHealthCheck` (`AddRaftMqHealthCheck()`) reporting Healthy / Degraded / Unhealthy.
+
+## Capability map
+
+| Module id | Responsibility | Depends on |
+|---|---|---|
+| `transport-contract` | `ITransport`, envelope, serializer abstraction, conformance test suite | — |
+| `transport-inmemory` | In-process transport with fault injection (loss, delay, duplication, partitions) | transport-contract |
+| `raft-engine` | Election, replication, commit, snapshots, storage abstraction, in-memory + file storage | transport-contract |
+| `membership` | Discovery protocol, bootstrap, learners, auto join/leave/stale removal | raft-engine |
+| `hosting` | DI registration, options, hosted service, health check, metrics/tracing | raft-engine, membership |
+| `transport-rabbitmq` | RabbitMQ plugin | transport-contract |
+| `sample` | Sample node + web dashboard | hosting, transport-rabbitmq |
+
+Build order: transport-contract → transport-inmemory, raft-engine → membership → hosting →
+transport-rabbitmq → sample. Per the spec-driven workflow these can get their own module specs
+under `spec/` if this document grows too large; for V1 this single spec is the source of truth.
+
+## Tech Stack
+
+- **.NET 11** (released 2026-11-10, STS) and **C# 15**. **[GUESS]** Library packages
+  multi-target `net10.0;net11.0` so consumers on the current LTS can use them; samples and tests
+  target `net11.0` only (Q-1).
+- SDK pinned in `global.json` (`rollForward: latestFeature`).
+- Central Package Management (`Directory.Packages.props`), shared `Directory.Build.props`
+  (nullable enabled, warnings as errors, analyzers at `latest-recommended`, deterministic builds,
+  SourceLink, `IsAotCompatible` + trimming analyzers on library projects).
+- Dependencies (core): `Microsoft.Extensions.{DependencyInjection,Hosting,Options,Logging}.Abstractions`,
+  serializer (Q-5). RabbitMQ plugin: official `RabbitMQ.Client` 7.x (async API).
+- Sample: ASP.NET Core with Blazor (interactive server) + SignalR for live updates.
+  **[GUESS]** Blazor over a JS framework so the whole repo stays C#.
+- Tests: **[GUESS]** xUnit v3, `Microsoft.Extensions.TimeProvider.Testing` (`FakeTimeProvider`),
+  Testcontainers for .NET (`Testcontainers.RabbitMq`). Assertions via xUnit's own `Assert`
+  (no FluentAssertions, which changed to a commercial license).
+
+## Commands
+
+```bash
+dotnet restore
+dotnet build -c Release
+dotnet test -c Release --filter "Category!=E2E"           # what CI runs
+dotnet test -c Release --filter "Category=E2E"            # local only, needs Docker
+dotnet pack -c Release -o artifacts/packages
+dotnet format --verify-no-changes                          # lint
+docker compose -f samples/docker-compose.yml up -d         # RabbitMQ for the sample
+dotnet run --project samples/RaftMq.Samples.Dashboard
+```
+
+**[GUESS]** The final filter syntax depends on whether the solution runs on Microsoft.Testing.Platform
+(xUnit v3 default) or VSTest; the skeleton PR decides it and this section follows.
+
+## Project Structure
+
+```
+raft-mq.slnx                         solution (new XML format)
+global.json, Directory.Build.props, Directory.Packages.props
+src/
+  RaftMq/                            core: engine, membership, storage, hosting, InMemory transport
+  RaftMq.RabbitMq/                   RabbitMQ transport plugin
+tests/
+  RaftMq.Tests/                      unit + deterministic simulation tests (CI)
+  RaftMq.IntegrationTests/           multi-node clusters over InMemory transport (CI)
+  RaftMq.Transport.Conformance/      shared ITransport contract tests (library, not a test run)
+  RaftMq.RabbitMq.Tests/             plugin unit tests + conformance against RabbitMQ (see Testing)
+  RaftMq.E2ETests/                   Testcontainers, real RabbitMQ, Category=E2E (local only)
+samples/
+  docker-compose.yml                 RabbitMQ with management UI
+  RaftMq.Samples.Node/               worker process: one Raft node + KeyValueStateMachine
+  RaftMq.Samples.Dashboard/          web dashboard: spawn/stop/kill nodes, live cluster view
+spec/                                this spec, later module specs
+docs/                                user docs (getting started, plugin authoring, protocol)
+```
+
+**[GUESS]** The InMemory transport lives inside the core package (it is small, useful for users'
+own tests, and keeps the package count down) rather than a separate `RaftMq.InMemory` package.
+Future plugins follow `RaftMq.<Broker>` (e.g. `RaftMq.Kafka`). Names must match the solution
+skeleton being set up in parallel; if they differ, this section follows whichever lands first.
+
+### NuGet packaging
+
+- Package ids `RaftMq` and `RaftMq.RabbitMq` (**[GUESS]**, availability on nuget.org not yet
+  checked; Q-8).
+- Versioning from git tags (`v1.2.3`) via MinVer **[GUESS]**; pre-releases `-alpha.N` until the
+  success criteria below are met.
+- Packages include README, icon, license expression `MIT`, SourceLink, `.snupkg` symbols, and
+  package validation (`EnablePackageValidation`) against the previous release once 1.0 ships.
+- Publishing to nuget.org from a GitHub release via NuGet Trusted Publishing (OIDC, no long-lived
+  API key). CI owns the workflow; this spec only fixes the requirement.
+
+## Code Style
+
+`.editorconfig` already exists and wins. Conventions on top of it:
+
+- File-scoped namespaces, `sealed` by default, `internal` by default; public surface is deliberate
+  and covered by the public API analyzer (`PublicAPI.Shipped.txt` / `Unshipped.txt`).
+- Async all the way, `ValueTask` on hot paths, every async API takes a `CancellationToken`.
+- No static mutable state; time via `TimeProvider`, randomness via an injected `Random` seed so
+  simulations are reproducible.
+- Raft state transitions are pure where possible: the engine core takes an input and returns
+  state + outgoing messages, so it can be tested without any transport.
+
+```csharp
+namespace RaftMq.Engine;
+
+internal sealed partial class RaftStateMachine
+{
+    public StepResult Step(RaftInput input, DateTimeOffset now) => input switch
+    {
+        RequestVote rv when rv.Term < _term => Reply(rv.From, new RequestVoteResult(_term, Granted: false)),
+        RequestVote rv => HandleRequestVote(rv, now),
+        AppendEntries ae => HandleAppendEntries(ae, now),
+        ElectionTimerElapsed => StartPreVote(now),
+        _ => StepResult.None,
+    };
+}
+```
+
+## Testing Strategy
+
+| Level | Project | Runs in | What it proves |
+|---|---|---|---|
+| Unit | `RaftMq.Tests` | CI | Engine transitions per Raft rule, envelope/serializer, options validation, discovery state machine |
+| Deterministic simulation | `RaftMq.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost. A failing seed is printed and replayable. |
+| Integration | `RaftMq.IntegrationTests` | CI | Real hosted nodes (DI, hosted service, file storage in temp dirs) over InMemory transport: bootstrap modes, auto-join, graceful leave, stale removal, leader transfer, snapshot install. |
+| Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI for InMemory; RabbitMQ see Q-4 | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect). |
+| E2E | `RaftMq.E2ETests` | Local only (`Category=E2E`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
+
+Coverage target **[GUESS]**: 85 % line coverage on `RaftMq` core reported in CI, not a hard gate
+until the engine stabilizes. The `.gitignore` already anticipates Stryker; mutation testing on the
+engine runs nightly or on demand, not per PR.
+
+## Sample app
+
+Two projects plus a compose file. RabbitMQ is assumed to run in Docker
+(`samples/docker-compose.yml`: `rabbitmq:4-management`, ports 5672 and 15672).
+
+- **`RaftMq.Samples.Node`**: a console worker hosting one node with `KeyValueStateMachine`,
+  RabbitMQ transport and in-memory storage (file storage via flag). It exposes a tiny local HTTP
+  control endpoint (status, propose, leave, and a "pause network" chaos switch that stops its
+  consumer to simulate a partition).
+- **`RaftMq.Samples.Dashboard`**: an ASP.NET Core Blazor app that
+  - **spawns** node processes (`dotnet RaftMq.Samples.Node.dll --cluster demo ...`) and tracks
+    them; buttons per node: graceful stop, kill (hard crash), pause/resume network;
+  - **monitors** the cluster by joining the control broadcast as a passive observer (never a
+    member) and polling node status endpoints; pushes updates over SignalR;
+  - shows a node table (id, role, term, leader, commit/applied index, last heartbeat, state:
+    learner/voter/stale), a membership timeline, an event log (elections, joins, removals), and a
+    simple key/value form that writes through any node and shows replicated values on all nodes.
+  - Optionally links to the RabbitMQ management UI to show the queues the cluster created.
+
+**[GUESS]** Child processes rather than nodes in the dashboard's own process, because kill and
+pause are realistic only with process isolation. Docker-container-per-node is more realistic still
+but slower and needs the Docker socket; deferred (Q-9).
+
+## Boundaries
+
+- **Always:** keep the core broker-agnostic (no broker types in `RaftMq`); route every membership
+  change through the Raft log; add or update a simulation invariant when fixing a consensus bug;
+  run unit + integration tests before pushing; update this spec before changing a behavior it
+  defines.
+- **Ask first:** changing the wire envelope or bumping protocol version; adding a NuGet dependency
+  to a library package; changing default timings or `MinVoters`; adding a new broker plugin;
+  changing CI workflows.
+- **Never:** rely on broker delivery guarantees for Raft correctness; let discovery change votes
+  directly; reuse a removed NodeId; skip or weaken a failing simulation/invariant test to get CI
+  green; commit broker credentials.
+
+## Success Criteria (V1 release)
+
+1. Three sample nodes on a local RabbitMQ form a cluster with `ExpectInitialMembers(3)` and elect a
+   leader within 5 s of the last one starting, without any peer configuration.
+2. Killing the leader produces a new leader within 3 s (median over 20 E2E runs) and no
+   acknowledged `ProposeAsync` is lost.
+3. A 4th and 5th node started at any time become voters automatically; a gracefully stopped node
+   is removed within `LeaveTimeout`; a killed node is demoted/removed after `StaleNodeTimeout`,
+   respecting `MinVoters`.
+4. Two clusters with different names on the same vhost never interfere (E2E test).
+5. Deterministic simulation passes 10,000 random seeds with all invariants holding, and every
+   bug found was turned into a fixed-seed regression test.
+6. Throughput baseline is measured and published in docs (proposals/s and p99 commit latency, 3
+   nodes, local RabbitMQ). **[GUESS]** No hard target for V1.
+7. `RaftMq` and `RaftMq.RabbitMq` are published to nuget.org as pre-release with README, symbols
+   and SourceLink; the getting-started doc works copy-paste.
+8. The sample dashboard can spawn, kill, pause and stop nodes and shows the resulting elections
+   and membership changes live.
+9. CI runs build, format check, unit and integration tests on Linux, Windows and macOS for every PR.
+
+## Out of Scope (Deferred)
+
+- **Kafka plugin** — per-node inboxes map poorly onto Kafka (topic per node, or one shared topic
+  where every node reads everything); needs its own design note. The transport contract is
+  reviewed against Kafka now so it will not need to change (Q-2).
+- **Other brokers** (Azure Service Bus, NATS, Redis Streams, SQS) — after Kafka proves the plugin
+  model.
+- **Message signing / encryption at the Raft layer** — broker TLS and ACLs only in V1 (Q-6).
+- **Lease-based reads** — need clock-drift assumptions; ReadIndex only.
+- **Joint consensus / multi-server changes at once** — single-server changes cover auto-discovery.
+- **Persistent storage beyond files** (SQLite, RocksDB, cloud blobs).
+- **Multi-Raft / sharding** (many Raft groups per process).
+- **Higher-level primitives** (distributed lock, leader-only `BackgroundService`, replicated queue)
+  — natural next layer on top of `IStateMachine`; see Q-7.
+- **Running E2E in CI** — local only for V1, as requested.
+- **Docker-container-per-node sample mode** (Q-9).
+
+## Open Questions
+
+1. **Q-1 Target frameworks.** `net11.0` only ("latest"), or `net10.0;net11.0` so LTS users can
+   adopt it? Recommendation: multi-target; drop net10.0 when .NET 12 LTS ships.
+2. **Q-2 Kafka in V1?** Recommendation: RabbitMQ only for V1, Kafka as V1.1 with a design note.
+   Does the owner need Kafka for 1.0?
+3. **Q-3 Default bootstrap mode.** `ExpectInitialMembers(3)` is safest but needs the operator to
+   know the initial size; `BrokerLock` is zero-config but depends on a broker primitive Kafka
+   lacks. Which should be the default? (Sample app uses `BrokerLock` either way.)
+4. **Q-4 RabbitMQ in CI.** User asked for "code-level unit/integration tests in CI" and
+   Testcontainers E2E locally. Should the RabbitMQ plugin's conformance tests run in CI against a
+   GitHub Actions `services: rabbitmq` container (cheap, catches plugin bugs), or stay local with E2E?
+   Recommendation: run them in CI on Linux only.
+5. **Q-5 Wire serializer.** MessagePack-CSharp (smaller, faster, one dependency) or
+   System.Text.Json source-gen (no dependency, human-readable in the RabbitMQ UI, which helps the
+   demo)? Recommendation: STJ for V1 for debuggability, swap later behind `IMessageSerializer`.
+6. **Q-6 Security posture.** Is broker-level auth acceptable for V1, or is shared-key message
+   signing needed from the start (e.g. multi-tenant brokers)?
+7. **Q-7 What "message queue library" means.** The repo description says "Raft consensus and
+   message queue library". Is the MQ part only the transport (as this spec assumes), or should V1
+   also offer a replicated queue / work-distribution primitive to applications?
+8. **Q-8 Package ids.** `RaftMq` / `RaftMq.RabbitMq`, or a prefix such as `LukaszStrz.RaftMq.*`
+   (reserved-prefix friendly)? Needs a nuget.org availability check.
+9. **Q-9 Sample node isolation.** Child processes (recommended) or Docker containers per node?
+10. **Q-10 Mixed versions.** Should V1 support rolling upgrades across protocol versions, or is
+    "all nodes on the same minor version" acceptable until 1.0?
