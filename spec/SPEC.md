@@ -361,10 +361,19 @@ each elect a leader in the same term. Strategies, chosen by `BootstrapMode`:
 2. **Lock.** A node that is a member of its proposed set `S`, and has received a `Heartbeat` from
    **every** member of `S` proposing exactly `S`, **locks** `S`: it broadcasts `BootstrapLock(S)`
    and persists the lock. A node locks **at most one set, ever**; after locking it stops changing
-   its proposal.
+   its proposal and repeats `BootstrapLock(S)` in every heartbeat, since a single lock message may
+   be lost.
+   **Prefer locked sets:** a node that has not locked yet and sees `BootstrapLock(S)` from a member
+   of a set it belongs to keeps proposing `S`, even if a lower NodeId appears later.
 3. **Commit.** A node commits `S` as its initial configuration only after receiving
    `BootstrapLock(S)` from every member of `S`. From then on `S` never changes except through
    the Raft log. Its `incarnation` is the hash of `S`.
+4. **Abandon the identity, never the lock.** A node that has not committed within
+   `BootstrapTimeout` (default 30 s) wipes its storage, takes a new NodeId and starts discovery
+   again. This is always safe: the old id behaves exactly like a crashed node and never votes
+   again. Simply unlocking would not be safe, because other members may already have received the
+   lock and committed `S`; if they did, the cluster runs with one member missing and stale handling
+   removes it.
 
 Two different sets can never both commit with a shared member, because that member would have to
 lock both. Every Raft message carries the incarnation, and nodes drop Raft messages from another
@@ -382,8 +391,9 @@ Nodes that are not members of a committed set wait for a leader and join as lear
 with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that sees
 heartbeats from an existing leader always joins instead of bootstrapping, and adopts that leader's
 incarnation. The simulation suite covers concurrent starts of `n`, `n + 1` and `2n` nodes under
-message loss and reordering. It checks that no two committed sets share a node, and that every
-disjoint split is detected and reported.
+message loss, reordering and crashes during bootstrap. It checks that no two committed sets share
+a node, that every disjoint split is detected and reported, and that concurrent starts
+**eventually** commit a configuration (liveness).
 
 ### Timing
 
