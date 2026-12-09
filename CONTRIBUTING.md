@@ -34,7 +34,7 @@ Thank you for your interest in contributing to `raft-mq`!
    - `refactor: ...`
    - `test: ...`
    - `chore: ...`
-4. **Quality gates:** All automated checks and review conversations must be resolved before merging.
+4. **Quality gates:** All automated checks and review conversations must be resolved before merging. CI builds and tests on Linux and Windows; the `Build and test (linux)` and `Build and test (windows)` checks are required and block merging when they fail.
 
 ## Claude Reviews
 
