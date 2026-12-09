@@ -412,9 +412,8 @@ solution skeleton (PR #6). `RaftMq.IntegrationTests`, `RaftMq.Transport.Conforma
 ### NuGet packaging
 
 - Package ids `RaftMq.Core` and `RaftMq.Transport.RabbitMQ`, no owner prefix (D-8). Checked on
-  2026-12-09: no package with an id starting `RaftMq` exists on nuget.org. Reserving the `RaftMq.`
-  ID prefix with nuget.org before the first publish would stop others from squatting the plugin
-  names.
+  2026-12-09: no package with an id starting `RaftMq` exists on nuget.org. No ID prefix reservation (owner's
+  choice); the ids are claimed by the first publish.
 - Versions are computed automatically in CI (D-12); nobody edits a version number by hand.
   The mechanism is settled together with the release workflow (PR #9), and this section follows
   it. Releases stay pre-release (`-alpha.N`) until the success criteria below are met.
