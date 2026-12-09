@@ -45,10 +45,9 @@ jobs:
         with:
           fetch-depth: 1
 
-      # The owner's fork of agent-skills, loaded as a Claude Code plugin with
-      # --plugin-dir. Its marketplace.json points at the upstream repository, so
-      # the action's plugin_marketplaces input would install upstream instead of
-      # the fork. Pinned to a commit; bump the SHA to pick up fork changes.
+      # Loaded with --plugin-dir, not the action's plugin_marketplaces input: the
+      # fork's marketplace.json points at upstream, which would install upstream.
+      # Bump the SHA to pick up changes to the fork.
       - name: Checkout review plugin (LukaszStrz/agent-skills)
         uses: actions/checkout@v7
         with:
@@ -72,15 +71,9 @@ jobs:
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
 
-            Review this pull request for raft-mq, a .NET library that implements Raft
-            consensus over a message queue. First read REVIEW.md in the repository root
-            and follow it: it sets what to check, what to skip, severity levels and the
-            output format. Use the agent-skills:code-review-and-quality skill for the
-            review method.
-
-            Post findings as inline comments and one top-level summary comment with
-            `gh pr comment`. Start from `gh pr diff` and read other files only where the
-            diff needs context; don't explore the whole repository.
+            Review this pull request. Read REVIEW.md in the repository root first and
+            follow it. Start from `gh pr diff` and read other files only where the diff
+            needs context.
           claude_args: |
             --model ${{ github.event.label.name == 'claude-review-opus' && 'claude-opus-5-5' || 'claude-sonnet-5-5' }}
             --max-turns 25

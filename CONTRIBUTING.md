@@ -56,7 +56,7 @@ To keep costs down:
 - Agents may push the fixes for a review's findings to the reviewed PR without asking, but must ask the owner before pushing anything else to it.
 - A review stops after 25 turns, and a review that has started always runs to completion.
 
-What the review checks, what it skips, its severity levels and its output format are set in [REVIEW.md](REVIEW.md). The reviewer follows the `code-review-and-quality` skill from the owner's fork of [agent-skills](https://github.com/LukaszStrz/agent-skills), which the workflow checks out at a pinned commit and loads as a Claude Code plugin; bump that commit in the workflow to pick up changes to the fork. Keep REVIEW.md short, because it is read on every paid review.
+Reviews follow [REVIEW.md](REVIEW.md) and the `code-review-and-quality` skill from the owner's fork of [agent-skills](https://github.com/LukaszStrz/agent-skills), loaded as a Claude Code plugin at a commit pinned in the workflow.
 
 Changes to `claude-review.yml` take effect only after they are merged: on a PR that changes that file, the review step skips itself.
 
