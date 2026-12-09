@@ -31,6 +31,7 @@ public sealed class InMemoryTransportHub
 
     private readonly ConcurrentDictionary<InboxKey, InMemoryInbox> _inboxes = new();
     private long _droppedMessageCount;
+    private long _failedCallbackCount;
 
     /// <summary>
     /// Creates a hub with <see cref="DefaultMaxMessageSize"/> and <see cref="DefaultInboxCapacity"/>.
@@ -74,6 +75,12 @@ public sealed class InMemoryTransportHub
     /// </summary>
     public long DroppedMessageCount => Interlocked.Read(ref _droppedMessageCount);
 
+    /// <summary>
+    /// Gets how many times a <see cref="TransportContext.OnMessage"/> callback threw. The exception is
+    /// swallowed so that delivery goes on; tests can assert that this stays at zero.
+    /// </summary>
+    public long FailedCallbackCount => Interlocked.Read(ref _failedCallbackCount);
+
     internal void Register(InboxKey key, InMemoryInbox inbox)
     {
         if (!_inboxes.TryAdd(key, inbox))
@@ -88,12 +95,8 @@ public sealed class InMemoryTransportHub
 
     internal void Send(InboxKey recipient, ReadOnlyMemory<byte> payload)
     {
-        if (!Fits(payload))
-        {
-            return;
-        }
-
-        if (_inboxes.TryGetValue(recipient, out var inbox))
+        // A message for a node that is not live is lost, not dropped: only count drops of deliverable messages.
+        if (_inboxes.TryGetValue(recipient, out var inbox) && Fits(payload))
         {
             inbox.Post(payload.ToArray());
         }
@@ -118,6 +121,8 @@ public sealed class InMemoryTransportHub
     }
 
     internal void CountDrop() => Interlocked.Increment(ref _droppedMessageCount);
+
+    internal void CountFailedCallback() => Interlocked.Increment(ref _failedCallbackCount);
 
     private bool Fits(ReadOnlyMemory<byte> payload)
     {

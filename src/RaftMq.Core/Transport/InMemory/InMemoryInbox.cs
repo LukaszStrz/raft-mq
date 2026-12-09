@@ -8,12 +8,17 @@ namespace RaftMq.Transport.InMemory;
 /// </summary>
 internal sealed class InMemoryInbox
 {
+    // Set on the delivery loop, so it flows into every callback and whatever the callback awaits.
+    private static readonly AsyncLocal<InMemoryInbox?> CurrentPump = new();
+
+    private readonly InMemoryTransportHub _hub;
     private readonly Channel<ReadOnlyMemory<byte>> _channel;
     private readonly Func<InboundMessage, ValueTask> _onMessage;
     private Task _pump = Task.CompletedTask;
 
     public InMemoryInbox(InMemoryTransportHub hub, Func<InboundMessage, ValueTask> onMessage)
     {
+        _hub = hub;
         _onMessage = onMessage;
         _channel = Channel.CreateBounded<ReadOnlyMemory<byte>>(
             new BoundedChannelOptions(hub.InboxCapacity)
@@ -30,7 +35,8 @@ internal sealed class InMemoryInbox
     public void Post(ReadOnlyMemory<byte> payload) => _channel.Writer.TryWrite(payload);
 
     /// <summary>
-    /// Stops accepting messages, drops the undelivered ones and waits for an in-flight callback.
+    /// Stops accepting messages, drops the undelivered ones and waits for an in-flight callback,
+    /// unless it is called from that callback, which would wait for itself.
     /// </summary>
     public Task StopAsync()
     {
@@ -39,11 +45,12 @@ internal sealed class InMemoryInbox
         {
         }
 
-        return _pump;
+        return ReferenceEquals(CurrentPump.Value, this) ? Task.CompletedTask : _pump;
     }
 
     private async Task PumpAsync()
     {
+        CurrentPump.Value = this;
         while (await _channel.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
             while (_channel.Reader.TryRead(out var payload))
@@ -52,10 +59,11 @@ internal sealed class InMemoryInbox
                 {
                     await _onMessage(new InboundMessage(payload)).ConfigureAwait(false);
                 }
-#pragma warning disable CA1031 // A throwing callback must not stop delivery; there is no logger here.
+#pragma warning disable CA1031 // A throwing callback must not stop delivery; the hub counts it instead.
                 catch (Exception)
 #pragma warning restore CA1031
                 {
+                    _hub.CountFailedCallback();
                 }
             }
         }

@@ -504,3 +504,4 @@ RaftMq.Transport.InMemory.InMemoryTransportHub.MaxMessageSize.get -> int
 const RaftMq.Transport.InMemory.InMemoryTransportHub.DefaultInboxCapacity = 4096 -> int
 const RaftMq.Transport.InMemory.InMemoryTransportHub.DefaultMaxMessageSize = 16777216 -> int
 static RaftMq.Transport.InMemory.InMemoryTransportHub.Shared.get -> RaftMq.Transport.InMemory.InMemoryTransportHub!
+RaftMq.Transport.InMemory.InMemoryTransportHub.FailedCallbackCount.get -> long

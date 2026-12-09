@@ -10,8 +10,15 @@ namespace RaftMq.Transport.Conformance;
 /// <see cref="CreateTransportAsync"/>.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The contract allows a transport to lose or duplicate messages, but these tests check the transport
+/// itself, so they run over a fault-free path: a message sent to a live node is expected to arrive,
+/// exactly once. Run them without injected faults.
+/// </para>
+/// <para>
 /// Every test uses its own random cluster names, so the tests can share one broker and run in
 /// parallel. Transports created through <see cref="CreateTransportAsync"/> are disposed after each test.
+/// </para>
 /// </remarks>
 public abstract class TransportConformanceTests : IAsyncLifetime
 {
@@ -46,12 +53,26 @@ public abstract class TransportConformanceTests : IAsyncLifetime
     /// <inheritdoc />
     public virtual async ValueTask DisposeAsync()
     {
+        var failures = new List<Exception>();
         foreach (var transport in _transports)
         {
-            await transport.DisposeAsync();
+            try
+            {
+                await transport.DisposeAsync();
+            }
+#pragma warning disable CA1031 // Every transport must be disposed; the failures are rethrown together below.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                failures.Add(ex);
+            }
         }
 
         GC.SuppressFinalize(this);
+        if (failures.Count > 0)
+        {
+            throw new AggregateException("Disposing the test's transports failed.", failures);
+        }
     }
 
     [Fact]
@@ -226,9 +247,11 @@ public abstract class TransportConformanceTests : IAsyncLifetime
             }
         })));
 
-        // Loss is allowed, but a transport without injected faults should deliver all of these.
+        // Over a fault-free path (see the class remarks) every message arrives once and intact.
+        var sent = senders.SelectMany((_, s) => Enumerable.Range(0, 25).Select(i => $"{s}:{i}"));
         await WaitUntilAsync(() => recipient.Received.Count >= 100);
-        recipient.Received.Select(p => Encoding.UTF8.GetString(p)).Distinct().Should().HaveCount(100);
+        await Task.Delay(QuietPeriod, Ct);
+        recipient.Received.Select(p => Encoding.UTF8.GetString(p)).Should().BeEquivalentTo(sent);
     }
 
     [Fact]

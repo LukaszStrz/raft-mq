@@ -12,7 +12,9 @@ namespace RaftMq.Transport.InMemory;
 /// </para>
 /// <para>
 /// A transport is started once. <see cref="DisposeAsync"/> stops it, drops its undelivered messages,
-/// waits for a callback in progress to return and frees the node id for a new transport.
+/// waits for a callback in progress to return (unless it is called from that callback) and frees the
+/// node id for a new transport. A started transport then reports <see cref="TransportState.Faulted"/>,
+/// since it will not carry messages again.
 /// </para>
 /// </remarks>
 public sealed class InMemoryTransport : ITransport
@@ -129,11 +131,16 @@ public sealed class InMemoryTransport : ITransport
             _disposed = true;
             inbox = _inbox;
             _inbox = null;
+            if (inbox is not null)
+            {
+                _state = TransportState.Faulted;
+            }
         }
 
         if (inbox is not null)
         {
             _hub.Unregister(_key, inbox);
+            RaiseStateChanged(TransportState.Faulted);
             await inbox.StopAsync().ConfigureAwait(false);
         }
     }

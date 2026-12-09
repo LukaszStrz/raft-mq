@@ -116,9 +116,22 @@ public sealed class InMemoryTransportTests
     }
 
     [Fact]
-    public async Task Throwing_callback_does_not_stop_delivery()
+    public async Task Oversized_payload_for_a_node_that_is_not_live_is_not_counted()
     {
-        await using var transport = new InMemoryTransport(new InMemoryTransportHub());
+        var hub = new InMemoryTransportHub(maxMessageSize: 4, inboxCapacity: 16);
+        await using var transport = new InMemoryTransport(hub);
+        await transport.StartAsync(new TransportContext(NewCluster(), NodeId.New(), _ => ValueTask.CompletedTask), Ct);
+
+        await transport.SendAsync(NodeId.New(), new byte[5], Ct);
+
+        hub.DroppedMessageCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Throwing_callback_does_not_stop_delivery_and_is_counted()
+    {
+        var hub = new InMemoryTransportHub();
+        await using var transport = new InMemoryTransport(hub);
         var calls = 0;
         var id = NodeId.New();
         await transport.StartAsync(new TransportContext(NewCluster(), id, _ =>
@@ -131,6 +144,7 @@ public sealed class InMemoryTransportTests
         await transport.SendAsync(id, new byte[] { 2 }, Ct);
 
         await WaitUntilAsync(() => Volatile.Read(ref calls) == 2);
+        await WaitUntilAsync(() => hub.FailedCallbackCount == 2);
     }
 
     [Fact]
@@ -225,6 +239,54 @@ public sealed class InMemoryTransportTests
 
         release.SetResult();
         await dispose.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+    }
+
+    [Fact]
+    public async Task Dispose_reports_Faulted_and_raises_StateChanged()
+    {
+        var transport = new InMemoryTransport(new InMemoryTransportHub());
+        var states = new ConcurrentQueue<TransportState>();
+        transport.StateChanged += (_, state) => states.Enqueue(state);
+        await transport.StartAsync(new TransportContext(NewCluster(), NodeId.New(), _ => ValueTask.CompletedTask), Ct);
+
+        await transport.DisposeAsync();
+        await transport.DisposeAsync();
+
+        transport.State.Should().Be(TransportState.Faulted);
+        states.Should().Equal(TransportState.Connected, TransportState.Faulted);
+    }
+
+    [Fact]
+    public async Task Dispose_of_a_transport_that_never_started_keeps_NotStarted()
+    {
+        var transport = new InMemoryTransport(new InMemoryTransportHub());
+
+        await transport.DisposeAsync();
+
+        transport.State.Should().Be(TransportState.NotStarted);
+    }
+
+    [Fact]
+    public async Task Dispose_from_inside_the_callback_does_not_deadlock()
+    {
+        var transport = new InMemoryTransport(new InMemoryTransportHub());
+        var id = NodeId.New();
+        var disposed = new TaskCompletionSource();
+        var calls = 0;
+        await transport.StartAsync(new TransportContext(NewCluster(), id, async _ =>
+        {
+            Interlocked.Increment(ref calls);
+            await transport.DisposeAsync();
+            disposed.TrySetResult();
+        }), Ct);
+
+        await transport.SendAsync(id, new byte[] { 1 }, Ct);
+        await transport.SendAsync(id, new byte[] { 2 }, Ct);
+
+        await disposed.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        await Task.Delay(50, Ct);
+        Volatile.Read(ref calls).Should().Be(1);
+        transport.State.Should().Be(TransportState.Faulted);
     }
 
     private static string NewCluster() => "inmemory-" + Guid.NewGuid().ToString("N");
