@@ -191,15 +191,21 @@ from Ongaro's dissertation (§4). V1 features:
     skip real writes. Every proposal also carries the client's `ackedUpTo`: the highest seq below
     which the client has received every result. Per client, replicated state keeps that floor plus
     the results of applied seqs above it. Before calling `IStateMachine.ApplyAsync`, the engine
-    skips an entry only if its seq is in that applied set, and returns the cached result; it
-    drops cached results at or below the floor. A proposal at or below the floor is rejected as
-    stale (the client already has its result).
+    skips an entry if its seq is in that applied set (and returns the cached result) or if it is
+    at or below the floor (and returns `StaleProposal`); it drops cached results at or below the
+    floor.
+  - **How the floor moves.** A seq is *settled* once its `ProposeAsync` call has returned a
+    result, or has thrown `ProposalOutcomeUnknownException` and `ProposalRetryWindow` (default
+    1 min) has passed without a retry using that id. The client advances `ackedUpTo` past every
+    settled seq, so the floor never stalls on a call the caller gave up on. An abandoned proposal
+    that commits later lands at or below the floor and is skipped, which matches the "may or may
+    not be applied" outcome its caller already got.
   - **Expiry by leader time.** The leader stamps every entry it appends with its clock. Sessions
     expire after `ClientSessionTimeout` (default 1 h) measured with those stamps, so every node
     expires the same sessions at the same log position. Session state is part of snapshots.
   - `ProposeAsync` that times out or is cancelled throws `ProposalOutcomeUnknownException`: the
     command may or may not be applied. Retrying with the same id (`ProposeAsync(command,
-    proposalId)`) is safe while the session is alive.
+    proposalId)`) within `ProposalRetryWindow` is safe.
 - Reads: V1 offers **local reads** of the applied state (possibly stale) plus
   `ReadBarrierAsync()`, which confirms leadership with a quorum heartbeat round and waits until the
   local state has applied up to the leader's commit index at that time (the ReadIndex scheme). A
@@ -413,7 +419,16 @@ the committed `Dissolve` wipes its storage and rejoins the other cluster as a ne
 application command was applied, `Dissolve` has no effect, the cluster resumes accepting
 proposals, and it reports `Unhealthy` with a `SplitBootstrap` error that logs both incarnations
 and leaves the fix to the operator. Members never act on the leader's say-so alone, only on a
-committed entry.
+committed entry. A rejected `Dissolve` records `SplitBootstrap(otherIncarnation)` in replicated
+state, and the leader never appends `Dissolve` again for an incarnation already recorded, so
+proposals are not paused over and over.
+
+A member that had not replicated up to a committed `Dissolve` (a learner, or a slow or
+partitioned follower) can't get it from anyone once its peers have wiped. The general rule covers
+it: a node that has had no leader of its own incarnation for `StaleNodeTimeout`, while it sees a
+leader of another incarnation of the same cluster name whose set contains a lower NodeId, gives
+up its identity (wipes storage, takes a new NodeId) and joins that cluster. This is safe for the
+same reason as at bootstrap: the old id behaves like a crashed node.
 
 Nodes that are not members of a committed set wait for a leader and join as learners. Any node
 with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that sees
@@ -589,7 +604,7 @@ internal sealed partial class RaftStateMachine
 | Level | Project | Runs in | What it proves |
 |---|---|---|---|
 | Unit | `RaftMq.Core.Tests` | CI | Engine transitions per Raft rule, envelope/serializer, options validation, discovery state machine |
-| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost, no proposal id applied twice, and none skipped without having been applied. A failing seed is printed and replayable. |
+| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost, no proposal id applied twice, and none skipped unless it was applied before or its caller already got a result or an outcome-unknown error. A failing seed is printed and replayable. |
 | Integration | `RaftMq.IntegrationTests` | CI | Real hosted nodes (DI, hosted service, file storage in temp dirs) over InMemory transport: bootstrap modes, auto-join, graceful leave, stale removal, leader transfer, snapshot install. |
 | Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI: InMemory on all OSes; RabbitMQ on the Linux leg against a GitHub Actions `services: rabbitmq` container (D-4) | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect, second process with the same NodeId rejected). |
 | E2E | `RaftMq.E2ETests` | Local only (excluded from `RaftMq.CI.slnf`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
