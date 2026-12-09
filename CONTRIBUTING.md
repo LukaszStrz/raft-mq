@@ -36,6 +36,17 @@ Thank you for your interest in contributing to `raft-mq`!
    - `chore: ...`
 4. **Quality gates:** All automated checks and review conversations must be resolved before merging.
 
+## Releasing
+
+Maintainers release by tagging a commit on `main` with its version:
+
+```sh
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The [Publish workflow](.github/workflows/publish.yml) builds and tests the CI solution, packs `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` with the tag's version (without the `v`), pushes them to nuget.org through Trusted Publishing, and creates a GitHub release with generated notes. A tag with a suffix, such as `v1.1.0-beta.1`, publishes a prerelease.
+
 ## License
 
 By contributing to `raft-mq`, you agree that your contributions will be licensed under the [MIT License](LICENSE).

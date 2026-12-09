@@ -1,0 +1,190 @@
+name: Publish
+
+# Publishes RaftMq.Core and RaftMq.Transport.RabbitMQ to nuget.org when a version
+# tag is pushed, e.g. `git tag v1.0.0 && git push origin v1.0.0`.
+# The package version is the tag without its leading "v" (v1.0.0 -> 1.0.0,
+# v1.1.0-beta.1 -> 1.1.0-beta.1).
+#
+# Authentication uses nuget.org Trusted Publishing: the publish job's GitHub OIDC
+# token is exchanged for an API key that is valid for one hour, so no long-lived
+# NuGet API key is stored in this repository.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  build:
+    name: Build, test and pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Read version from tag
+        id: version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if [[ ! "$version" =~ $semver ]]; then
+            echo "::error::Tag '$tag' is not v<major>.<minor>.<patch>[-prerelease]."
+            exit 1
+          fi
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Publishing version $version (prerelease: $prerelease)"
+
+      # Only release commits that are already on main.
+      - name: Check tag is on main
+        shell: bash
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points to a commit that is not on main."
+            exit 1
+          fi
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore RaftMq.CI.slnf
+
+      - name: Build
+        run: >
+          dotnet build RaftMq.CI.slnf --configuration Release --no-restore
+          -p:Version=${{ steps.version.outputs.version }}
+
+      # RaftMq.CI.slnf leaves out the Docker-based E2E tests, which run locally only.
+      - name: Test
+        run: >
+          dotnet test --solution RaftMq.CI.slnf
+          --configuration Release --no-build
+          --filter-not-trait "Category=E2E"
+
+      - name: Pack
+        run: >
+          dotnet pack RaftMq.CI.slnf --configuration Release --no-build
+          --output artifacts/packages
+          -p:Version=${{ steps.version.outputs.version }}
+
+      - name: Check packages
+        shell: bash
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          for id in RaftMq.Core RaftMq.Transport.RabbitMQ; do
+            for ext in nupkg snupkg; do
+              file="artifacts/packages/$id.$version.$ext"
+              [ -f "$file" ] || { echo "::error::Missing $file"; ls -l artifacts/packages; exit 1; }
+            done
+          done
+          ls -l artifacts/packages
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: artifacts/packages/
+          if-no-files-found: error
+
+  publish:
+    name: Push to nuget.org
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Deployment environment: lets you add required reviewers or restrict it to
+    # v* tags in Settings > Environments, and can be pinned in the nuget.org policy.
+    environment:
+      name: nuget
+      url: https://www.nuget.org/packages/RaftMq.Core/${{ needs.build.outputs.version }}
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC token for nuget.org Trusted Publishing
+
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          name: nuget-packages
+          path: artifacts/packages
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # Exchanges the OIDC token for a nuget.org API key valid for one hour.
+      - name: NuGet login (Trusted Publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }} # nuget.org profile name, not an email address
+
+      # Pushing a .nupkg also pushes the .snupkg next to it to the symbol server.
+      # --skip-duplicate makes re-running a partly failed publish safe.
+      - name: Push
+        shell: bash
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          for pkg in artifacts/packages/*.nupkg; do
+            dotnet nuget push "$pkg" \
+              --api-key "$NUGET_API_KEY" \
+              --source https://api.nuget.org/v3/index.json \
+              --skip-duplicate
+          done
+
+  github-release:
+    name: Create GitHub release
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          name: nuget-packages
+          path: artifacts/packages
+
+      # Release notes are generated from merged PRs, grouped by .github/release.yml.
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          flags=(--generate-notes --verify-tag --title "$GITHUB_REF_NAME")
+          if [ "${{ needs.build.outputs.prerelease }}" = "true" ]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" artifacts/packages/* \
+            --repo "$GITHUB_REPOSITORY" "${flags[@]}"
