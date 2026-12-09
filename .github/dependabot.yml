@@ -1,3 +1,10 @@
+# Dependabot version updates. Updates are grouped to keep the number of PRs low:
+# at most one PR per group per week. Security updates (enabled in repository
+# settings) are also grouped per ecosystem.
+#
+# PR titles must follow Conventional Commits (squash merges use them as commit
+# subjects), so every update uses the "chore(deps)" prefix and does not trigger
+# a release on its own.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -6,6 +13,8 @@ updates:
       interval: weekly
     labels:
       - "type: dependencies"
+    commit-message:
+      prefix: "chore(deps)"
     groups:
       github-actions:
         patterns:
@@ -17,12 +26,34 @@ updates:
       interval: weekly
     labels:
       - "type: dependencies"
+    commit-message:
+      prefix: "chore(deps)"
     groups:
       testing:
         patterns:
           - "xunit*"
           - "Microsoft.Testing.*"
           - "Testcontainers*"
+          - "FluentAssertions*"
+          - "Microsoft.Extensions.TimeProvider.Testing"
       runtime:
         patterns:
           - "*"
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  # Keeps the SDK pinned in global.json on the latest feature band patch.
+  - package-ecosystem: dotnet-sdk
+    directory: /
+    schedule:
+      interval: weekly
+    labels:
+      - "type: dependencies"
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      # Moving to a new .NET major version (and target framework) is a deliberate change.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
