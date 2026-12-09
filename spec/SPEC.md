@@ -511,9 +511,8 @@ under `spec/` if this document grows too large; for V1 this single spec is the s
 - SDK pinned in `global.json` (`rollForward: latestFeature`).
 - Central Package Management (`Directory.Packages.props`) and a shared `Directory.Build.props`.
   Already in place from the skeleton: nullable enabled, analyzers at `latest-recommended`,
-  deterministic builds, SourceLink, and warnings as errors in CI. Target state, added with the
-  first code PR: warnings as errors locally too, `IsAotCompatible` plus trimming analyzers on
-  library projects, and the public API analyzer.
+  deterministic builds, SourceLink, warnings as errors locally and in CI, `IsAotCompatible` plus
+  trimming analyzers on library projects, and the public API analyzer (added in T01).
 - Dependencies (core): `Microsoft.Extensions.{DependencyInjection,Hosting,Options,Logging}.Abstractions`,
   System.Text.Json (in the BCL, D-5). RabbitMQ plugin: official `RabbitMQ.Client` 7.x (async API).
 - Sample: ASP.NET Core with Blazor (interactive server) + SignalR for live updates.

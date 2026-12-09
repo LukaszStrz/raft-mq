@@ -1,0 +1,3 @@
+#nullable enable
+RaftMq.Transport.RabbitMQ.RabbitMqTransportInfo
+static RaftMq.Transport.RabbitMQ.RabbitMqTransportInfo.Name.get -> string!

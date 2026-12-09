@@ -1,0 +1,3 @@
+#nullable enable
+RaftMq.RaftMqInfo
+static RaftMq.RaftMqInfo.Name.get -> string!

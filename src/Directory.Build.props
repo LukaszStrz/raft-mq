@@ -9,6 +9,21 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 
+  <PropertyGroup Label="Analyzers">
+    <!-- Turns on the trimming, AOT and single-file analyzers and marks the assembly trimmable. -->
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <!--
+    Every public API must be listed in the project's PublicAPI.Unshipped.txt (RS0016 fails the build).
+    Entries move to PublicAPI.Shipped.txt when a version ships.
+  -->
+  <ItemGroup Label="Public API">
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)../README.md" Pack="true" PackagePath="/" Visible="false" />
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />

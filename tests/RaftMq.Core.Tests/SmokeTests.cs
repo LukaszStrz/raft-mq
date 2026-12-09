@@ -7,12 +7,12 @@ public sealed class SmokeTests
     [Fact]
     public void Core_assembly_loads()
     {
-        Assert.Equal("raft-mq", RaftMqInfo.Name);
+        RaftMqInfo.Name.Should().Be("raft-mq");
     }
 
     [Fact]
     public void RabbitMq_transport_assembly_loads()
     {
-        Assert.Equal("rabbitmq", RabbitMqTransportInfo.Name);
+        RabbitMqTransportInfo.Name.Should().Be("rabbitmq");
     }
 }
