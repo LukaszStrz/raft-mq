@@ -1,0 +1,28 @@
+name: Dependency review
+
+# Fails a PR that adds or updates a dependency (NuGet package or GitHub Action) with a
+# known vulnerability. Uses the repository's dependency graph; no secrets needed.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-review:
+    # The job name "Dependency review" can be a required status check. Keep it stable.
+    name: Dependency review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: moderate

@@ -17,6 +17,7 @@ dotnet format --verify-no-changes       # formatting and analyzers
 - The SDK is pinned in `global.json` (.NET 11). Libraries target `net10.0;net11.0`; tests run on `net11.0`.
 - End-to-end tests in `tests/RaftMq.E2ETests` need Docker (Testcontainers) and never run in CI. Mark E2E test classes with `[Trait("Category", "E2E")]`, and add every new CI-safe test project to `RaftMq.CI.slnf`.
 - CI builds and tests on Linux and Windows only (no macOS). The checks `Build and test (linux)` and `Build and test (windows)` are required for merging, so keep those job names stable.
+- Security workflows: `codeql.yml` (jobs `CodeQL (csharp)`, `CodeQL (actions)`) and `dependency-review.yml` (job `Dependency review`). Keep those job names stable too. CodeQL builds only `src/*` projects for `net11.0`; a new library project under `src/` is picked up automatically. Dependabot (`.github/dependabot.yml`) groups updates and titles its PRs `chore(deps): ...`.
 - Warnings are errors, locally and in CI. Library projects are `IsAotCompatible` (trimming and AOT analyzers on), and every public API must be listed in the project's `PublicAPI.Unshipped.txt`, or the build fails. Line endings are LF (see `.editorconfig` and `.gitattributes`).
 
 ## Conventions

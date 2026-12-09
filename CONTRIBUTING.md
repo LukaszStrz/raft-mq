@@ -35,6 +35,8 @@ Thank you for your interest in contributing to `raft-mq`!
    - `test: ...`
    - `chore: ...`
 4. **Quality gates:** All automated checks and review conversations must be resolved before merging. CI builds and tests on Linux and Windows; the `Build and test (linux)` and `Build and test (windows)` checks are required and block merging when they fail.
+5. **Security checks:** [CodeQL](.github/workflows/codeql.yml) analyzes the C# libraries and the workflows on every PR and push to `main` (checks `CodeQL (csharp)` and `CodeQL (actions)`), and [dependency review](.github/workflows/dependency-review.yml) fails a PR that adds a dependency with a known vulnerability of moderate severity or higher (check `Dependency review`). Alerts are listed under the repository's Security tab.
+6. **Dependency updates:** [Dependabot](.github/dependabot.yml) opens grouped weekly PRs for NuGet packages, GitHub Actions and the .NET SDK in `global.json`, titled `chore(deps): ...`.
 
 ## Claude Reviews
 
