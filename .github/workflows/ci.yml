@@ -30,8 +30,23 @@ jobs:
         include:
           - platform: linux
             os: ubuntu-latest
+            rabbitmq-image: rabbitmq:4
+          # Service containers need a Linux runner. An empty image skips the service.
           - platform: windows
             os: windows-latest
+            rabbitmq-image: ''
+
+    # RabbitMQ for the transport plugin's conformance tests, on the Linux leg only.
+    services:
+      rabbitmq:
+        image: ${{ matrix.rabbitmq-image }}
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 20
 
     steps:
       - name: Checkout
@@ -57,6 +72,17 @@ jobs:
           --filter-not-trait "Category=E2E"
           --report-trx
           --coverage --coverage-output-format cobertura
+          --results-directory "${{ github.workspace }}/artifacts/test-results"
+
+      # Not in RaftMq.CI.slnf: these tests need the RabbitMQ service container above.
+      - name: Test RabbitMQ transport
+        if: matrix.platform == 'linux'
+        env:
+          RAFTMQ_RABBITMQ_URI: amqp://guest:guest@localhost:5672
+        run: >
+          dotnet test --project tests/RaftMq.Transport.RabbitMQ.Tests
+          --configuration Release --no-build
+          --report-trx
           --results-directory "${{ github.workspace }}/artifacts/test-results"
 
       - name: Upload test results
