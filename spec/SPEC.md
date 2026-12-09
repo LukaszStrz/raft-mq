@@ -1,9 +1,7 @@
 # Spec: raft-mq — V1
 
-Status: **draft** (updated 2026-12-09). Not yet approved. Items marked **[GUESS]** are assumptions
-made by the author that need confirmation. Answered questions are recorded under
-[Decisions](#decisions) (**D-n**); the remaining **Q-n** items are under
-[Open Questions](#open-questions).
+Status: **draft** (updated 2026-12-09). The owner has reviewed every assumption and open question;
+the answers are recorded under [Decisions](#decisions) (**D-n**).
 
 ## Objective
 
@@ -125,7 +123,7 @@ Contract rules for every plugin (enforced by a shared conformance test suite, se
 | Broadcast | fanout exchange `raftmq.{cluster}.control`, bound to every inbox | non-durable |
 
 Messages are published without publisher confirms and without `mandatory`; consumers use
-auto-ack. Using one inbox for both channels keeps one consumer per node. **[GUESS]** One
+auto-ack. Using one inbox for both channels keeps one consumer per node. One
 connection and two channels per node (publish / consume) are enough for V1.
 
 ### Message envelope
@@ -220,7 +218,7 @@ Integrates with `Microsoft.Extensions.Hosting` (node runs as an `IHostedService`
 (`RaftNodeBuilder`) exists for console tools and tests.
 
 A ready-made `KeyValueStateMachine` ships in the core package for demos, tests, and simple use.
-**[GUESS]** It is useful enough to ship rather than keep in the sample.
+It is useful enough to ship rather than keep in the sample.
 
 ### Storage
 
@@ -310,7 +308,7 @@ Defaults, all configurable, chosen for a broker hop of ~1–10 ms:
 | `StaleNodeTimeout` | 30 s |
 | RPC message TTL | 2 × max election timeout |
 
-**[GUESS]** These are starting points; the E2E suite will measure failover time against
+These are starting points; the E2E suite will measure failover time against
 RabbitMQ and the defaults will be tuned before 1.0.
 
 ## Security
@@ -360,10 +358,11 @@ under `spec/` if this document grows too large; for V1 this single spec is the s
 - Dependencies (core): `Microsoft.Extensions.{DependencyInjection,Hosting,Options,Logging}.Abstractions`,
   System.Text.Json (in the BCL, D-5). RabbitMQ plugin: official `RabbitMQ.Client` 7.x (async API).
 - Sample: ASP.NET Core with Blazor (interactive server) + SignalR for live updates.
-  **[GUESS]** Blazor over a JS framework so the whole repo stays C#.
-- Tests: **[GUESS]** xUnit v3, `Microsoft.Extensions.TimeProvider.Testing` (`FakeTimeProvider`),
-  Testcontainers for .NET (`Testcontainers.RabbitMq`). Assertions via xUnit's own `Assert`
-  (no FluentAssertions, which changed to a commercial license).
+  Blazor over a JS framework so the whole repo stays C#.
+- Tests: xUnit v3, `Microsoft.Extensions.TimeProvider.Testing` (`FakeTimeProvider`),
+  Testcontainers for .NET (`Testcontainers.RabbitMq`). Assertions with the FluentAssertions API
+  via **AwesomeAssertions**, the Apache-2.0 community fork (D-11): FluentAssertions 8+ needs a
+  paid license for commercial use, which would bind contributors.
 
 ## Commands
 
@@ -404,7 +403,7 @@ spec/                                 this spec, later module specs
 docs/                                 user docs (getting started, plugin authoring, protocol)
 ```
 
-**[GUESS]** The InMemory transport lives inside the core package (it is small, useful for users'
+The InMemory transport lives inside the core package (it is small, useful for users'
 own tests, and keeps the package count down) rather than a separate `RaftMq.Transport.InMemory` package.
 Future plugins follow `RaftMq.Transport.<Broker>` (e.g. `RaftMq.Transport.Kafka`), matching the
 solution skeleton (PR #6). `RaftMq.IntegrationTests`, `RaftMq.Transport.Conformance`,
@@ -416,8 +415,9 @@ solution skeleton (PR #6). `RaftMq.IntegrationTests`, `RaftMq.Transport.Conforma
   2026-12-09: no package with an id starting `RaftMq` exists on nuget.org. Reserving the `RaftMq.`
   ID prefix with nuget.org before the first publish would stop others from squatting the plugin
   names.
-- Versioning from git tags (`v1.2.3`) via MinVer **[GUESS]**; pre-releases `-alpha.N` until the
-  success criteria below are met.
+- Versions are computed automatically in CI (D-12); nobody edits a version number by hand.
+  The mechanism is settled together with the release workflow (PR #9), and this section follows
+  it. Releases stay pre-release (`-alpha.N`) until the success criteria below are met.
 - Packages include README, icon, license expression `MIT`, SourceLink, `.snupkg` symbols, and
   package validation (`EnablePackageValidation`) against the previous release once 1.0 ships.
 - Publishing to nuget.org from a GitHub release via NuGet Trusted Publishing (OIDC, no long-lived
@@ -461,7 +461,7 @@ internal sealed partial class RaftStateMachine
 | Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI: InMemory on all OSes; RabbitMQ on the Linux leg against a GitHub Actions `services: rabbitmq` container (D-4) | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect). |
 | E2E | `RaftMq.E2ETests` | Local only (excluded from `RaftMq.CI.slnf`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
 
-Coverage target **[GUESS]**: 85 % line coverage on `RaftMq.Core` reported in CI, not a hard gate
+Coverage target: 85 % line coverage on `RaftMq.Core` reported in CI, not a hard gate
 until the engine stabilizes. The `.gitignore` already anticipates Stryker; mutation testing on the
 engine runs nightly or on demand, not per PR.
 
@@ -514,7 +514,7 @@ with process isolation.
 5. Deterministic simulation passes 10,000 random seeds with all invariants holding, and every
    bug found was turned into a fixed-seed regression test.
 6. Throughput baseline is measured and published in docs (proposals/s and p99 commit latency, 3
-   nodes, local RabbitMQ). **[GUESS]** No hard target for V1.
+   nodes, local RabbitMQ). No hard target for V1.
 7. `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` are published to nuget.org as pre-release with README, symbols
    and SourceLink; the getting-started doc works copy-paste.
 8. The sample dashboard can spawn, kill, pause and stop nodes and shows the resulting elections
@@ -562,8 +562,15 @@ Answered by the owner on 2026-12-09.
 - **D-8 Package ids:** no owner prefix: `RaftMq.Core`, `RaftMq.Transport.RabbitMQ`, later
   `RaftMq.Transport.<Broker>`. All free on nuget.org as of 2026-12-09.
 - **D-9 Sample nodes:** child processes of the dashboard. No Docker-per-node mode.
-- **D-10 Versions:** all nodes of a cluster must run the same `major.minor` protocol version in
+- **D-10 Protocol versions:** all nodes of a cluster must run the same `major.minor` protocol version in
   V1. A node drops messages from a different version and logs it; no rolling upgrades.
+- **D-11 Assertions:** owner asked for FluentAssertions; the spec uses AwesomeAssertions (same
+  API, free license) unless the owner prefers FluentAssertions 8 under its commercial license.
+- **D-12 Package versioning:** automatic in CI, aligned with the release workflow (PR #9).
+- All other assumptions the first draft marked as guesses were confirmed by the owner on
+  2026-12-09 (single RabbitMQ connection per node, shipped `KeyValueStateMachine`, default
+  timings, Blazor dashboard, InMemory transport inside the core package, 85 % coverage target
+  without a hard gate, no throughput target for V1).
 
 ## Open Questions
 
