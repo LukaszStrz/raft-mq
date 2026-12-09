@@ -22,10 +22,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
@@ -36,6 +32,12 @@ jobs:
     name: Release PR and tag
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Only release-please is serialized. The jobs below are tied to one tag and
+    # safe to re-run, so a publish waiting for environment approval doesn't block
+    # later pushes to main.
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
     permissions:
       contents: write
       issues: write
