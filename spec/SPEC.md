@@ -360,9 +360,9 @@ under `spec/` if this document grows too large; for V1 this single spec is the s
 - Sample: ASP.NET Core with Blazor (interactive server) + SignalR for live updates.
   Blazor over a JS framework so the whole repo stays C#.
 - Tests: xUnit v3, `Microsoft.Extensions.TimeProvider.Testing` (`FakeTimeProvider`),
-  Testcontainers for .NET (`Testcontainers.RabbitMq`). Assertions with the FluentAssertions API
-  via **AwesomeAssertions**, the Apache-2.0 community fork (D-11): FluentAssertions 8+ needs a
-  paid license for commercial use, which would bind contributors.
+  Testcontainers for .NET (`Testcontainers.RabbitMq`). Assertions with **FluentAssertions** 8 (D-11). Its Xceed
+  license lists "developing or testing open-source software or open-source projects" as free
+  non-commercial use, and it is a test-only dependency that never ships in the packages.
 
 ## Commands
 
@@ -568,8 +568,8 @@ Answered by the owner on 2026-12-09.
 - **D-9 Sample nodes:** child processes of the dashboard. No Docker-per-node mode.
 - **D-10 Protocol versions:** all nodes of a cluster must run the same `major.minor` protocol version in
   V1. A node drops messages from a different version and logs it; no rolling upgrades.
-- **D-11 Assertions:** owner asked for FluentAssertions; the spec uses AwesomeAssertions (same
-  API, free license) unless the owner prefers FluentAssertions 8 under its commercial license.
+- **D-11 Assertions:** FluentAssertions. Free here because testing an open-source project is
+  non-commercial use under its license, and it never ships in the packages.
 - **D-12 Package versioning:** automatic in CI via release-please and Conventional Commits (PR #9).
 - All other assumptions the first draft marked as guesses were confirmed by the owner on
   2026-12-09 (single RabbitMQ connection per node, shipped `KeyValueStateMachine`, default
