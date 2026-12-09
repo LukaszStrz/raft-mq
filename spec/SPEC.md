@@ -681,7 +681,7 @@ with process isolation.
    and SourceLink; the getting-started doc works copy-paste.
 8. The sample dashboard can spawn, kill, pause and stop nodes and shows the resulting elections
    and membership changes live.
-9. CI runs build, format check, unit and integration tests on Linux, Windows and macOS for every PR.
+9. CI runs build, format check, unit and integration tests on Linux and Windows for every PR.
 
 ## Out of Scope (Deferred)
 
