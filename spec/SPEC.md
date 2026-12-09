@@ -1,7 +1,8 @@
 # Spec: raft-mq — V1
 
-Status: **draft** (2026-12-08). Not yet approved. Items marked **[GUESS]** are assumptions made
-by the author that need confirmation; numbered **Q-n** items are collected under
+Status: **draft** (updated 2026-12-09). Not yet approved. Items marked **[GUESS]** are assumptions
+made by the author that need confirmation. Answered questions are recorded under
+[Decisions](#decisions) (**D-n**); the remaining **Q-n** items are under
 [Open Questions](#open-questions).
 
 ## Objective
@@ -10,6 +11,9 @@ raft-mq is a .NET library that runs the Raft consensus algorithm with a **messag
 only network transport**. Nodes never open connections to each other; every Raft RPC, every
 discovery announcement and every heartbeat travels through a broker (RabbitMQ first, Kafka and
 others via plugins).
+
+The broker is **only the transport**. raft-mq does not offer a message queue to applications;
+what applications get is leader election and a replicated state machine (D-7).
 
 Why this matters: most Raft implementations need every node to know and reach every other node's
 address (static peer lists, open ports, service discovery, mTLS between peers). Many .NET shops
@@ -56,7 +60,7 @@ replicated, strongly consistent state machine with nothing more than broker cred
 ├───────────────────────────────────────────────────────────┤
 │ ITransport  (the only thing a broker plugin implements)   │
 ├──────────────┬───────────────┬────────────────────────────┤
-│ InMemory     │ RabbitMq      │ Kafka (post-V1, see Q-2)   │
+│ InMemory     │ RabbitMq      │ Kafka (V1.1, D-2)          │
 └──────────────┴───────────────┴────────────────────────────┘
 ```
 
@@ -133,16 +137,15 @@ Every payload on the wire is an envelope:
 
 | Field | Purpose |
 |---|---|
-| `v` | Protocol version (starts at 1). Unknown major version → drop and log once. |
+| `v` | Protocol version as `major.minor` (starts at 1.0). Any mismatch with the receiver's own version → drop and log once (D-10). |
 | `cluster` | Cluster name, checked defensively even though topology already isolates clusters. |
 | `from`, `to` | NodeIds (`to` empty for broadcast). |
 | `type` | `RequestVote`, `RequestVoteResult`, `AppendEntries`, `AppendEntriesResult`, `InstallSnapshot`, `InstallSnapshotResult`, `TimeoutNow`, `Announce`, `Heartbeat`, `Leave`, `ForwardProposal`, `ForwardProposalResult`. |
 | `term` | Sender's current term. |
 | `body` | Type-specific body. |
 
-Serialization is pluggable (`IMessageSerializer`). Default: **[GUESS]** MessagePack-CSharp
-(compact binary, fast). Alternative default: System.Text.Json with source generation, which has no
-third-party dependency but is larger on the wire (Q-5). Application commands and snapshots are
+Serialization is pluggable (`IMessageSerializer`). The default is open (Q-5): System.Text.Json
+with source generation (recommended) or MessagePack-CSharp. Application commands and snapshots are
 opaque `byte[]` to the engine; the application serializes them.
 
 Messages larger than the transport's `MaxMessageSize` (RabbitMQ default 128 MiB, Kafka default
@@ -218,7 +221,7 @@ Integrates with `Microsoft.Extensions.Hosting` (node runs as an `IHostedService`
 (`RaftNodeBuilder`) exists for console tools and tests.
 
 A ready-made `KeyValueStateMachine` ships in the core package for demos, tests, and simple use.
-**[GUESS]** It is useful enough to ship rather than keep in the sample (Q-7).
+**[GUESS]** It is useful enough to ship rather than keep in the sample.
 
 ### Storage
 
@@ -317,7 +320,7 @@ RabbitMQ and the defaults will be tuned before 1.0.
 V1 relies on the broker for authentication and transport encryption: TLS and credentials are
 passed through to the broker client, and the cluster should run on a dedicated vhost/ACL. Anyone
 who can publish to the cluster's exchanges can impersonate a node; the spec states this plainly in
-the docs. Optional message signing (HMAC with a shared cluster key) is deferred (Q-6).
+the docs. Optional message signing (HMAC with a shared cluster key) is deferred (D-6).
 
 ## Observability
 
@@ -351,7 +354,7 @@ under `spec/` if this document grows too large; for V1 this single spec is the s
 
 - **.NET 11** (released 2026-11-10, STS) and **C# 15**. Library packages
   multi-target `net10.0;net11.0` so consumers on the current LTS can use them (already set up this
-  way in the solution skeleton); samples and tests target `net11.0` only (Q-1).
+  way in the solution skeleton); samples and tests target `net11.0` only (D-1).
 - SDK pinned in `global.json` (`rollForward: latestFeature`).
 - Central Package Management (`Directory.Packages.props`), shared `Directory.Build.props`
   (nullable enabled, warnings as errors, analyzers at `latest-recommended`, deterministic builds,
@@ -411,8 +414,10 @@ solution skeleton (PR #6). `RaftMq.IntegrationTests`, `RaftMq.Transport.Conforma
 
 ### NuGet packaging
 
-- Package ids `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` (**[GUESS]**, availability on nuget.org not yet
-  checked; Q-8).
+- Package ids `RaftMq.Core` and `RaftMq.Transport.RabbitMQ`, no owner prefix (D-8). Checked on
+  2026-12-09: no package with an id starting `RaftMq` exists on nuget.org. Reserving the `RaftMq.`
+  ID prefix with nuget.org before the first publish would stop others from squatting the plugin
+  names.
 - Versioning from git tags (`v1.2.3`) via MinVer **[GUESS]**; pre-releases `-alpha.N` until the
   success criteria below are met.
 - Packages include README, icon, license expression `MIT`, SourceLink, `.snupkg` symbols, and
@@ -481,9 +486,8 @@ Two projects plus a compose file. RabbitMQ is assumed to run in Docker
     simple key/value form that writes through any node and shows replicated values on all nodes.
   - Optionally links to the RabbitMQ management UI to show the queues the cluster created.
 
-**[GUESS]** Child processes rather than nodes in the dashboard's own process, because kill and
-pause are realistic only with process isolation. Docker-container-per-node is more realistic still
-but slower and needs the Docker socket; deferred (Q-9).
+Nodes run as child processes of the dashboard (D-9), because kill and pause are realistic only
+with process isolation.
 
 ## Boundaries
 
@@ -522,42 +526,45 @@ but slower and needs the Docker socket; deferred (Q-9).
 
 - **Kafka plugin** — per-node inboxes map poorly onto Kafka (topic per node, or one shared topic
   where every node reads everything); needs its own design note. The transport contract is
-  reviewed against Kafka now so it will not need to change (Q-2).
+  reviewed against Kafka now so it will not need to change (D-2).
 - **Other brokers** (Azure Service Bus, NATS, Redis Streams, SQS) — after Kafka proves the plugin
   model.
-- **Message signing / encryption at the Raft layer** — broker TLS and ACLs only in V1 (Q-6).
+- **Message signing / encryption at the Raft layer** — broker TLS and ACLs only in V1 (D-6).
 - **Lease-based reads** — need clock-drift assumptions; ReadIndex only.
 - **Joint consensus / multi-server changes at once** — single-server changes cover auto-discovery.
 - **Persistent storage beyond files** (SQLite, RocksDB, cloud blobs).
 - **Multi-Raft / sharding** (many Raft groups per process).
-- **Higher-level primitives** (distributed lock, leader-only `BackgroundService`, replicated queue)
-  — natural next layer on top of `IStateMachine`; see Q-7.
+- **Higher-level primitives** (distributed lock, leader-only `BackgroundService`) — natural next
+  layer on top of `IStateMachine`. A message queue for applications is not planned at all (D-7).
 - **Running E2E in CI** — local only for V1, as requested.
-- **Docker-container-per-node sample mode** (Q-9).
+- **Docker-container-per-node sample mode** (D-9).
+- **Rolling upgrades across versions** — all nodes must run the same minor version in V1 (D-10).
+
+## Decisions
+
+Answered by the owner on 2026-12-09.
+
+- **D-1 Target frameworks:** library packages multi-target `net10.0;net11.0`; drop `net10.0` when
+  .NET 12 LTS ships.
+- **D-2 Kafka:** not in V1. RabbitMQ only; Kafka plugin in V1.1 with its own design note.
+- **D-6 Security:** broker-level authentication, TLS and ACLs are enough for V1. No message
+  signing at the Raft layer.
+- **D-7 Scope of "MQ":** the message queue is only the transport. raft-mq offers no queue to
+  applications. Repo description updated to match.
+- **D-8 Package ids:** no owner prefix: `RaftMq.Core`, `RaftMq.Transport.RabbitMQ`, later
+  `RaftMq.Transport.<Broker>`. All free on nuget.org as of 2026-12-09.
+- **D-9 Sample nodes:** child processes of the dashboard. No Docker-per-node mode.
+- **D-10 Versions:** all nodes of a cluster must run the same `major.minor` protocol version in
+  V1. A node drops messages from a different version and logs it; no rolling upgrades.
 
 ## Open Questions
 
-1. **Q-1 Target frameworks.** `net11.0` only ("latest"), or `net10.0;net11.0` so LTS users can
-   adopt it? Recommendation: multi-target; drop net10.0 when .NET 12 LTS ships.
-2. **Q-2 Kafka in V1?** Recommendation: RabbitMQ only for V1, Kafka as V1.1 with a design note.
-   Does the owner need Kafka for 1.0?
-3. **Q-3 Default bootstrap mode.** `ExpectInitialMembers(3)` is safest but needs the operator to
+1. **Q-3 Default bootstrap mode.** `ExpectInitialMembers(3)` is safest but needs the operator to
    know the initial size; `BrokerLock` is zero-config but depends on a broker primitive Kafka
    lacks. Which should be the default? (Sample app uses `BrokerLock` either way.)
-4. **Q-4 RabbitMQ in CI.** User asked for "code-level unit/integration tests in CI" and
-   Testcontainers E2E locally. Should the RabbitMQ plugin's conformance tests run in CI against a
-   GitHub Actions `services: rabbitmq` container (cheap, catches plugin bugs), or stay local with E2E?
-   Recommendation: run them in CI on Linux only.
-5. **Q-5 Wire serializer.** MessagePack-CSharp (smaller, faster, one dependency) or
-   System.Text.Json source-gen (no dependency, human-readable in the RabbitMQ UI, which helps the
-   demo)? Recommendation: STJ for V1 for debuggability, swap later behind `IMessageSerializer`.
-6. **Q-6 Security posture.** Is broker-level auth acceptable for V1, or is shared-key message
-   signing needed from the start (e.g. multi-tenant brokers)?
-7. **Q-7 What "message queue library" means.** The repo description says "Raft consensus and
-   message queue library". Is the MQ part only the transport (as this spec assumes), or should V1
-   also offer a replicated queue / work-distribution primitive to applications?
-8. **Q-8 Package ids.** `RaftMq.Core` / `RaftMq.Transport.RabbitMQ`, or a prefix such as `LukaszStrz.RaftMq.*`
-   (reserved-prefix friendly)? Needs a nuget.org availability check.
-9. **Q-9 Sample node isolation.** Child processes (recommended) or Docker containers per node?
-10. **Q-10 Mixed versions.** Should V1 support rolling upgrades across protocol versions, or is
-    "all nodes on the same minor version" acceptable until 1.0?
+2. **Q-4 RabbitMQ in CI.** Should the RabbitMQ plugin's conformance tests run in CI against a
+   GitHub Actions `services: rabbitmq` container, or stay local with E2E? Recommendation: run them
+   in CI on Linux only.
+3. **Q-5 Wire serializer.** System.Text.Json source-gen (no dependency, readable in the RabbitMQ
+   UI) or MessagePack-CSharp (smaller, faster, one dependency)? Recommendation: STJ for V1, swap
+   later behind `IMessageSerializer` if measurements call for it.
