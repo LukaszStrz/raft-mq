@@ -79,6 +79,11 @@ jobs:
           dotnet pack RaftMq.CI.slnf --configuration Release --no-build \
             --output artifacts/packages --version-suffix "$suffix"
 
+      # Checks README, icon, license, both target frameworks, symbols and SourceLink in each package.
+      - name: Check packages
+        if: matrix.platform == 'linux'
+        run: dotnet run eng/verify-packages.cs -- artifacts/packages net10.0 net11.0
+
       - name: Upload packages
         if: matrix.platform == 'linux'
         uses: actions/upload-artifact@v7
