@@ -74,6 +74,8 @@ jobs:
             Review this pull request. Read REVIEW.md in the repository root first and
             follow it. Start from `gh pr diff` and read other files only where the diff
             needs context.
+            Post the review on the PR: each finding with the inline comment tool, then
+            the summary with `gh pr comment`. Your final message is not shown to anyone.
           claude_args: |
             --model ${{ github.event.label.name == 'claude-review-opus' && 'claude-opus-5-5' || 'claude-sonnet-5-5' }}
             --max-turns 25
