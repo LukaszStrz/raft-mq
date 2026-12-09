@@ -14,7 +14,10 @@ internal sealed class InMemoryInbox
     private readonly InMemoryTransportHub _hub;
     private readonly Channel<ReadOnlyMemory<byte>> _channel;
     private readonly Func<InboundMessage, ValueTask> _onMessage;
+    private readonly Lock _pauseGate = new();
     private Task _pump = Task.CompletedTask;
+    private TaskCompletionSource? _resumed;
+    private volatile bool _stopped;
 
     public InMemoryInbox(InMemoryTransportHub hub, Func<InboundMessage, ValueTask> onMessage)
     {
@@ -35,15 +38,64 @@ internal sealed class InMemoryInbox
     public void Post(ReadOnlyMemory<byte> payload) => _channel.Writer.TryWrite(payload);
 
     /// <summary>
+    /// Holds delivery after the callback in progress, if any, returns. Messages keep queuing in the
+    /// bounded inbox, as in a broker queue whose consumer stopped.
+    /// </summary>
+    public void Pause()
+    {
+        lock (_pauseGate)
+        {
+            // A stopped pump is never resumed again, so pausing it would hang StopAsync.
+            if (_stopped)
+            {
+                return;
+            }
+
+            _resumed ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    internal bool IsPaused
+    {
+        get
+        {
+            lock (_pauseGate)
+            {
+                return _resumed is not null;
+            }
+        }
+    }
+
+    public void Resume()
+    {
+        TaskCompletionSource? resumed;
+        lock (_pauseGate)
+        {
+            resumed = _resumed;
+            _resumed = null;
+        }
+
+        resumed?.TrySetResult();
+    }
+
+    /// <summary>
     /// Stops accepting messages, drops the undelivered ones and waits for an in-flight callback,
     /// unless it is called from that callback, which would wait for itself.
     /// </summary>
     public Task StopAsync()
     {
+        lock (_pauseGate)
+        {
+            _stopped = true;
+        }
+
         _channel.Writer.TryComplete();
         while (_channel.Reader.TryRead(out _))
         {
         }
+
+        // A paused pump must wake up to see that it is stopped.
+        Resume();
 
         return ReferenceEquals(CurrentPump.Value, this) ? Task.CompletedTask : _pump;
     }
@@ -55,6 +107,12 @@ internal sealed class InMemoryInbox
         {
             while (_channel.Reader.TryRead(out var payload))
             {
+                await WhilePausedAsync().ConfigureAwait(false);
+                if (_stopped)
+                {
+                    return;
+                }
+
                 try
                 {
                     await _onMessage(new InboundMessage(payload)).ConfigureAwait(false);
@@ -66,6 +124,14 @@ internal sealed class InMemoryInbox
                     _hub.CountFailedCallback();
                 }
             }
+        }
+    }
+
+    private Task WhilePausedAsync()
+    {
+        lock (_pauseGate)
+        {
+            return _resumed?.Task ?? Task.CompletedTask;
         }
     }
 }
