@@ -1,0 +1,183 @@
+name: Release
+
+# Automatic versioning with release-please (https://github.com/googleapis/release-please).
+#
+# On every push to main, release-please reads the Conventional Commit messages
+# (our squash-merged PR titles) since the last release and keeps a release PR
+# open that bumps the version and updates CHANGELOG.md:
+#   fix: -> patch, feat: -> minor, feat!: / BREAKING CHANGE -> major
+#   (while below 1.0.0, breaking changes bump the minor version instead).
+# Merging that release PR tags the commit (vX.Y.Z), creates the GitHub release,
+# and the jobs below build, test, pack and push the packages to nuget.org.
+# To force a version, put "Release-As: 1.0.0" in a commit message body.
+#
+# nuget.org authentication uses Trusted Publishing: the publish job's GitHub OIDC
+# token is exchanged for an API key valid for one hour, so no NuGet API key is
+# stored in this repository. The nuget.org policy must name this file (release.yml).
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  release-please:
+    name: Release PR and tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only release-please is serialized. The jobs below are tied to one tag and
+    # safe to re-run, so a publish waiting for environment approval doesn't block
+    # later pushes to main.
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+
+    steps:
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    name: Build, test and pack
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore RaftMq.CI.slnf
+
+      - name: Build
+        run: >
+          dotnet build RaftMq.CI.slnf --configuration Release --no-restore
+          -p:Version=${{ needs.release-please.outputs.version }}
+
+      # RaftMq.CI.slnf leaves out the Docker-based E2E tests, which run locally only.
+      - name: Test
+        run: >
+          dotnet test --solution RaftMq.CI.slnf
+          --configuration Release --no-build
+          --filter-not-trait "Category=E2E"
+
+      - name: Pack
+        run: >
+          dotnet pack RaftMq.CI.slnf --configuration Release --no-build
+          --output artifacts/packages
+          -p:Version=${{ needs.release-please.outputs.version }}
+
+      - name: Check packages
+        shell: bash
+        run: |
+          version="${{ needs.release-please.outputs.version }}"
+          for id in RaftMq.Core RaftMq.Transport.RabbitMQ; do
+            for ext in nupkg snupkg; do
+              file="artifacts/packages/$id.$version.$ext"
+              [ -f "$file" ] || { echo "::error::Missing $file"; ls -l artifacts/packages; exit 1; }
+            done
+          done
+          ls -l artifacts/packages
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: artifacts/packages/
+          if-no-files-found: error
+
+  publish:
+    name: Push to nuget.org
+    needs: [release-please, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Deployment environment: lets you add required reviewers in
+    # Settings > Environments, and can be pinned in the nuget.org policy.
+    environment:
+      name: nuget
+      url: https://www.nuget.org/packages/RaftMq.Core/${{ needs.release-please.outputs.version }}
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC token for nuget.org Trusted Publishing
+
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          name: nuget-packages
+          path: artifacts/packages
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # Exchanges the OIDC token for a nuget.org API key valid for one hour.
+      - name: NuGet login (Trusted Publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }} # nuget.org profile name, not an email address
+
+      # Pushing a .nupkg also pushes the .snupkg next to it to the symbol server.
+      # --skip-duplicate makes re-running a partly failed publish safe.
+      - name: Push
+        shell: bash
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          for pkg in artifacts/packages/*.nupkg; do
+            dotnet nuget push "$pkg" \
+              --api-key "$NUGET_API_KEY" \
+              --source https://api.nuget.org/v3/index.json \
+              --skip-duplicate
+          done
+
+  attach-packages:
+    name: Attach packages to GitHub release
+    needs: [release-please, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          name: nuget-packages
+          path: artifacts/packages
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release upload "${{ needs.release-please.outputs.tag_name }}"
+          artifacts/packages/* --clobber --repo "$GITHUB_REPOSITORY"

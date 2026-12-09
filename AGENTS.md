@@ -1,0 +1,34 @@
+# AGENTS.md
+
+Instructions for AI coding agents working in this repository. Details for humans and agents are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Project
+
+`raft-mq` is a .NET library that implements Raft consensus over a message queue (RabbitMQ, Kafka, ...). The core engine is `src/RaftMq.Core`; each queue transport is a separate plugin project, such as `src/RaftMq.Transport.RabbitMQ`.
+
+## Build and test
+
+```sh
+dotnet build RaftMq.slnx
+dotnet test --solution RaftMq.CI.slnf   # unit and integration tests, as CI runs them
+dotnet format --verify-no-changes       # formatting and analyzers
+```
+
+- The SDK is pinned in `global.json` (.NET 11). Libraries target `net10.0;net11.0`; tests run on `net11.0`.
+- End-to-end tests in `tests/RaftMq.E2ETests` need Docker (Testcontainers) and never run in CI. Mark E2E test classes with `[Trait("Category", "E2E")]`, and add every new CI-safe test project to `RaftMq.CI.slnf`.
+- Warnings are errors in CI. Line endings are LF (see `.editorconfig` and `.gitattributes`).
+
+## Conventions
+
+- Branch from `main` with a prefix: `feat/`, `fix/`, `docs/`, `chore/`.
+- PRs are squash-merged, and the PR title becomes the commit subject, so PR titles must follow Conventional Commits (`feat: ...`, `fix: ...`, `docs: ...`, `chore: ...`). Versions are computed from them by release-please, so `feat:` and `fix:` affect the release.
+- Keep each PR to one logical change, and fill in `.github/pull_request_template.md`.
+
+## Claude reviews cost money
+
+Claude PR reviews are paid for with Anthropic API credits, so:
+
+- Never trigger a Claude review. Reviews run only when the owner adds the `claude-review-sonnet` or `claude-review-opus` label. Don't add or remove those labels, and don't mention `@claude` to start one.
+- Batch all fixes for review comments into a single push.
+- Ask the owner before pushing to a PR that has already been reviewed.
+- Don't change `.github/workflows/claude-review.yml` to run reviews automatically.

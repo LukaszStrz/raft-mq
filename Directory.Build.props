@@ -20,7 +20,8 @@
   </PropertyGroup>
 
   <PropertyGroup Label="Packaging">
-    <VersionPrefix>0.1.0</VersionPrefix>
+    <!-- Set by release-please in its release PR; do not edit by hand. -->
+    <VersionPrefix>0.1.0</VersionPrefix> <!-- x-release-please-version -->
     <Authors>Łukasz Strzelecki</Authors>
     <Copyright>Copyright (c) 2026 Łukasz Strzelecki</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

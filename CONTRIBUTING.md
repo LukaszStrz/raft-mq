@@ -36,6 +36,35 @@ Thank you for your interest in contributing to `raft-mq`!
    - `chore: ...`
 4. **Quality gates:** All automated checks and review conversations must be resolved before merging.
 
+## Claude Reviews
+
+Claude reviews pull requests through the [Claude PR review workflow](.github/workflows/claude-review.yml). Each review is paid for with Anthropic API credits, so reviews never run automatically: not when a PR is opened, marked ready, reopened or pushed to.
+
+To ask for a review, add one of these labels to a ready (non-draft) PR. The workflow removes the label when it starts, so you can add it again later for another review. Labels on drafts, fork PRs and Dependabot PRs are ignored.
+
+| Label | Model | Relative cost |
+| --- | --- | --- |
+| `claude-review-sonnet` | Claude Sonnet 5.5 | 1x |
+| `claude-review-opus` | Claude Opus 5.5 | about 2x |
+
+To keep costs down:
+
+- Ask for a review once the PR is complete, not after every change.
+- Batch review fixes into one push, then ask for one follow-up review with the label.
+- A review stops after 15 turns, and a review that has started always runs to completion.
+
+Changes to `claude-review.yml` take effect only after they are merged: on a PR that changes that file, the review step skips itself.
+
+## Releasing
+
+Versions are computed automatically from Conventional Commit PR titles by [release-please](https://github.com/googleapis/release-please), run by the [Release workflow](.github/workflows/release.yml):
+
+- After each merge to `main`, release-please opens or updates a release PR titled `chore: release X.Y.Z` that bumps the version in `Directory.Build.props` and updates `CHANGELOG.md`.
+- `fix:` bumps the patch version, `feat:` the minor version, and `feat!:` or a `BREAKING CHANGE:` footer the major version. Below 1.0.0, breaking changes bump the minor version.
+- Merging the release PR tags the commit `vX.Y.Z`, creates the GitHub release, and publishes `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` to nuget.org through Trusted Publishing.
+- To force a version, put `Release-As: 1.0.0` in the squash commit message body when merging. That is the PR description only if the repository's squash merge message setting is "Pull request title and description".
+- Builds of PRs and `main` that are not releases are packed as prereleases (`X.Y.Z-pr.N.R`, `X.Y.Z-ci.R`) and kept as CI artifacts only.
+
 ## License
 
 By contributing to `raft-mq`, you agree that your contributions will be licensed under the [MIT License](LICENSE).
