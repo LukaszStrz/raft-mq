@@ -32,6 +32,6 @@ dotnet format --verify-no-changes       # formatting and analyzers
 Claude PR reviews are paid for with Anthropic API credits, so:
 
 - Never trigger a Claude review. Reviews run only when the owner adds the `claude-review-sonnet` or `claude-review-opus` label. Don't add or remove those labels, and don't mention `@claude` to start one.
-- Batch all fixes for review comments into a single push.
-- Ask the owner before pushing to a PR that has already been reviewed.
+- Batch all fixes for one review's findings into a single push per review round.
+- That push needs no approval: pushing fixes for a Claude review's findings to the PR it reviewed is fine without asking. Ask the owner before pushing anything else to a PR that has already been reviewed.
 - Don't change `.github/workflows/claude-review.yml` to run reviews automatically.
