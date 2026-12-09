@@ -98,7 +98,7 @@ public interface ITransport : IAsyncDisposable
     // must fit under it.
     int MaxMessageSize { get; }
 
-    // Connected / Reconnecting / Faulted, for health checks and metrics.
+    // NotStarted / Connected / Reconnecting / Faulted, for health checks and metrics.
     TransportState State { get; }
     event EventHandler<TransportState>? StateChanged;
 }

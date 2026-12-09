@@ -22,6 +22,195 @@ RaftMq.LogEntryKind.Configuration = 1 -> RaftMq.LogEntryKind
 RaftMq.LogEntryKind.Dissolve = 4 -> RaftMq.LogEntryKind
 RaftMq.LogEntryKind.NoOp = 2 -> RaftMq.LogEntryKind
 RaftMq.LogEntryKind.Session = 3 -> RaftMq.LogEntryKind
+RaftMq.Messages.Announce
+RaftMq.Messages.Announce.Announce(string! LibraryVersion, System.DateTimeOffset StartedAt, System.Collections.Immutable.ImmutableDictionary<string!, string!>! Metadata, System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! ProposedSet) -> void
+RaftMq.Messages.Announce.Deconstruct(out string! LibraryVersion, out System.DateTimeOffset StartedAt, out System.Collections.Immutable.ImmutableDictionary<string!, string!>! Metadata, out System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! ProposedSet) -> void
+RaftMq.Messages.Announce.Equals(RaftMq.Messages.Announce? other) -> bool
+RaftMq.Messages.Announce.LibraryVersion.get -> string!
+RaftMq.Messages.Announce.LibraryVersion.init -> void
+RaftMq.Messages.Announce.Metadata.get -> System.Collections.Immutable.ImmutableDictionary<string!, string!>!
+RaftMq.Messages.Announce.Metadata.init -> void
+RaftMq.Messages.Announce.ProposedSet.get -> System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>!
+RaftMq.Messages.Announce.ProposedSet.init -> void
+RaftMq.Messages.Announce.StartedAt.get -> System.DateTimeOffset
+RaftMq.Messages.Announce.StartedAt.init -> void
+RaftMq.Messages.AppendEntries
+RaftMq.Messages.AppendEntries.AppendEntries(long PrevLogIndex, long PrevLogTerm, System.Collections.Immutable.ImmutableArray<RaftMq.LogEntry!> Entries, long LeaderCommit) -> void
+RaftMq.Messages.AppendEntries.Deconstruct(out long PrevLogIndex, out long PrevLogTerm, out System.Collections.Immutable.ImmutableArray<RaftMq.LogEntry!> Entries, out long LeaderCommit) -> void
+RaftMq.Messages.AppendEntries.Entries.get -> System.Collections.Immutable.ImmutableArray<RaftMq.LogEntry!>
+RaftMq.Messages.AppendEntries.Entries.init -> void
+RaftMq.Messages.AppendEntries.Equals(RaftMq.Messages.AppendEntries? other) -> bool
+RaftMq.Messages.AppendEntries.LeaderCommit.get -> long
+RaftMq.Messages.AppendEntries.LeaderCommit.init -> void
+RaftMq.Messages.AppendEntries.PrevLogIndex.get -> long
+RaftMq.Messages.AppendEntries.PrevLogIndex.init -> void
+RaftMq.Messages.AppendEntries.PrevLogTerm.get -> long
+RaftMq.Messages.AppendEntries.PrevLogTerm.init -> void
+RaftMq.Messages.AppendEntriesResult
+RaftMq.Messages.AppendEntriesResult.AppendEntriesResult(bool Success, long MatchIndex, long ConflictIndex, long ConflictTerm) -> void
+RaftMq.Messages.AppendEntriesResult.ConflictIndex.get -> long
+RaftMq.Messages.AppendEntriesResult.ConflictIndex.init -> void
+RaftMq.Messages.AppendEntriesResult.ConflictTerm.get -> long
+RaftMq.Messages.AppendEntriesResult.ConflictTerm.init -> void
+RaftMq.Messages.AppendEntriesResult.Deconstruct(out bool Success, out long MatchIndex, out long ConflictIndex, out long ConflictTerm) -> void
+RaftMq.Messages.AppendEntriesResult.Equals(RaftMq.Messages.AppendEntriesResult? other) -> bool
+RaftMq.Messages.AppendEntriesResult.MatchIndex.get -> long
+RaftMq.Messages.AppendEntriesResult.MatchIndex.init -> void
+RaftMq.Messages.AppendEntriesResult.Success.get -> bool
+RaftMq.Messages.AppendEntriesResult.Success.init -> void
+RaftMq.Messages.BootstrapLock
+RaftMq.Messages.BootstrapLock.BootstrapLock(System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! Set) -> void
+RaftMq.Messages.BootstrapLock.Deconstruct(out System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! Set) -> void
+RaftMq.Messages.BootstrapLock.Equals(RaftMq.Messages.BootstrapLock? other) -> bool
+RaftMq.Messages.BootstrapLock.Set.get -> System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>!
+RaftMq.Messages.BootstrapLock.Set.init -> void
+RaftMq.Messages.Envelope
+RaftMq.Messages.Envelope.<Clone>$() -> RaftMq.Messages.Envelope!
+RaftMq.Messages.Envelope.Body.get -> RaftMq.Messages.MessageBody!
+RaftMq.Messages.Envelope.Cluster.get -> string!
+RaftMq.Messages.Envelope.Envelope(RaftMq.Messages.ProtocolVersion version, string! cluster, RaftMq.NodeId from, RaftMq.NodeId? to, long term, string! incarnation, RaftMq.Messages.MessageBody! body) -> void
+RaftMq.Messages.Envelope.Equals(RaftMq.Messages.Envelope? other) -> bool
+RaftMq.Messages.Envelope.From.get -> RaftMq.NodeId
+RaftMq.Messages.Envelope.Incarnation.get -> string!
+RaftMq.Messages.Envelope.IsBroadcast.get -> bool
+RaftMq.Messages.Envelope.Term.get -> long
+RaftMq.Messages.Envelope.To.get -> RaftMq.NodeId?
+RaftMq.Messages.Envelope.Type.get -> RaftMq.Messages.MessageType
+RaftMq.Messages.Envelope.Version.get -> RaftMq.Messages.ProtocolVersion
+RaftMq.Messages.ForwardProposal
+RaftMq.Messages.ForwardProposal.AckedUpTo.get -> long
+RaftMq.Messages.ForwardProposal.AckedUpTo.init -> void
+RaftMq.Messages.ForwardProposal.Command.get -> System.ReadOnlyMemory<byte>
+RaftMq.Messages.ForwardProposal.Command.init -> void
+RaftMq.Messages.ForwardProposal.Deconstruct(out RaftMq.ProposalId ProposalId, out long AckedUpTo, out System.ReadOnlyMemory<byte> Command) -> void
+RaftMq.Messages.ForwardProposal.Equals(RaftMq.Messages.ForwardProposal? other) -> bool
+RaftMq.Messages.ForwardProposal.ForwardProposal(RaftMq.ProposalId ProposalId, long AckedUpTo, System.ReadOnlyMemory<byte> Command) -> void
+RaftMq.Messages.ForwardProposal.ProposalId.get -> RaftMq.ProposalId
+RaftMq.Messages.ForwardProposal.ProposalId.init -> void
+RaftMq.Messages.ForwardProposalResult
+RaftMq.Messages.ForwardProposalResult.Deconstruct(out RaftMq.ProposalId ProposalId, out RaftMq.Messages.ForwardProposalStatus Status, out System.ReadOnlyMemory<byte> Result, out RaftMq.NodeId? LeaderId) -> void
+RaftMq.Messages.ForwardProposalResult.Equals(RaftMq.Messages.ForwardProposalResult? other) -> bool
+RaftMq.Messages.ForwardProposalResult.ForwardProposalResult(RaftMq.ProposalId ProposalId, RaftMq.Messages.ForwardProposalStatus Status, System.ReadOnlyMemory<byte> Result, RaftMq.NodeId? LeaderId) -> void
+RaftMq.Messages.ForwardProposalResult.LeaderId.get -> RaftMq.NodeId?
+RaftMq.Messages.ForwardProposalResult.LeaderId.init -> void
+RaftMq.Messages.ForwardProposalResult.ProposalId.get -> RaftMq.ProposalId
+RaftMq.Messages.ForwardProposalResult.ProposalId.init -> void
+RaftMq.Messages.ForwardProposalResult.Result.get -> System.ReadOnlyMemory<byte>
+RaftMq.Messages.ForwardProposalResult.Result.init -> void
+RaftMq.Messages.ForwardProposalResult.Status.get -> RaftMq.Messages.ForwardProposalStatus
+RaftMq.Messages.ForwardProposalResult.Status.init -> void
+RaftMq.Messages.ForwardProposalStatus
+RaftMq.Messages.ForwardProposalStatus.Applied = 0 -> RaftMq.Messages.ForwardProposalStatus
+RaftMq.Messages.ForwardProposalStatus.NotLeader = 1 -> RaftMq.Messages.ForwardProposalStatus
+RaftMq.Messages.ForwardProposalStatus.Rejected = 2 -> RaftMq.Messages.ForwardProposalStatus
+RaftMq.Messages.Heartbeat
+RaftMq.Messages.Heartbeat.Deconstruct(out bool IsLeader, out System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! ProposedSet, out System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! LockedSet, out System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! IncarnationSet) -> void
+RaftMq.Messages.Heartbeat.Equals(RaftMq.Messages.Heartbeat? other) -> bool
+RaftMq.Messages.Heartbeat.Heartbeat(bool IsLeader, System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! ProposedSet, System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! LockedSet, System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! IncarnationSet) -> void
+RaftMq.Messages.Heartbeat.IncarnationSet.get -> System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>!
+RaftMq.Messages.Heartbeat.IncarnationSet.init -> void
+RaftMq.Messages.Heartbeat.IsLeader.get -> bool
+RaftMq.Messages.Heartbeat.IsLeader.init -> void
+RaftMq.Messages.Heartbeat.LockedSet.get -> System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>!
+RaftMq.Messages.Heartbeat.LockedSet.init -> void
+RaftMq.Messages.Heartbeat.ProposedSet.get -> System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>!
+RaftMq.Messages.Heartbeat.ProposedSet.init -> void
+RaftMq.Messages.InstallSnapshot
+RaftMq.Messages.InstallSnapshot.Configuration.get -> RaftMq.ClusterConfiguration!
+RaftMq.Messages.InstallSnapshot.Configuration.init -> void
+RaftMq.Messages.InstallSnapshot.Data.get -> System.ReadOnlyMemory<byte>
+RaftMq.Messages.InstallSnapshot.Data.init -> void
+RaftMq.Messages.InstallSnapshot.Deconstruct(out long LastIncludedIndex, out long LastIncludedTerm, out RaftMq.ClusterConfiguration! Configuration, out long Offset, out System.ReadOnlyMemory<byte> Data, out bool Done) -> void
+RaftMq.Messages.InstallSnapshot.Done.get -> bool
+RaftMq.Messages.InstallSnapshot.Done.init -> void
+RaftMq.Messages.InstallSnapshot.Equals(RaftMq.Messages.InstallSnapshot? other) -> bool
+RaftMq.Messages.InstallSnapshot.InstallSnapshot(long LastIncludedIndex, long LastIncludedTerm, RaftMq.ClusterConfiguration! Configuration, long Offset, System.ReadOnlyMemory<byte> Data, bool Done) -> void
+RaftMq.Messages.InstallSnapshot.LastIncludedIndex.get -> long
+RaftMq.Messages.InstallSnapshot.LastIncludedIndex.init -> void
+RaftMq.Messages.InstallSnapshot.LastIncludedTerm.get -> long
+RaftMq.Messages.InstallSnapshot.LastIncludedTerm.init -> void
+RaftMq.Messages.InstallSnapshot.Offset.get -> long
+RaftMq.Messages.InstallSnapshot.Offset.init -> void
+RaftMq.Messages.InstallSnapshotResult
+RaftMq.Messages.InstallSnapshotResult.Deconstruct(out long LastIncludedIndex, out long NextOffset, out bool Done) -> void
+RaftMq.Messages.InstallSnapshotResult.Done.get -> bool
+RaftMq.Messages.InstallSnapshotResult.Done.init -> void
+RaftMq.Messages.InstallSnapshotResult.Equals(RaftMq.Messages.InstallSnapshotResult? other) -> bool
+RaftMq.Messages.InstallSnapshotResult.InstallSnapshotResult(long LastIncludedIndex, long NextOffset, bool Done) -> void
+RaftMq.Messages.InstallSnapshotResult.LastIncludedIndex.get -> long
+RaftMq.Messages.InstallSnapshotResult.LastIncludedIndex.init -> void
+RaftMq.Messages.InstallSnapshotResult.NextOffset.get -> long
+RaftMq.Messages.InstallSnapshotResult.NextOffset.init -> void
+RaftMq.Messages.Leave
+RaftMq.Messages.Leave.Equals(RaftMq.Messages.Leave? other) -> bool
+RaftMq.Messages.Leave.Leave() -> void
+RaftMq.Messages.MessageBody
+RaftMq.Messages.MessageBody.MessageBody(RaftMq.Messages.MessageBody! original) -> void
+RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.Announce = 11 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.AppendEntries = 2 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.AppendEntriesResult = 3 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.BootstrapLock = 14 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.ForwardProposal = 9 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.ForwardProposalResult = 10 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.Heartbeat = 12 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.InstallSnapshot = 4 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.InstallSnapshotResult = 5 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.Leave = 13 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.ReadIndex = 7 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.ReadIndexResult = 8 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.Removed = 15 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.RequestVote = 0 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.RequestVoteResult = 1 -> RaftMq.Messages.MessageType
+RaftMq.Messages.MessageType.TimeoutNow = 6 -> RaftMq.Messages.MessageType
+RaftMq.Messages.ProtocolVersion
+RaftMq.Messages.ProtocolVersion.Equals(RaftMq.Messages.ProtocolVersion other) -> bool
+RaftMq.Messages.ProtocolVersion.Major.get -> int
+RaftMq.Messages.ProtocolVersion.Minor.get -> int
+RaftMq.Messages.ProtocolVersion.ProtocolVersion() -> void
+RaftMq.Messages.ProtocolVersion.ProtocolVersion(int major, int minor) -> void
+RaftMq.Messages.ReadIndex
+RaftMq.Messages.ReadIndex.Deconstruct(out System.Guid RequestId) -> void
+RaftMq.Messages.ReadIndex.Equals(RaftMq.Messages.ReadIndex? other) -> bool
+RaftMq.Messages.ReadIndex.ReadIndex(System.Guid RequestId) -> void
+RaftMq.Messages.ReadIndex.RequestId.get -> System.Guid
+RaftMq.Messages.ReadIndex.RequestId.init -> void
+RaftMq.Messages.ReadIndexResult
+RaftMq.Messages.ReadIndexResult.CommitIndex.get -> long
+RaftMq.Messages.ReadIndexResult.CommitIndex.init -> void
+RaftMq.Messages.ReadIndexResult.Deconstruct(out System.Guid RequestId, out bool Success, out long CommitIndex) -> void
+RaftMq.Messages.ReadIndexResult.Equals(RaftMq.Messages.ReadIndexResult? other) -> bool
+RaftMq.Messages.ReadIndexResult.ReadIndexResult(System.Guid RequestId, bool Success, long CommitIndex) -> void
+RaftMq.Messages.ReadIndexResult.RequestId.get -> System.Guid
+RaftMq.Messages.ReadIndexResult.RequestId.init -> void
+RaftMq.Messages.ReadIndexResult.Success.get -> bool
+RaftMq.Messages.ReadIndexResult.Success.init -> void
+RaftMq.Messages.Removed
+RaftMq.Messages.Removed.Equals(RaftMq.Messages.Removed? other) -> bool
+RaftMq.Messages.Removed.Removed() -> void
+RaftMq.Messages.RequestVote
+RaftMq.Messages.RequestVote.Deconstruct(out long LastLogIndex, out long LastLogTerm, out bool PreVote, out bool LeadershipTransfer) -> void
+RaftMq.Messages.RequestVote.Equals(RaftMq.Messages.RequestVote? other) -> bool
+RaftMq.Messages.RequestVote.LastLogIndex.get -> long
+RaftMq.Messages.RequestVote.LastLogIndex.init -> void
+RaftMq.Messages.RequestVote.LastLogTerm.get -> long
+RaftMq.Messages.RequestVote.LastLogTerm.init -> void
+RaftMq.Messages.RequestVote.LeadershipTransfer.get -> bool
+RaftMq.Messages.RequestVote.LeadershipTransfer.init -> void
+RaftMq.Messages.RequestVote.PreVote.get -> bool
+RaftMq.Messages.RequestVote.PreVote.init -> void
+RaftMq.Messages.RequestVote.RequestVote(long LastLogIndex, long LastLogTerm, bool PreVote, bool LeadershipTransfer) -> void
+RaftMq.Messages.RequestVoteResult
+RaftMq.Messages.RequestVoteResult.Deconstruct(out bool VoteGranted, out bool PreVote) -> void
+RaftMq.Messages.RequestVoteResult.Equals(RaftMq.Messages.RequestVoteResult? other) -> bool
+RaftMq.Messages.RequestVoteResult.PreVote.get -> bool
+RaftMq.Messages.RequestVoteResult.PreVote.init -> void
+RaftMq.Messages.RequestVoteResult.RequestVoteResult(bool VoteGranted, bool PreVote) -> void
+RaftMq.Messages.RequestVoteResult.VoteGranted.get -> bool
+RaftMq.Messages.RequestVoteResult.VoteGranted.init -> void
+RaftMq.Messages.TimeoutNow
+RaftMq.Messages.TimeoutNow.Equals(RaftMq.Messages.TimeoutNow? other) -> bool
+RaftMq.Messages.TimeoutNow.TimeoutNow() -> void
 RaftMq.NodeId
 RaftMq.NodeId.CompareTo(RaftMq.NodeId other) -> int
 RaftMq.NodeId.CompareTo(object? obj) -> int
@@ -53,18 +242,200 @@ RaftMq.RaftRole.Follower = 0 -> RaftMq.RaftRole
 RaftMq.RaftRole.Leader = 3 -> RaftMq.RaftRole
 RaftMq.RaftRole.Learner = 4 -> RaftMq.RaftRole
 RaftMq.RaftRole.PreCandidate = 1 -> RaftMq.RaftRole
+RaftMq.Transport.ITransport
+RaftMq.Transport.ITransport.BroadcastAsync(System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+RaftMq.Transport.ITransport.MaxMessageSize.get -> int
+RaftMq.Transport.ITransport.SendAsync(RaftMq.NodeId recipient, System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+RaftMq.Transport.ITransport.StartAsync(RaftMq.Transport.TransportContext! context, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task!
+RaftMq.Transport.ITransport.State.get -> RaftMq.Transport.TransportState
+RaftMq.Transport.ITransport.StateChanged -> System.EventHandler<RaftMq.Transport.TransportState>?
+RaftMq.Transport.InboundMessage
+RaftMq.Transport.InboundMessage.Deconstruct(out System.ReadOnlyMemory<byte> Payload) -> void
+RaftMq.Transport.InboundMessage.Equals(RaftMq.Transport.InboundMessage other) -> bool
+RaftMq.Transport.InboundMessage.InboundMessage() -> void
+RaftMq.Transport.InboundMessage.InboundMessage(System.ReadOnlyMemory<byte> Payload) -> void
+RaftMq.Transport.InboundMessage.Payload.get -> System.ReadOnlyMemory<byte>
+RaftMq.Transport.InboundMessage.Payload.init -> void
+RaftMq.Transport.TransportContext
+RaftMq.Transport.TransportContext.<Clone>$() -> RaftMq.Transport.TransportContext!
+RaftMq.Transport.TransportContext.ClusterName.get -> string!
+RaftMq.Transport.TransportContext.ClusterName.init -> void
+RaftMq.Transport.TransportContext.Deconstruct(out string! ClusterName, out RaftMq.NodeId Self, out System.Func<RaftMq.Transport.InboundMessage, System.Threading.Tasks.ValueTask>! OnMessage) -> void
+RaftMq.Transport.TransportContext.Equals(RaftMq.Transport.TransportContext? other) -> bool
+RaftMq.Transport.TransportContext.OnMessage.get -> System.Func<RaftMq.Transport.InboundMessage, System.Threading.Tasks.ValueTask>!
+RaftMq.Transport.TransportContext.OnMessage.init -> void
+RaftMq.Transport.TransportContext.Self.get -> RaftMq.NodeId
+RaftMq.Transport.TransportContext.Self.init -> void
+RaftMq.Transport.TransportContext.TransportContext(string! ClusterName, RaftMq.NodeId Self, System.Func<RaftMq.Transport.InboundMessage, System.Threading.Tasks.ValueTask>! OnMessage) -> void
+RaftMq.Transport.TransportState
+RaftMq.Transport.TransportState.Connected = 1 -> RaftMq.Transport.TransportState
+RaftMq.Transport.TransportState.Faulted = 3 -> RaftMq.Transport.TransportState
+RaftMq.Transport.TransportState.NotStarted = 0 -> RaftMq.Transport.TransportState
+RaftMq.Transport.TransportState.Reconnecting = 2 -> RaftMq.Transport.TransportState
+abstract RaftMq.Messages.MessageBody.<Clone>$() -> RaftMq.Messages.MessageBody!
+abstract RaftMq.Messages.MessageBody.Type.get -> RaftMq.Messages.MessageType
 const RaftMq.NodeId.EnvironmentVariableName = "RAFTMQ_NODE_ID" -> string!
 override RaftMq.ClusterConfiguration.Equals(object? obj) -> bool
 override RaftMq.ClusterConfiguration.GetHashCode() -> int
 override RaftMq.ClusterConfiguration.ToString() -> string!
 override RaftMq.LogEntry.ToString() -> string!
+override RaftMq.Messages.Announce.<Clone>$() -> RaftMq.Messages.Announce!
+override RaftMq.Messages.Announce.Equals(object? obj) -> bool
+override RaftMq.Messages.Announce.GetHashCode() -> int
+override RaftMq.Messages.Announce.ToString() -> string!
+override RaftMq.Messages.Announce.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.AppendEntries.<Clone>$() -> RaftMq.Messages.AppendEntries!
+override RaftMq.Messages.AppendEntries.Equals(object? obj) -> bool
+override RaftMq.Messages.AppendEntries.GetHashCode() -> int
+override RaftMq.Messages.AppendEntries.ToString() -> string!
+override RaftMq.Messages.AppendEntries.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.AppendEntriesResult.<Clone>$() -> RaftMq.Messages.AppendEntriesResult!
+override RaftMq.Messages.AppendEntriesResult.Equals(object? obj) -> bool
+override RaftMq.Messages.AppendEntriesResult.GetHashCode() -> int
+override RaftMq.Messages.AppendEntriesResult.ToString() -> string!
+override RaftMq.Messages.AppendEntriesResult.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.BootstrapLock.<Clone>$() -> RaftMq.Messages.BootstrapLock!
+override RaftMq.Messages.BootstrapLock.Equals(object? obj) -> bool
+override RaftMq.Messages.BootstrapLock.GetHashCode() -> int
+override RaftMq.Messages.BootstrapLock.ToString() -> string!
+override RaftMq.Messages.BootstrapLock.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.Envelope.Equals(object? obj) -> bool
+override RaftMq.Messages.Envelope.GetHashCode() -> int
+override RaftMq.Messages.Envelope.ToString() -> string!
+override RaftMq.Messages.ForwardProposal.<Clone>$() -> RaftMq.Messages.ForwardProposal!
+override RaftMq.Messages.ForwardProposal.Equals(object? obj) -> bool
+override RaftMq.Messages.ForwardProposal.GetHashCode() -> int
+override RaftMq.Messages.ForwardProposal.ToString() -> string!
+override RaftMq.Messages.ForwardProposal.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.ForwardProposalResult.<Clone>$() -> RaftMq.Messages.ForwardProposalResult!
+override RaftMq.Messages.ForwardProposalResult.Equals(object? obj) -> bool
+override RaftMq.Messages.ForwardProposalResult.GetHashCode() -> int
+override RaftMq.Messages.ForwardProposalResult.ToString() -> string!
+override RaftMq.Messages.ForwardProposalResult.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.Heartbeat.<Clone>$() -> RaftMq.Messages.Heartbeat!
+override RaftMq.Messages.Heartbeat.Equals(object? obj) -> bool
+override RaftMq.Messages.Heartbeat.GetHashCode() -> int
+override RaftMq.Messages.Heartbeat.ToString() -> string!
+override RaftMq.Messages.Heartbeat.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.InstallSnapshot.<Clone>$() -> RaftMq.Messages.InstallSnapshot!
+override RaftMq.Messages.InstallSnapshot.Equals(object? obj) -> bool
+override RaftMq.Messages.InstallSnapshot.GetHashCode() -> int
+override RaftMq.Messages.InstallSnapshot.ToString() -> string!
+override RaftMq.Messages.InstallSnapshot.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.InstallSnapshotResult.<Clone>$() -> RaftMq.Messages.InstallSnapshotResult!
+override RaftMq.Messages.InstallSnapshotResult.Equals(object? obj) -> bool
+override RaftMq.Messages.InstallSnapshotResult.GetHashCode() -> int
+override RaftMq.Messages.InstallSnapshotResult.ToString() -> string!
+override RaftMq.Messages.InstallSnapshotResult.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.Leave.<Clone>$() -> RaftMq.Messages.Leave!
+override RaftMq.Messages.Leave.Equals(object? obj) -> bool
+override RaftMq.Messages.Leave.GetHashCode() -> int
+override RaftMq.Messages.Leave.ToString() -> string!
+override RaftMq.Messages.Leave.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.MessageBody.Equals(object? obj) -> bool
+override RaftMq.Messages.MessageBody.GetHashCode() -> int
+override RaftMq.Messages.MessageBody.ToString() -> string!
+override RaftMq.Messages.ProtocolVersion.Equals(object? obj) -> bool
+override RaftMq.Messages.ProtocolVersion.GetHashCode() -> int
+override RaftMq.Messages.ProtocolVersion.ToString() -> string!
+override RaftMq.Messages.ReadIndex.<Clone>$() -> RaftMq.Messages.ReadIndex!
+override RaftMq.Messages.ReadIndex.Equals(object? obj) -> bool
+override RaftMq.Messages.ReadIndex.GetHashCode() -> int
+override RaftMq.Messages.ReadIndex.ToString() -> string!
+override RaftMq.Messages.ReadIndex.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.ReadIndexResult.<Clone>$() -> RaftMq.Messages.ReadIndexResult!
+override RaftMq.Messages.ReadIndexResult.Equals(object? obj) -> bool
+override RaftMq.Messages.ReadIndexResult.GetHashCode() -> int
+override RaftMq.Messages.ReadIndexResult.ToString() -> string!
+override RaftMq.Messages.ReadIndexResult.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.Removed.<Clone>$() -> RaftMq.Messages.Removed!
+override RaftMq.Messages.Removed.Equals(object? obj) -> bool
+override RaftMq.Messages.Removed.GetHashCode() -> int
+override RaftMq.Messages.Removed.ToString() -> string!
+override RaftMq.Messages.Removed.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.RequestVote.<Clone>$() -> RaftMq.Messages.RequestVote!
+override RaftMq.Messages.RequestVote.Equals(object? obj) -> bool
+override RaftMq.Messages.RequestVote.GetHashCode() -> int
+override RaftMq.Messages.RequestVote.ToString() -> string!
+override RaftMq.Messages.RequestVote.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.RequestVoteResult.<Clone>$() -> RaftMq.Messages.RequestVoteResult!
+override RaftMq.Messages.RequestVoteResult.Equals(object? obj) -> bool
+override RaftMq.Messages.RequestVoteResult.GetHashCode() -> int
+override RaftMq.Messages.RequestVoteResult.ToString() -> string!
+override RaftMq.Messages.RequestVoteResult.Type.get -> RaftMq.Messages.MessageType
+override RaftMq.Messages.TimeoutNow.<Clone>$() -> RaftMq.Messages.TimeoutNow!
+override RaftMq.Messages.TimeoutNow.Equals(object? obj) -> bool
+override RaftMq.Messages.TimeoutNow.GetHashCode() -> int
+override RaftMq.Messages.TimeoutNow.ToString() -> string!
+override RaftMq.Messages.TimeoutNow.Type.get -> RaftMq.Messages.MessageType
 override RaftMq.NodeId.Equals(object? obj) -> bool
 override RaftMq.NodeId.GetHashCode() -> int
 override RaftMq.NodeId.ToString() -> string!
 override RaftMq.ProposalId.Equals(object? obj) -> bool
 override RaftMq.ProposalId.GetHashCode() -> int
 override RaftMq.ProposalId.ToString() -> string!
+override RaftMq.Transport.InboundMessage.GetHashCode() -> int
+override RaftMq.Transport.TransportContext.Equals(object? obj) -> bool
+override RaftMq.Transport.TransportContext.GetHashCode() -> int
+override RaftMq.Transport.TransportContext.ToString() -> string!
+override sealed RaftMq.Messages.Announce.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.AppendEntries.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.AppendEntriesResult.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.BootstrapLock.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.ForwardProposal.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.ForwardProposalResult.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.Heartbeat.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.InstallSnapshot.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.InstallSnapshotResult.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.Leave.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.ReadIndex.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.ReadIndexResult.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.Removed.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.RequestVote.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.RequestVoteResult.Equals(RaftMq.Messages.MessageBody? other) -> bool
+override sealed RaftMq.Messages.TimeoutNow.Equals(RaftMq.Messages.MessageBody? other) -> bool
 static RaftMq.ClusterConfiguration.Empty.get -> RaftMq.ClusterConfiguration!
+static RaftMq.Messages.Announce.operator !=(RaftMq.Messages.Announce? left, RaftMq.Messages.Announce? right) -> bool
+static RaftMq.Messages.Announce.operator ==(RaftMq.Messages.Announce? left, RaftMq.Messages.Announce? right) -> bool
+static RaftMq.Messages.AppendEntries.operator !=(RaftMq.Messages.AppendEntries? left, RaftMq.Messages.AppendEntries? right) -> bool
+static RaftMq.Messages.AppendEntries.operator ==(RaftMq.Messages.AppendEntries? left, RaftMq.Messages.AppendEntries? right) -> bool
+static RaftMq.Messages.AppendEntriesResult.operator !=(RaftMq.Messages.AppendEntriesResult? left, RaftMq.Messages.AppendEntriesResult? right) -> bool
+static RaftMq.Messages.AppendEntriesResult.operator ==(RaftMq.Messages.AppendEntriesResult? left, RaftMq.Messages.AppendEntriesResult? right) -> bool
+static RaftMq.Messages.BootstrapLock.operator !=(RaftMq.Messages.BootstrapLock? left, RaftMq.Messages.BootstrapLock? right) -> bool
+static RaftMq.Messages.BootstrapLock.operator ==(RaftMq.Messages.BootstrapLock? left, RaftMq.Messages.BootstrapLock? right) -> bool
+static RaftMq.Messages.Envelope.operator !=(RaftMq.Messages.Envelope? left, RaftMq.Messages.Envelope? right) -> bool
+static RaftMq.Messages.Envelope.operator ==(RaftMq.Messages.Envelope? left, RaftMq.Messages.Envelope? right) -> bool
+static RaftMq.Messages.ForwardProposal.operator !=(RaftMq.Messages.ForwardProposal? left, RaftMq.Messages.ForwardProposal? right) -> bool
+static RaftMq.Messages.ForwardProposal.operator ==(RaftMq.Messages.ForwardProposal? left, RaftMq.Messages.ForwardProposal? right) -> bool
+static RaftMq.Messages.ForwardProposalResult.operator !=(RaftMq.Messages.ForwardProposalResult? left, RaftMq.Messages.ForwardProposalResult? right) -> bool
+static RaftMq.Messages.ForwardProposalResult.operator ==(RaftMq.Messages.ForwardProposalResult? left, RaftMq.Messages.ForwardProposalResult? right) -> bool
+static RaftMq.Messages.Heartbeat.operator !=(RaftMq.Messages.Heartbeat? left, RaftMq.Messages.Heartbeat? right) -> bool
+static RaftMq.Messages.Heartbeat.operator ==(RaftMq.Messages.Heartbeat? left, RaftMq.Messages.Heartbeat? right) -> bool
+static RaftMq.Messages.InstallSnapshot.operator !=(RaftMq.Messages.InstallSnapshot? left, RaftMq.Messages.InstallSnapshot? right) -> bool
+static RaftMq.Messages.InstallSnapshot.operator ==(RaftMq.Messages.InstallSnapshot? left, RaftMq.Messages.InstallSnapshot? right) -> bool
+static RaftMq.Messages.InstallSnapshotResult.operator !=(RaftMq.Messages.InstallSnapshotResult? left, RaftMq.Messages.InstallSnapshotResult? right) -> bool
+static RaftMq.Messages.InstallSnapshotResult.operator ==(RaftMq.Messages.InstallSnapshotResult? left, RaftMq.Messages.InstallSnapshotResult? right) -> bool
+static RaftMq.Messages.Leave.operator !=(RaftMq.Messages.Leave? left, RaftMq.Messages.Leave? right) -> bool
+static RaftMq.Messages.Leave.operator ==(RaftMq.Messages.Leave? left, RaftMq.Messages.Leave? right) -> bool
+static RaftMq.Messages.MessageBody.operator !=(RaftMq.Messages.MessageBody? left, RaftMq.Messages.MessageBody? right) -> bool
+static RaftMq.Messages.MessageBody.operator ==(RaftMq.Messages.MessageBody? left, RaftMq.Messages.MessageBody? right) -> bool
+static RaftMq.Messages.ProtocolVersion.Current.get -> RaftMq.Messages.ProtocolVersion
+static RaftMq.Messages.ProtocolVersion.Parse(string! text) -> RaftMq.Messages.ProtocolVersion
+static RaftMq.Messages.ProtocolVersion.TryParse(string? text, out RaftMq.Messages.ProtocolVersion version) -> bool
+static RaftMq.Messages.ProtocolVersion.operator !=(RaftMq.Messages.ProtocolVersion left, RaftMq.Messages.ProtocolVersion right) -> bool
+static RaftMq.Messages.ProtocolVersion.operator ==(RaftMq.Messages.ProtocolVersion left, RaftMq.Messages.ProtocolVersion right) -> bool
+static RaftMq.Messages.ReadIndex.operator !=(RaftMq.Messages.ReadIndex? left, RaftMq.Messages.ReadIndex? right) -> bool
+static RaftMq.Messages.ReadIndex.operator ==(RaftMq.Messages.ReadIndex? left, RaftMq.Messages.ReadIndex? right) -> bool
+static RaftMq.Messages.ReadIndexResult.operator !=(RaftMq.Messages.ReadIndexResult? left, RaftMq.Messages.ReadIndexResult? right) -> bool
+static RaftMq.Messages.ReadIndexResult.operator ==(RaftMq.Messages.ReadIndexResult? left, RaftMq.Messages.ReadIndexResult? right) -> bool
+static RaftMq.Messages.Removed.operator !=(RaftMq.Messages.Removed? left, RaftMq.Messages.Removed? right) -> bool
+static RaftMq.Messages.Removed.operator ==(RaftMq.Messages.Removed? left, RaftMq.Messages.Removed? right) -> bool
+static RaftMq.Messages.RequestVote.operator !=(RaftMq.Messages.RequestVote? left, RaftMq.Messages.RequestVote? right) -> bool
+static RaftMq.Messages.RequestVote.operator ==(RaftMq.Messages.RequestVote? left, RaftMq.Messages.RequestVote? right) -> bool
+static RaftMq.Messages.RequestVoteResult.operator !=(RaftMq.Messages.RequestVoteResult? left, RaftMq.Messages.RequestVoteResult? right) -> bool
+static RaftMq.Messages.RequestVoteResult.operator ==(RaftMq.Messages.RequestVoteResult? left, RaftMq.Messages.RequestVoteResult? right) -> bool
+static RaftMq.Messages.TimeoutNow.operator !=(RaftMq.Messages.TimeoutNow? left, RaftMq.Messages.TimeoutNow? right) -> bool
+static RaftMq.Messages.TimeoutNow.operator ==(RaftMq.Messages.TimeoutNow? left, RaftMq.Messages.TimeoutNow? right) -> bool
 static RaftMq.NodeId.FromEnvironmentOrNew() -> RaftMq.NodeId
 static RaftMq.NodeId.FromEnvironmentOrNew(string! variableName) -> RaftMq.NodeId
 static RaftMq.NodeId.New() -> RaftMq.NodeId
@@ -79,3 +450,12 @@ static RaftMq.NodeId.operator >=(RaftMq.NodeId left, RaftMq.NodeId right) -> boo
 static RaftMq.ProposalId.operator !=(RaftMq.ProposalId left, RaftMq.ProposalId right) -> bool
 static RaftMq.ProposalId.operator ==(RaftMq.ProposalId left, RaftMq.ProposalId right) -> bool
 static RaftMq.RaftMqInfo.Name.get -> string!
+static RaftMq.Transport.InboundMessage.operator !=(RaftMq.Transport.InboundMessage left, RaftMq.Transport.InboundMessage right) -> bool
+static RaftMq.Transport.InboundMessage.operator ==(RaftMq.Transport.InboundMessage left, RaftMq.Transport.InboundMessage right) -> bool
+static RaftMq.Transport.TransportContext.operator !=(RaftMq.Transport.TransportContext? left, RaftMq.Transport.TransportContext? right) -> bool
+static RaftMq.Transport.TransportContext.operator ==(RaftMq.Transport.TransportContext? left, RaftMq.Transport.TransportContext? right) -> bool
+virtual RaftMq.Messages.MessageBody.EqualityContract.get -> System.Type!
+virtual RaftMq.Messages.MessageBody.Equals(RaftMq.Messages.MessageBody? other) -> bool
+virtual RaftMq.Messages.MessageBody.PrintMembers(System.Text.StringBuilder! builder) -> bool
+~override RaftMq.Transport.InboundMessage.Equals(object obj) -> bool
+~override RaftMq.Transport.InboundMessage.ToString() -> string
