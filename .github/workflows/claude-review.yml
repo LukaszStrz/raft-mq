@@ -47,12 +47,12 @@ jobs:
 
       # Loaded with --plugin-dir, not the action's plugin_marketplaces input: the
       # fork's marketplace.json points at upstream, which would install upstream.
-      # Bump the SHA to pick up changes to the fork.
+      # Follows the fork's main, so fork changes apply with no change here.
       - name: Checkout review plugin (LukaszStrz/agent-skills)
         uses: actions/checkout@v7
         with:
           repository: LukaszStrz/agent-skills
-          ref: c01678a416f563b7aace7768ef1ab700f3d0e6c3
+          ref: main
           path: .review-plugins/agent-skills
           fetch-depth: 1
           persist-credentials: false
