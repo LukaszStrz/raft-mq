@@ -430,7 +430,11 @@ partitioned follower) can't get it from anyone once its peers have wiped. The ge
 it: a node that has had no leader of its own incarnation for `StaleNodeTimeout`, while it sees a
 leader of another incarnation of the same cluster name whose set contains a lower NodeId, gives
 up its identity (wipes storage, takes a new NodeId) and joins that cluster. This is safe for the
-same reason as at bootstrap: the old id behaves like a crashed node.
+same reason as at bootstrap: the old id behaves like a crashed node. The rule applies only to a
+node that has applied **no** application command and holds no `SplitBootstrap` record. A node
+that has applied one knows that entry is committed and comes before any later `Dissolve`, so that
+`Dissolve` would be rejected and its cluster still exists; it waits for its own leader instead of
+leaving a data-holding cluster short of a voter.
 
 Nodes that are not members of a committed set wait for a leader and join as learners. Any node
 with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that sees
@@ -438,7 +442,8 @@ heartbeats from an existing leader always joins instead of bootstrapping, and ad
 incarnation. The simulation suite covers concurrent starts of `n`, `n + 1` and `2n` nodes under
 message loss, reordering and crashes during bootstrap. It checks that no two committed sets share
 a node, that every disjoint split is detected and reported, and that concurrent starts
-**eventually** commit a configuration (liveness).
+**eventually** commit a configuration (liveness). A further case rejects `Dissolve` and then
+partitions one member, and checks that the member never gives up its identity.
 
 ### Timing
 
