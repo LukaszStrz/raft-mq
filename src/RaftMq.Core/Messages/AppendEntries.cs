@@ -8,7 +8,10 @@ namespace RaftMq.Messages;
 /// </summary>
 /// <param name="PrevLogIndex">The index of the entry just before <paramref name="Entries"/>, or 0 for the start of the log.</param>
 /// <param name="PrevLogTerm">The term of the entry at <paramref name="PrevLogIndex"/>, or 0 for the start of the log.</param>
-/// <param name="Entries">The entries to append, in index order. Empty for a heartbeat.</param>
+/// <param name="Entries">
+/// The entries to append, in index order. Empty for a heartbeat. A <c>default</c> array is stored as
+/// empty, so a body decoded without the field never throws on use.
+/// </param>
 /// <param name="LeaderCommit">The leader's commit index.</param>
 public sealed record AppendEntries(
     long PrevLogIndex,
@@ -16,8 +19,22 @@ public sealed record AppendEntries(
     ImmutableArray<LogEntry> Entries,
     long LeaderCommit) : MessageBody
 {
+    private readonly ImmutableArray<LogEntry> entries = Normalize(Entries);
+
+    /// <summary>
+    /// Gets the entries to append, in index order. Never a <c>default</c> array.
+    /// </summary>
+    public ImmutableArray<LogEntry> Entries
+    {
+        get => entries;
+        init => entries = Normalize(value);
+    }
+
     /// <inheritdoc/>
     public override MessageType Type => MessageType.AppendEntries;
+
+    private static ImmutableArray<LogEntry> Normalize(ImmutableArray<LogEntry> value) =>
+        value.IsDefault ? [] : value;
 }
 
 /// <summary>

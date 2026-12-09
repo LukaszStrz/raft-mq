@@ -32,13 +32,19 @@ public interface ITransport : IAsyncDisposable
     int MaxMessageSize { get; }
 
     /// <summary>
-    /// Gets the connection state, for health checks and metrics.
+    /// Gets the connection state, for health checks and metrics. It is
+    /// <see cref="TransportState.NotStarted"/> until <see cref="StartAsync"/> is called.
     /// </summary>
     TransportState State { get; }
 
     /// <summary>
-    /// Raised when <see cref="State"/> changes. It may be raised on any thread.
+    /// Raised after <see cref="State"/> has changed, with the new state. It may be raised on any thread.
     /// </summary>
+    /// <remarks>
+    /// Handlers must return quickly and must not throw. The plugin must not let a slow or throwing
+    /// handler stall its reconnect loop or its message delivery: it raises the event outside that
+    /// loop, or catches and logs handler exceptions.
+    /// </remarks>
     event EventHandler<TransportState>? StateChanged;
 
     /// <summary>

@@ -19,7 +19,8 @@ public sealed class TransportContractTests
     [Fact]
     public void Transport_states_are_the_spec_list()
     {
-        Enum.GetNames<TransportState>().Should().Equal("Connected", "Reconnecting", "Faulted");
+        Enum.GetNames<TransportState>().Should().Equal("NotStarted", "Connected", "Reconnecting", "Faulted");
+        default(TransportState).Should().Be(TransportState.NotStarted);
     }
 
     [Fact]

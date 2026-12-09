@@ -268,9 +268,10 @@ RaftMq.Transport.TransportContext.Self.get -> RaftMq.NodeId
 RaftMq.Transport.TransportContext.Self.init -> void
 RaftMq.Transport.TransportContext.TransportContext(string! ClusterName, RaftMq.NodeId Self, System.Func<RaftMq.Transport.InboundMessage, System.Threading.Tasks.ValueTask>! OnMessage) -> void
 RaftMq.Transport.TransportState
-RaftMq.Transport.TransportState.Connected = 0 -> RaftMq.Transport.TransportState
-RaftMq.Transport.TransportState.Faulted = 2 -> RaftMq.Transport.TransportState
-RaftMq.Transport.TransportState.Reconnecting = 1 -> RaftMq.Transport.TransportState
+RaftMq.Transport.TransportState.Connected = 1 -> RaftMq.Transport.TransportState
+RaftMq.Transport.TransportState.Faulted = 3 -> RaftMq.Transport.TransportState
+RaftMq.Transport.TransportState.NotStarted = 0 -> RaftMq.Transport.TransportState
+RaftMq.Transport.TransportState.Reconnecting = 2 -> RaftMq.Transport.TransportState
 abstract RaftMq.Messages.MessageBody.<Clone>$() -> RaftMq.Messages.MessageBody!
 abstract RaftMq.Messages.MessageBody.Type.get -> RaftMq.Messages.MessageType
 const RaftMq.NodeId.EnvironmentVariableName = "RAFTMQ_NODE_ID" -> string!
