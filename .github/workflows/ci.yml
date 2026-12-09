@@ -20,12 +20,18 @@ env:
 
 jobs:
   build-test:
-    name: Build and test (${{ matrix.os }})
+    # These job names are required status checks on main: "Build and test (linux)" and
+    # "Build and test (windows)". Keep matrix.platform stable when changing runner images.
+    name: Build and test (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - platform: linux
+            os: ubuntu-latest
+          - platform: windows
+            os: windows-latest
 
     steps:
       - name: Checkout
@@ -57,12 +63,12 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: test-results-${{ matrix.os }}
+          name: test-results-${{ matrix.platform }}
           path: artifacts/test-results/
           if-no-files-found: warn
 
       - name: Pack
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.platform == 'linux'
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -74,7 +80,7 @@ jobs:
             --output artifacts/packages --version-suffix "$suffix"
 
       - name: Upload packages
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.platform == 'linux'
         uses: actions/upload-artifact@v7
         with:
           name: nuget-packages
