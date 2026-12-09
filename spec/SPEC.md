@@ -96,8 +96,6 @@ public interface ITransport : IAsyncDisposable
     // Cluster-wide: discovery announcements and heartbeats.
     ValueTask BroadcastAsync(ReadOnlyMemory<byte> payload, CancellationToken ct);
 
-    // Optional capabilities (see Bootstrap). Null when the broker has no such primitive.
-    IBootstrapLock? BootstrapLock { get; }
 }
 
 public sealed record TransportContext(
@@ -125,7 +123,6 @@ Contract rules for every plugin (enforced by a shared conformance test suite, se
 | Node inbox | queue `raftmq.{cluster}.node.{nodeId}` | non-durable, exclusive, auto-delete, `x-message-ttl` |
 | Point-to-point | direct exchange `raftmq.{cluster}.rpc`, routing key = nodeId | non-durable |
 | Broadcast | fanout exchange `raftmq.{cluster}.control`, bound to every inbox | non-durable |
-| Bootstrap lock | exclusive queue `raftmq.{cluster}.bootstrap` | exclusive declare is atomic per broker |
 
 Messages are published without publisher confirms and without `mandatory`; consumers use
 auto-ack. Using one inbox for both channels keeps one consumer per node. **[GUESS]** One
@@ -144,8 +141,10 @@ Every payload on the wire is an envelope:
 | `term` | Sender's current term. |
 | `body` | Type-specific body. |
 
-Serialization is pluggable (`IMessageSerializer`). The default is open (Q-5): System.Text.Json
-with source generation (recommended) or MessagePack-CSharp. Application commands and snapshots are
+Serialization is pluggable (`IMessageSerializer`). The default is System.Text.Json with source
+generation (D-5): no third-party dependency, and messages stay readable in the RabbitMQ management
+UI. A binary serializer (e.g. MessagePack) can be added later behind the same interface if
+benchmarks show the wire size matters. Application commands and snapshots are
 opaque `byte[]` to the engine; the application serializes them.
 
 Messages larger than the transport's `MaxMessageSize` (RabbitMQ default 128 MiB, Kafka default
@@ -292,13 +291,12 @@ once, both see an empty world, both become a one-node cluster). Strategies, chos
 
 | Mode | How it works | Use |
 |---|---|---|
-| `ExpectInitialMembers(n)` (default, **[GUESS]** n = 3) | Nodes announce and wait. Once a node sees `n` distinct announcers with no existing leader, the configuration is the `n` lowest NodeIds; every node computes the same set. Others join later as learners. | Production |
-| `BrokerLock` | A node that wins the transport's `IBootstrapLock` (RabbitMQ: exclusive queue) and sees no leader for `DiscoveryWindow` bootstraps a single-node cluster; others join it. Lock released once a leader exists. | Brokers that have such a primitive; sample app |
+| `ExpectInitialMembers(n)` (default, n = 3, D-3) | Nodes announce and wait. Once a node sees `n` distinct announcers with no existing leader, the configuration is the `n` lowest NodeIds; every node computes the same set. Others join later as learners. | Production |
 | `Single` | Bootstrap immediately as a one-node cluster. | Dev / tests |
 
 Any node with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that sees
-heartbeats from an existing leader always joins instead of bootstrapping. Q-3 asks which default
-the owner wants.
+heartbeats from an existing leader always joins instead of bootstrapping. Nodes started after the
+first `n` (or after a full restart with in-memory storage, once a leader exists) join as learners.
 
 ### Timing
 
@@ -360,7 +358,7 @@ under `spec/` if this document grows too large; for V1 this single spec is the s
   (nullable enabled, warnings as errors, analyzers at `latest-recommended`, deterministic builds,
   SourceLink, `IsAotCompatible` + trimming analyzers on library projects).
 - Dependencies (core): `Microsoft.Extensions.{DependencyInjection,Hosting,Options,Logging}.Abstractions`,
-  serializer (Q-5). RabbitMQ plugin: official `RabbitMQ.Client` 7.x (async API).
+  System.Text.Json (in the BCL, D-5). RabbitMQ plugin: official `RabbitMQ.Client` 7.x (async API).
 - Sample: ASP.NET Core with Blazor (interactive server) + SignalR for live updates.
   **[GUESS]** Blazor over a JS framework so the whole repo stays C#.
 - Tests: **[GUESS]** xUnit v3, `Microsoft.Extensions.TimeProvider.Testing` (`FakeTimeProvider`),
@@ -460,7 +458,7 @@ internal sealed partial class RaftStateMachine
 | Unit | `RaftMq.Core.Tests` | CI | Engine transitions per Raft rule, envelope/serializer, options validation, discovery state machine |
 | Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost. A failing seed is printed and replayable. |
 | Integration | `RaftMq.IntegrationTests` | CI | Real hosted nodes (DI, hosted service, file storage in temp dirs) over InMemory transport: bootstrap modes, auto-join, graceful leave, stale removal, leader transfer, snapshot install. |
-| Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI for InMemory; RabbitMQ see Q-4 | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect). |
+| Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI: InMemory on all OSes; RabbitMQ on the Linux leg against a GitHub Actions `services: rabbitmq` container (D-4) | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect). |
 | E2E | `RaftMq.E2ETests` | Local only (excluded from `RaftMq.CI.slnf`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
 
 Coverage target **[GUESS]**: 85 % line coverage on `RaftMq.Core` reported in CI, not a hard gate
@@ -477,7 +475,8 @@ Two projects plus a compose file. RabbitMQ is assumed to run in Docker
   control endpoint (status, propose, leave, and a "pause network" chaos switch that stops its
   consumer to simulate a partition).
 - **`RaftMq.Samples.Dashboard`**: an ASP.NET Core Blazor app that
-  - **spawns** node processes (`dotnet RaftMq.Samples.Node.dll --cluster demo ...`) and tracks
+  - **starts a cluster** with one button that spawns the 3 nodes `ExpectInitialMembers(3)` waits for;
+  - **spawns** further node processes (`dotnet RaftMq.Samples.Node.dll --cluster demo ...`) and tracks
     them; buttons per node: graceful stop, kill (hard crash), pause/resume network;
   - **monitors** the cluster by joining the control broadcast as a passive observer (never a
     member) and polling node status endpoints; pushes updates over SignalR;
@@ -538,6 +537,9 @@ with process isolation.
   layer on top of `IStateMachine`. A message queue for applications is not planned at all (D-7).
 - **Running E2E in CI** — local only for V1, as requested.
 - **Docker-container-per-node sample mode** (D-9).
+- **Broker-lock bootstrap** (a node that wins an exclusive RabbitMQ queue starts the cluster alone)
+  — zero-config, but the owner preferred the explicit expected node count (D-3), and it would add
+  an optional capability to `ITransport`.
 - **Rolling upgrades across versions** — all nodes must run the same minor version in V1 (D-10).
 
 ## Decisions
@@ -547,10 +549,16 @@ Answered by the owner on 2026-12-09.
 - **D-1 Target frameworks:** library packages multi-target `net10.0;net11.0`; drop `net10.0` when
   .NET 12 LTS ships.
 - **D-2 Kafka:** not in V1. RabbitMQ only; Kafka plugin in V1.1 with its own design note.
+- **D-3 Bootstrap:** default `ExpectInitialMembers(3)`: the cluster forms once the expected
+  number of nodes has announced. Broker-lock bootstrap is deferred.
+- **D-4 RabbitMQ in CI:** the RabbitMQ plugin's conformance tests run in CI on the Linux leg only,
+  against a RabbitMQ service container (free on this public repo). The CI change ships together
+  with the first plugin test project. Testcontainers E2E stays local.
+- **D-5 Serializer:** System.Text.Json with source generation.
 - **D-6 Security:** broker-level authentication, TLS and ACLs are enough for V1. No message
   signing at the Raft layer.
 - **D-7 Scope of "MQ":** the message queue is only the transport. raft-mq offers no queue to
-  applications. Repo description updated to match.
+  applications. The GitHub repo description should say the same.
 - **D-8 Package ids:** no owner prefix: `RaftMq.Core`, `RaftMq.Transport.RabbitMQ`, later
   `RaftMq.Transport.<Broker>`. All free on nuget.org as of 2026-12-09.
 - **D-9 Sample nodes:** child processes of the dashboard. No Docker-per-node mode.
@@ -559,12 +567,4 @@ Answered by the owner on 2026-12-09.
 
 ## Open Questions
 
-1. **Q-3 Default bootstrap mode.** `ExpectInitialMembers(3)` is safest but needs the operator to
-   know the initial size; `BrokerLock` is zero-config but depends on a broker primitive Kafka
-   lacks. Which should be the default? (Sample app uses `BrokerLock` either way.)
-2. **Q-4 RabbitMQ in CI.** Should the RabbitMQ plugin's conformance tests run in CI against a
-   GitHub Actions `services: rabbitmq` container, or stay local with E2E? Recommendation: run them
-   in CI on Linux only.
-3. **Q-5 Wire serializer.** System.Text.Json source-gen (no dependency, readable in the RabbitMQ
-   UI) or MessagePack-CSharp (smaller, faster, one dependency)? Recommendation: STJ for V1, swap
-   later behind `IMessageSerializer` if measurements call for it.
+None. All questions were answered on 2026-12-09; see [Decisions](#decisions).
