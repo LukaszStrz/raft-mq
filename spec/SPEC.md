@@ -254,6 +254,12 @@ public interface IRaftNode
     event EventHandler<LeaderChangedEventArgs>? LeaderChanged;
     event EventHandler<RoleChangedEventArgs>? RoleChanged;
     event EventHandler<MembershipChangedEventArgs>? MembershipChanged;
+
+    RaftNodeStatus GetStatus();                       // snapshot for health checks and dashboards
+
+    // Manual membership mode only (AutoMembership = false).
+    Task AddMemberAsync(NodeId node, CancellationToken ct);   // adds as learner, promotes when caught up
+    Task RemoveMemberAsync(NodeId node, CancellationToken ct);
 }
 ```
 
@@ -286,9 +292,12 @@ changes membership through the Raft log. This keeps auto-discovery from ever bre
 ### Node lifecycle
 
 ```
-start ─► Discovering ─► (bootstrap or join) ─► Learner ─► Voter ─► Leaving ─► stopped
-                                                  ▲                    │
-                                                  └── stale: removed ◄─┘ (by leader)
+start ─► Discovering ─┬─ bootstrap (member of the initial set) ──────────► Voter
+                      └─ join (cluster already exists) ─► Learner ─► promoted ─► Voter
+
+Voter ── silent for StaleNodeTimeout ─► Learner (demoted) ── still silent ─► removed
+Voter or Learner ── LeaveAsync / shutdown ─► Leaving ─► removed ─► stopped
+removed ─► wipe storage, new NodeId ─► Discovering
 ```
 
 1. **Announce.** On start a node broadcasts `Announce {nodeId, version, startedAt, metadata}` on
@@ -432,9 +441,11 @@ under `spec/` if this document grows too large; for V1 this single spec is the s
   multi-target `net10.0;net11.0` so consumers on the current LTS can use them (already set up this
   way in the solution skeleton); samples and tests target `net11.0` only (D-1).
 - SDK pinned in `global.json` (`rollForward: latestFeature`).
-- Central Package Management (`Directory.Packages.props`), shared `Directory.Build.props`
-  (nullable enabled, warnings as errors, analyzers at `latest-recommended`, deterministic builds,
-  SourceLink, `IsAotCompatible` + trimming analyzers on library projects).
+- Central Package Management (`Directory.Packages.props`) and a shared `Directory.Build.props`.
+  Already in place from the skeleton: nullable enabled, analyzers at `latest-recommended`,
+  deterministic builds, SourceLink, and warnings as errors in CI. Target state, added with the
+  first code PR: warnings as errors locally too, `IsAotCompatible` plus trimming analyzers on
+  library projects, and the public API analyzer.
 - Dependencies (core): `Microsoft.Extensions.{DependencyInjection,Hosting,Options,Logging}.Abstractions`,
   System.Text.Json (in the BCL, D-5). RabbitMQ plugin: official `RabbitMQ.Client` 7.x (async API).
 - Sample: ASP.NET Core with Blazor (interactive server) + SignalR for live updates.
