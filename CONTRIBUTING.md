@@ -60,7 +60,9 @@ To keep costs down:
 - Ask for a review once the PR is complete, not after every change.
 - Batch review fixes into one push, then ask for one follow-up review with the label.
 - Agents may push the fixes for a review's findings to the reviewed PR without asking, but must ask the owner before pushing anything else to it.
-- A review stops after 15 turns, and a review that has started always runs to completion.
+- A review stops after 25 turns, and a review that has started always runs to completion.
+
+Reviews follow [REVIEW.md](REVIEW.md) and the `code-review-and-quality` skill from the owner's fork of [agent-skills](https://github.com/LukaszStrz/agent-skills), loaded as a Claude Code plugin from the fork's `main` branch, so fork updates apply without a change here.
 
 Changes to `claude-review.yml` take effect only after they are merged: on a PR that changes that file, the review step skips itself.
 

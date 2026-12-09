@@ -36,3 +36,4 @@ Claude PR reviews are paid for with Anthropic API credits, so:
 - Batch all fixes for one review's findings into a single push per review round.
 - That push needs no approval: pushing fixes for a Claude review's findings to the PR it reviewed is fine without asking. Ask the owner before pushing anything else to a PR that has already been reviewed.
 - Don't change `.github/workflows/claude-review.yml` to run reviews automatically.
+- Review guidance is in `REVIEW.md`. Update it when a convention reviewers should check changes, and keep it compact.
