@@ -192,8 +192,10 @@ from Ongaro's dissertation (§4). V1 features:
     which the client has received every result. Per client, replicated state keeps that floor plus
     the results of applied seqs above it. Before calling `IStateMachine.ApplyAsync`, the engine
     skips an entry if its seq is in that applied set (and returns the cached result) or if it is
-    at or below the floor (and returns `StaleProposal`); it drops cached results at or below the
-    floor.
+    at or below the floor; a caller still waiting on that entry gets
+    `ProposalOutcomeUnknownException`. It drops cached results at or below the floor. The
+    replicated floor only ever goes up (the max of the stored floor and the proposal's
+    `ackedUpTo`), because reordered proposals can carry an older, lower floor.
   - **How the floor moves.** A seq is *settled* once its `ProposeAsync` call has returned a
     result, or has thrown `ProposalOutcomeUnknownException` and `ProposalRetryWindow` (default
     1 min) has passed without a retry using that id. The client advances `ackedUpTo` past every
