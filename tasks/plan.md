@@ -1,7 +1,7 @@
 # Implementation Plan: raft-mq V1
 
 Source spec: [`spec/SPEC.md`](../spec/SPEC.md) (merged in #8). Task details, acceptance criteria and
-verification steps: [`tasks/todo.md`](todo.md).
+verification steps are in one GitHub issue per task, listed in [`tasks/todo.md`](todo.md).
 
 ## Overview
 
@@ -61,52 +61,52 @@ M = 3–5 files, L = more (none planned).
 
 ### Phase 1: Foundation
 
-- [ ] T01 `chore: enable public API, AOT and trimming analyzers` (S)
-- [ ] T02 `feat: add core identifiers, log entry and configuration types` (M)
-- [ ] T03 `feat: add transport contract and wire message types` (M)
-- [ ] T04 `feat: add System.Text.Json envelope serializer` (M)
-- [ ] T05 `feat: add InMemory transport and transport conformance suite` (M)
-- [ ] T06 `feat: add fault injection to the InMemory transport` (M)
+- [#13](https://github.com/LukaszStrz/raft-mq/issues/13) T01 `chore: enable public API, AOT and trimming analyzers` (S)
+- [#14](https://github.com/LukaszStrz/raft-mq/issues/14) T02 `feat: add core identifiers, log entry and configuration types` (M)
+- [#15](https://github.com/LukaszStrz/raft-mq/issues/15) T03 `feat: add transport contract and wire message types` (M)
+- [#16](https://github.com/LukaszStrz/raft-mq/issues/16) T04 `feat: add System.Text.Json envelope serializer` (M)
+- [#17](https://github.com/LukaszStrz/raft-mq/issues/17) T05 `feat: add InMemory transport and transport conformance suite` (M)
+- [#18](https://github.com/LukaszStrz/raft-mq/issues/18) T06 `feat: add fault injection to the InMemory transport` (M)
 
 **Checkpoint 1:** InMemory transport passes the conformance suite on all three OSes; the public API
 files list only the intended types.
 
 ### Phase 2: Raft engine core (static configuration)
 
-- [ ] T07 `feat: add storage abstraction and in-memory storage` (S)
-- [ ] T08 `feat: add leader election to the Raft state machine` (M)
-- [ ] T09 `feat: add PreVote and CheckQuorum` (S)
-- [ ] T10 `feat: add log replication and commit` (M)
-- [ ] T11 `feat: add node event loop and durable storage writer` (M)
-- [ ] T12 `feat: add applier loop, IStateMachine and ProposeAsync` (M)
-- [ ] T13 `test: add deterministic simulation harness with Raft invariants` (M)
+- [#19](https://github.com/LukaszStrz/raft-mq/issues/19) T07 `feat: add storage abstraction and in-memory storage` (S)
+- [#20](https://github.com/LukaszStrz/raft-mq/issues/20) T08 `feat: add leader election to the Raft state machine` (M)
+- [#21](https://github.com/LukaszStrz/raft-mq/issues/21) T09 `feat: add PreVote and CheckQuorum` (S)
+- [#22](https://github.com/LukaszStrz/raft-mq/issues/22) T10 `feat: add log replication and commit` (M)
+- [#23](https://github.com/LukaszStrz/raft-mq/issues/23) T11 `feat: add node event loop and durable storage writer` (M)
+- [#24](https://github.com/LukaszStrz/raft-mq/issues/24) T12 `feat: add applier loop, IStateMachine and ProposeAsync` (M)
+- [#25](https://github.com/LukaszStrz/raft-mq/issues/25) T13 `test: add deterministic simulation harness with Raft invariants` (M)
 
 **Checkpoint 2:** a 3–5 node static cluster over the faulty InMemory transport elects, replicates
 and applies; 100 fixed seeds pass every invariant. **Review with the owner before phase 3.**
 
 ### Phase 3: Engine features
 
-- [ ] T14 `feat: forward proposals from followers to the leader` (S)
-- [ ] T15 `feat: deduplicate proposals with replicated client sessions` (M)
-- [ ] T16 `feat: settle proposals and retry safely with proposal ids` (M)
-- [ ] T17 `feat: add ReadBarrierAsync using ReadIndex` (S)
-- [ ] T18 `feat: add snapshots, log compaction and InstallSnapshot` (M)
-- [ ] T19 `feat: add leadership transfer` (S)
-- [ ] T20 `feat: add file storage` (M) — can run in parallel with T14–T19
+- [#26](https://github.com/LukaszStrz/raft-mq/issues/26) T14 `feat: forward proposals from followers to the leader` (S)
+- [#27](https://github.com/LukaszStrz/raft-mq/issues/27) T15 `feat: deduplicate proposals with replicated client sessions` (M)
+- [#28](https://github.com/LukaszStrz/raft-mq/issues/28) T16 `feat: settle proposals and retry safely with proposal ids` (M)
+- [#29](https://github.com/LukaszStrz/raft-mq/issues/29) T17 `feat: add ReadBarrierAsync using ReadIndex` (S)
+- [#30](https://github.com/LukaszStrz/raft-mq/issues/30) T18 `feat: add snapshots, log compaction and InstallSnapshot` (M)
+- [#31](https://github.com/LukaszStrz/raft-mq/issues/31) T19 `feat: add leadership transfer` (S)
+- [#32](https://github.com/LukaszStrz/raft-mq/issues/32) T20 `feat: add file storage` (M) — can run in parallel with T14–T19
 
 **Checkpoint 3:** simulation adds crashes and restarts with FileStorage; the "no proposal applied
 twice" invariant holds over 1,000 seeds.
 
 ### Phase 4: Discovery and membership
 
-- [ ] T21 `feat: add discovery announcements and heartbeats` (M)
-- [ ] T22 `feat: add single-server membership changes and learners` (M)
-- [ ] T23 `feat: tombstone removed nodes and wipe on removal` (M)
-- [ ] T24 `feat: add automatic join and promotion of learners` (S)
-- [ ] T25 `feat: demote and remove stale members above MinVoters` (S)
-- [ ] T26 `feat: add ExpectInitialMembers bootstrap handshake` (M)
-- [ ] T27 `feat: detect and resolve split bootstrap` (M)
-- [ ] T28 `feat: add graceful leave` (S)
+- [#33](https://github.com/LukaszStrz/raft-mq/issues/33) T21 `feat: add discovery announcements and heartbeats` (M)
+- [#34](https://github.com/LukaszStrz/raft-mq/issues/34) T22 `feat: add single-server membership changes and learners` (M)
+- [#35](https://github.com/LukaszStrz/raft-mq/issues/35) T23 `feat: tombstone removed nodes and wipe on removal` (M)
+- [#36](https://github.com/LukaszStrz/raft-mq/issues/36) T24 `feat: add automatic join and promotion of learners` (S)
+- [#37](https://github.com/LukaszStrz/raft-mq/issues/37) T25 `feat: demote and remove stale members above MinVoters` (S)
+- [#38](https://github.com/LukaszStrz/raft-mq/issues/38) T26 `feat: add ExpectInitialMembers bootstrap handshake` (M)
+- [#39](https://github.com/LukaszStrz/raft-mq/issues/39) T27 `feat: detect and resolve split bootstrap` (M)
+- [#40](https://github.com/LukaszStrz/raft-mq/issues/40) T28 `feat: add graceful leave` (S)
 
 **Checkpoint 4:** simulation covers concurrent starts of n, n+1 and 2n nodes, joins, leaves,
 kills and removed nodes returning; no static-configuration hook is used outside tests.
@@ -114,32 +114,32 @@ kills and removed nodes returning; no static-configuration hook is used outside 
 
 ### Phase 5: Hosting and observability
 
-- [ ] T29 `feat: add DI registration, options validation and hosted service` (M)
-- [ ] T30 `feat: add logging, metrics, tracing and health check` (M)
+- [#41](https://github.com/LukaszStrz/raft-mq/issues/41) T29 `feat: add DI registration, options validation and hosted service` (M)
+- [#42](https://github.com/LukaszStrz/raft-mq/issues/42) T30 `feat: add logging, metrics, tracing and health check` (M)
 
 ### Track B: RabbitMQ plugin (parallel, from checkpoint 1)
 
-- [ ] T31 `feat: add RabbitMQ transport` (M, includes the CI service container per D-4)
-- [ ] T32 `feat: reconnect RabbitMQ transport with backoff` (S)
+- [#43](https://github.com/LukaszStrz/raft-mq/issues/43) T31 `feat: add RabbitMQ transport` (M, includes the CI service container per D-4)
+- [#44](https://github.com/LukaszStrz/raft-mq/issues/44) T32 `feat: reconnect RabbitMQ transport with backoff` (S)
 
 **Checkpoint 5:** `RaftMq.IntegrationTests` runs hosted clusters over InMemory in CI;
 RabbitMQ conformance passes on the Linux leg.
 
 ### Phase 6: Sample, E2E and benchmarks
 
-- [ ] T33 `feat: add sample node with control endpoint` (M)
-- [ ] T34 `feat: add dashboard process manager` (M)
-- [ ] T35 `feat: add live cluster view to the dashboard` (M)
-- [ ] T36 `test: add RabbitMQ end-to-end tests` (M)
-- [ ] T37 `test: add failover timing and throughput benchmark` (S)
+- [#45](https://github.com/LukaszStrz/raft-mq/issues/45) T33 `feat: add sample node with control endpoint` (M)
+- [#46](https://github.com/LukaszStrz/raft-mq/issues/46) T34 `feat: add dashboard process manager` (M)
+- [#47](https://github.com/LukaszStrz/raft-mq/issues/47) T35 `feat: add live cluster view to the dashboard` (M)
+- [#48](https://github.com/LukaszStrz/raft-mq/issues/48) T36 `test: add RabbitMQ end-to-end tests` (M)
+- [#49](https://github.com/LukaszStrz/raft-mq/issues/49) T37 `test: add failover timing and throughput benchmark` (S)
 
 ### Phase 7: Packaging, docs and release
 
-- [ ] T38 `chore: complete package metadata and content checks` (S) — can start any time after T01
-- [ ] T39 `docs: add getting started, configuration and plugin authoring guides` (M)
+- [#50](https://github.com/LukaszStrz/raft-mq/issues/50) T38 `chore: complete package metadata and content checks` (S) — can start any time after T01
+- [#51](https://github.com/LukaszStrz/raft-mq/issues/51) T39 `docs: add getting started, configuration and plugin authoring guides` (M)
 
 **Checkpoint 6 (V1 release):** every Success Criterion in the spec is checked off with evidence
-(see todo.md); then the owner merges the release-please PR, which tags v0.1.0 and publishes.
+(see [#52](https://github.com/LukaszStrz/raft-mq/issues/52)); then the owner merges the release-please PR, which tags v0.1.0 and publishes.
 
 ## Parallel tracks
 
