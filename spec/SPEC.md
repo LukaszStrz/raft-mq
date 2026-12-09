@@ -135,8 +135,9 @@ Every payload on the wire is an envelope:
 | `v` | Protocol version as `major.minor` (starts at 1.0). Any mismatch with the receiver's own version → drop and log once (D-10). |
 | `cluster` | Cluster name, checked defensively even though topology already isolates clusters. |
 | `from`, `to` | NodeIds (`to` empty for broadcast). |
-| `type` | `RequestVote`, `RequestVoteResult`, `AppendEntries`, `AppendEntriesResult`, `InstallSnapshot`, `InstallSnapshotResult`, `TimeoutNow`, `Announce`, `Heartbeat`, `Leave`, `ForwardProposal`, `ForwardProposalResult`. |
+| `type` | `RequestVote`, `RequestVoteResult`, `AppendEntries`, `AppendEntriesResult`, `InstallSnapshot`, `InstallSnapshotResult`, `TimeoutNow`, `Announce`, `Heartbeat`, `Leave`, `Removed`, `BootstrapLock`, `ForwardProposal`, `ForwardProposalResult`. |
 | `term` | Sender's current term. |
+| `incarnation` | Id of the cluster instance the sender belongs to: a hash of the bootstrap configuration (see [Bootstrap](#bootstrap-forming-the-first-configuration)). Empty while discovering. Raft messages with a different incarnation are dropped. |
 | `body` | Type-specific body. |
 
 Serialization is pluggable (`IMessageSerializer`). The default is System.Text.Json with source
@@ -250,8 +251,8 @@ start ─► Discovering ─► (bootstrap or join) ─► Learner ─► Voter 
 1. **Announce.** On start a node broadcasts `Announce {nodeId, version, startedAt, metadata}` on
    the control channel and then sends a `Heartbeat` every `DiscoveryHeartbeatInterval`
    (default 1 s). Metadata is free-form key/values from the app (e.g. host, zone).
-2. **Join.** A leader that sees an `Announce` or `Heartbeat` from an unknown node appends a
-   configuration entry adding it as a **learner** (non-voting). The learner receives log entries
+2. **Join.** A leader that sees an `Announce` or `Heartbeat` from an unknown node, whose id is not
+   tombstoned (see below), appends a configuration entry adding it as a **learner** (non-voting). The learner receives log entries
    or a snapshot.
 3. **Promote.** When the learner's match index is within `PromotionLag` entries of the commit
    index (default 100) for one full election timeout, the leader appends an entry promoting it to
@@ -275,26 +276,60 @@ Rules that keep this safe:
   single node that then believes it alone is the majority.
 - **Removal needs a quorum of the current configuration**, like any entry. A leader cut off with a
   minority cannot remove anyone; CheckQuorum makes it step down.
-- **Removed NodeIds never return.** A removed node that wakes up sees it is not in the
-  configuration, stops voting, and restarts discovery with a **new** NodeId. This avoids the
-  known hazard of a removed server disrupting elections.
+- **Removed NodeIds never return.** The replicated configuration keeps a set of **tombstoned**
+  NodeIds (every id ever removed), so it survives leader changes. The leader never adds a
+  tombstoned id back. It answers any message from a tombstoned id with `Removed`. A node also
+  learns it was removed when it applies the configuration entry that removes it. Either way the
+  node stops voting, **wipes its storage** (term, vote, log, snapshot and configuration), takes a
+  **new** NodeId and starts discovery again, so nothing from its old identity carries over. This
+  avoids the known hazard of a removed server disrupting elections. Tombstones are pruned only by
+  a later spec (they are 16 bytes each; V1 keeps them all).
 - **`AutoMembership` can be turned off** (`Manual` mode): discovery still reports nodes, and the
   app calls `AddMemberAsync` / `RemoveMemberAsync` itself.
 
 ### Bootstrap (forming the first configuration)
 
-Bootstrapping is the one point where auto-discovery could create two clusters (two nodes start at
-once, both see an empty world, both become a one-node cluster). Strategies, chosen by
-`BootstrapMode`:
+Bootstrapping is the one point where auto-discovery could create two clusters: nodes that start
+together can see different sets of announcers, because the transport may lose or reorder messages.
+If two nodes fixed different initial configurations, two majorities with no node in common could
+each elect a leader in the same term. Strategies, chosen by `BootstrapMode`:
 
-| Mode | How it works | Use |
-|---|---|---|
-| `ExpectInitialMembers(n)` (default, n = 3, D-3) | Nodes announce and wait. Once a node sees `n` distinct announcers with no existing leader, the configuration is the `n` lowest NodeIds; every node computes the same set. Others join later as learners. | Production |
-| `Single` | Bootstrap immediately as a one-node cluster. | Dev / tests |
+| Mode | Use |
+|---|---|
+| `ExpectInitialMembers(n)` (default, n = 3, D-3) | Production. Protocol below. |
+| `Single` | Dev and tests with exactly one node. Bootstraps immediately as a one-node cluster. |
 
-Any node with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that sees
-heartbeats from an existing leader always joins instead of bootstrapping. Nodes started after the
-first `n` (or after a full restart with in-memory storage, once a leader exists) join as learners.
+`ExpectInitialMembers(n)` is a two-phase handshake on the control channel:
+
+1. **Propose.** While discovering, each node includes its *proposed set* in every `Announce` and
+   `Heartbeat`: the `n` lowest NodeIds it has seen (itself included), or nothing until it has seen
+   `n`. The proposal may change as more announcers appear.
+2. **Lock.** A node that is a member of its proposed set `S`, and has received a `Heartbeat` from
+   **every** member of `S` proposing exactly `S`, **locks** `S`: it broadcasts `BootstrapLock(S)`
+   and persists the lock. A node locks **at most one set, ever**; after locking it stops changing
+   its proposal.
+3. **Commit.** A node commits `S` as its initial configuration only after receiving
+   `BootstrapLock(S)` from every member of `S`. From then on `S` never changes except through
+   the Raft log. Its `incarnation` is the hash of `S`.
+
+Two different sets can never both commit with a shared member, because that member would have to
+lock both. Every Raft message carries the incarnation, and nodes drop Raft messages from another
+incarnation, so even a disjoint second set (possible only under heavy message loss, e.g. nodes
+1–3 and 4–6 never hearing each other) cannot interfere with the first.
+
+That disjoint case is still a split cluster for the application, so it is detected: leaders
+broadcast their incarnation in heartbeats. A leader that sees another incarnation of the same
+cluster name whose set contains a lower NodeId than its own set yields: if its cluster has
+committed nothing but the bootstrap and no-op entries, all its members wipe storage and rejoin the
+other cluster as new nodes; otherwise it reports `Unhealthy` with a `SplitBootstrap` error, logs
+both incarnations, and leaves the fix to the operator.
+
+Nodes that are not members of a committed set wait for a leader and join as learners. Any node
+with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that sees
+heartbeats from an existing leader always joins instead of bootstrapping, and adopts that leader's
+incarnation. The simulation suite covers concurrent starts of `n`, `n + 1` and `2n` nodes under
+message loss and reordering. It checks that no two committed sets share a node, and that every
+disjoint split is detected and reported.
 
 ### Timing
 
@@ -460,7 +495,7 @@ internal sealed partial class RaftStateMachine
 | Level | Project | Runs in | What it proves |
 |---|---|---|---|
 | Unit | `RaftMq.Core.Tests` | CI | Engine transitions per Raft rule, envelope/serializer, options validation, discovery state machine |
-| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost. A failing seed is printed and replayable. |
+| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost. A failing seed is printed and replayable. |
 | Integration | `RaftMq.IntegrationTests` | CI | Real hosted nodes (DI, hosted service, file storage in temp dirs) over InMemory transport: bootstrap modes, auto-join, graceful leave, stale removal, leader transfer, snapshot install. |
 | Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI: InMemory on all OSes; RabbitMQ on the Linux leg against a GitHub Actions `services: rabbitmq` container (D-4) | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect). |
 | E2E | `RaftMq.E2ETests` | Local only (excluded from `RaftMq.CI.slnf`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
