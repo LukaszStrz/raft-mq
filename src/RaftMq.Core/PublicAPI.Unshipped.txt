@@ -30,7 +30,7 @@ RaftMq.NodeId.NodeId() -> void
 RaftMq.NotLeaderException
 RaftMq.NotLeaderException.LeaderId.get -> RaftMq.NodeId?
 RaftMq.NotLeaderException.NotLeaderException() -> void
-RaftMq.NotLeaderException.NotLeaderException(RaftMq.NodeId? leaderId) -> void
+RaftMq.NotLeaderException.NotLeaderException(RaftMq.NodeId leaderId) -> void
 RaftMq.NotLeaderException.NotLeaderException(string? message) -> void
 RaftMq.NotLeaderException.NotLeaderException(string? message, System.Exception? innerException) -> void
 RaftMq.ProposalId

@@ -18,7 +18,7 @@ public sealed class ExceptionTests
     public void NotLeaderException_without_a_leader_has_no_leader_id()
     {
         new NotLeaderException().LeaderId.Should().BeNull();
-        new NotLeaderException((NodeId?)null).Message.Should().Contain("unknown");
+        new NotLeaderException().Message.Should().Contain("unknown");
         new NotLeaderException("m", new TimeoutException()).InnerException.Should().BeOfType<TimeoutException>();
     }
 

@@ -41,6 +41,10 @@ public sealed class NodeIdTests
     [InlineData("0123456789abcdef0123456789abcde")]
     [InlineData("0123456789abcdef0123456789abcdef0")]
     [InlineData("00000000000000000000000000000000")]
+    [InlineData(" 0123456789abcdef0123456789abcdef")]
+    [InlineData("0123456789abcdef0123456789abcdef ")]
+    [InlineData("(01234567-89ab-cdef-0123-456789abcdef)")]
+    [InlineData("{0x01234567,0x89ab,0xcdef,{0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef}}")]
     public void TryParse_rejects_invalid_and_all_zero_ids(string text)
     {
         NodeId.TryParse(text, out var id).Should().BeFalse();

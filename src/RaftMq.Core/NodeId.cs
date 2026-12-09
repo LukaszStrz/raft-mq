@@ -88,8 +88,8 @@ public readonly struct NodeId : IEquatable<NodeId>, IComparable<NodeId>, ICompar
     }
 
     /// <summary>
-    /// Parses a node id from 32 hexadecimal digits, with or without the dashes and braces of a
-    /// GUID.
+    /// Parses a node id from 32 hexadecimal digits, either bare or in the dashed (<c>D</c>) or
+    /// braced (<c>B</c>) GUID form, with no surrounding whitespace.
     /// </summary>
     /// <param name="s">The text to parse.</param>
     /// <returns>The parsed node id.</returns>
@@ -103,8 +103,8 @@ public readonly struct NodeId : IEquatable<NodeId>, IComparable<NodeId>, ICompar
     }
 
     /// <summary>
-    /// Tries to parse a node id from 32 hexadecimal digits, with or without the dashes and braces
-    /// of a GUID.
+    /// Tries to parse a node id from 32 hexadecimal digits, either bare or in the dashed
+    /// (<c>D</c>) or braced (<c>B</c>) GUID form, with no surrounding whitespace.
     /// </summary>
     /// <param name="s">The text to parse.</param>
     /// <param name="result">The parsed node id, or <c>default</c> if parsing failed.</param>
@@ -112,7 +112,15 @@ public readonly struct NodeId : IEquatable<NodeId>, IComparable<NodeId>, ICompar
     public static bool TryParse([NotNullWhen(true)] string? s, out NodeId result)
     {
         result = default;
-        if (s is null || !Guid.TryParse(s, out var guid))
+        if (string.IsNullOrEmpty(s) || char.IsWhiteSpace(s[0]) || char.IsWhiteSpace(s[^1]))
+        {
+            return false;
+        }
+
+        // Only the N, D and B forms; Guid.TryParse would also take (...) and {0x...} forms.
+        if (!Guid.TryParseExact(s, "N", out var guid)
+            && !Guid.TryParseExact(s, "D", out guid)
+            && !Guid.TryParseExact(s, "B", out guid))
         {
             return false;
         }

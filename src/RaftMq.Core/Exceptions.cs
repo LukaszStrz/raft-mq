@@ -10,16 +10,16 @@ public sealed class NotLeaderException : InvalidOperationException
     /// Creates the exception with a default message and no known leader.
     /// </summary>
     public NotLeaderException()
-        : this(leaderId: null)
+        : base("This node is not the leader, and the leader is unknown.")
     {
     }
 
     /// <summary>
-    /// Creates the exception with a default message.
+    /// Creates the exception for a known leader, with a default message.
     /// </summary>
-    /// <param name="leaderId">The current leader, if this node knows it.</param>
-    public NotLeaderException(NodeId? leaderId)
-        : base(leaderId is { } id ? $"This node is not the leader; the leader is {id}." : "This node is not the leader, and the leader is unknown.")
+    /// <param name="leaderId">The current leader.</param>
+    public NotLeaderException(NodeId leaderId)
+        : base($"This node is not the leader; the leader is {leaderId}.")
     {
         LeaderId = leaderId;
     }
