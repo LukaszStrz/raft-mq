@@ -1,0 +1,64 @@
+# Temporary diagnostic for the failing Claude PR review job. Delete before merging.
+# Runs on pull_request so the GitHub OIDC subject is repo:LukaszStrz/raft-mq:pull_request,
+# the same one claude-review.yml uses, and prints the Anthropic API errors that
+# claude-code-action hides. Each model call that succeeds is one small billed message.
+name: Claude auth diagnose
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  diagnose:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch GitHub OIDC token
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const token = await core.getIDToken('https://api.anthropic.com');
+            core.setSecret(token);
+            core.exportVariable('JWT', token);
+            const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+            core.info(`OIDC sub: ${claims.sub}`);
+            core.info(`OIDC aud: ${claims.aud}`);
+
+      - name: Exchange OIDC token and call the models
+        run: |
+          set -u
+          status=$(curl -sS -o exchange.json -w '%{http_code}' https://api.anthropic.com/v1/oauth/token \
+            -H "content-type: application/json" \
+            --data @- <<JSON
+          {
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": "$JWT",
+            "federation_rule_id": "fdrl_016BAq6nM9xuSMvHzGfbshv7",
+            "organization_id": "db4f3781-bed2-4ac5-bd0e-e49e0d8decb3",
+            "service_account_id": "svac_01GvhRZxz2bt5KJgFLUUcxda",
+            "workspace_id": "wrkspc_018YctfdHgnywQazTbHh3vFV"
+          }
+          JSON
+          )
+          echo "Token exchange HTTP $status"
+          if ! ACCESS_TOKEN=$(jq -er '.access_token' exchange.json); then
+            echo "Token exchange failed:"; cat exchange.json; echo; exit 1
+          fi
+          echo "::add-mask::$ACCESS_TOKEN"
+          rm exchange.json
+
+          rc=0
+          for model in claude-opus-5-5 claude-sonnet-5-5; do
+            status=$(curl -sS -o msg.json -w '%{http_code}' https://api.anthropic.com/v1/messages \
+              -H "authorization: Bearer $ACCESS_TOKEN" \
+              -H "anthropic-version: 2023-06-01" \
+              -H "content-type: application/json" \
+              --data "{\"model\": \"$model\", \"max_tokens\": 16,
+                \"messages\": [{\"role\": \"user\", \"content\": \"Say ok\"}]}")
+            echo "$model: HTTP $status"
+            if [ "$status" != 200 ]; then cat msg.json; echo; rc=1; fi
+          done
+          exit $rc
