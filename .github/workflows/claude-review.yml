@@ -1,5 +1,6 @@
 name: Claude PR review
 
+# Review rules are documented in CONTRIBUTING.md ("Automated Reviews").
 # Reviews cost API credits, so they never run on pushes and never on drafts.
 # - Automatic: one Sonnet review when a PR is opened as ready, or a draft is
 #   marked ready for review.

@@ -36,6 +36,27 @@ Thank you for your interest in contributing to `raft-mq`!
    - `chore: ...`
 4. **Quality gates:** All automated checks and review conversations must be resolved before merging.
 
+## Automated Reviews
+
+Claude reviews pull requests through the [Claude PR review workflow](.github/workflows/claude-review.yml). Each review is paid for with Anthropic API credits, so reviews run only when needed:
+
+- **Automatic:** one review with Claude Sonnet when a PR is opened as ready for review, or when a draft is marked ready for review.
+- **Never automatic:** pushes, reopened PRs and drafts do not trigger a review. Fork PRs and Dependabot PRs are skipped.
+- **On demand, ready PRs only:** add a label to ask for another review. The workflow removes the label when it starts, so you can add it again later.
+
+| Label | Model | Relative cost |
+| --- | --- | --- |
+| `claude-review` | Claude Sonnet 5.5 | 1x |
+| `claude-review-opus` | Claude Opus 5.5 | about 2x |
+
+To keep costs down:
+
+- Open work-in-progress PRs as drafts, and mark them ready only when they are ready.
+- Batch review fixes into one push, then ask for one follow-up review with the label.
+- A review stops after 15 turns, and a review that has started always runs to completion.
+
+Changes to `claude-review.yml` take effect only after they are merged: on a PR that changes that file, the review step skips itself.
+
 ## Releasing
 
 Versions are computed automatically from Conventional Commit PR titles by [release-please](https://github.com/googleapis/release-please), run by the [Release workflow](.github/workflows/release.yml):
