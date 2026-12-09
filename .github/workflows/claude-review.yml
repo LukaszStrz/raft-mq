@@ -1,15 +1,13 @@
 name: Claude PR review
 
-# Review rules are documented in CONTRIBUTING.md ("Automated Reviews").
-# Reviews cost API credits, so they never run on pushes and never on drafts.
-# - Automatic: one Sonnet review when a PR is opened as ready, or a draft is
-#   marked ready for review.
-# - On demand (ready PRs only): add the `claude-review` label for another Sonnet
-#   review, or `claude-review-opus` for an Opus review. The job removes the label
-#   when it starts, so it can be added again later.
+# Review rules are documented in CONTRIBUTING.md ("Claude Reviews").
+# Reviews cost API credits, so they never run automatically. A review runs only
+# when a maintainer adds a label to a ready (non-draft) PR: `claude-review-sonnet`
+# or `claude-review-opus`. The job removes the label when it starts, so it can be
+# added again later.
 on:
   pull_request:
-    types: [opened, ready_for_review, labeled]
+    types: [labeled]
 
 permissions:
   contents: read
@@ -27,8 +25,7 @@ jobs:
     # and drafts are not ready for review.
     if: >
       !github.event.pull_request.draft &&
-      (github.event.action != 'labeled' ||
-       github.event.label.name == 'claude-review' ||
+      (github.event.label.name == 'claude-review-sonnet' ||
        github.event.label.name == 'claude-review-opus') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.actor != 'dependabot[bot]'
@@ -37,7 +34,6 @@ jobs:
 
     steps:
       - name: Remove the review label so it can be added again
-        if: github.event.action == 'labeled'
         env:
           GH_TOKEN: ${{ github.token }}
           LABEL: ${{ github.event.label.name }}
