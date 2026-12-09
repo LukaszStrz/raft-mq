@@ -381,16 +381,22 @@ each elect a leader in the same term. Strategies, chosen by `BootstrapMode`:
    its proposal and repeats `BootstrapLock(S)` in every heartbeat, since a single lock message may
    be lost.
    **Prefer locked sets:** a node that has not locked yet and sees `BootstrapLock(S)` from a member
-   of a set it belongs to keeps proposing `S`, even if a lower NodeId appears later.
+   of a set it belongs to keeps proposing `S`, even if a lower NodeId appears later. If it has
+   seen locks for several such sets, it proposes the one whose sorted NodeIds are lowest
+   (lexicographic order), so every node breaks the tie the same way.
 3. **Commit.** A node commits `S` as its initial configuration only after receiving
    `BootstrapLock(S)` from every member of `S`. From then on `S` never changes except through
-   the Raft log. Its `incarnation` is the hash of `S`.
+   the Raft log. Its `incarnation` is the hash of `S`. A node locked on `S` that sees a leader
+   heartbeat with incarnation `hash(S)` also commits `S` right away: a leader with that
+   incarnation proves every member locked `S`, even if this node lost some of their lock messages.
 4. **Abandon the identity, never the lock.** A node that has not committed within
    `BootstrapTimeout` (default 30 s) wipes its storage, takes a new NodeId and starts discovery
    again. This is always safe: the old id behaves exactly like a crashed node and never votes
    again. Simply unlocking would not be safe, because other members may already have received the
-   lock and committed `S`; if they did, the cluster runs with one member missing and stale handling
-   removes it.
+   lock and committed `S`. If they did, the cluster runs with that member missing. With the
+   defaults (n = 3, `MinVoters` = 3) the dead id is not demoted until a replacement voter has been
+   promoted, which in practice is the abandoning node coming back under its new id; the cluster
+   never shrinks to 2 voters.
 
 Two different sets can never both commit with a shared member, because that member would have to
 lock both. Every Raft message carries the incarnation, and nodes drop Raft messages from another
