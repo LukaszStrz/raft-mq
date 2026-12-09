@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The shared ITransport contract tests. This is a library, not a test run: every transport's test
+    project references it and derives a class from TransportConformanceTests.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/RaftMq.Core/RaftMq.Core.csproj" />
+  </ItemGroup>
+
+</Project>
