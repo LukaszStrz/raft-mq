@@ -98,7 +98,7 @@ public sealed class InMemoryTransport : ITransport
         ct.ThrowIfCancellationRequested();
         if (CanSend())
         {
-            _hub.Send(_key with { Node = recipient }, payload);
+            _hub.Send(_key.Node, _key with { Node = recipient }, payload);
         }
 
         return ValueTask.CompletedTask;
@@ -111,7 +111,7 @@ public sealed class InMemoryTransport : ITransport
         ct.ThrowIfCancellationRequested();
         if (CanSend())
         {
-            _hub.Broadcast(_key.Cluster, payload);
+            _hub.Broadcast(_key, payload);
         }
 
         return ValueTask.CompletedTask;
