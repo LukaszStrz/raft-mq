@@ -15,5 +15,6 @@
     <Project Path="tests/RaftMq.Core.Tests/RaftMq.Core.Tests.csproj" />
     <Project Path="tests/RaftMq.E2ETests/RaftMq.E2ETests.csproj" />
     <Project Path="tests/RaftMq.Transport.Conformance/RaftMq.Transport.Conformance.csproj" />
+    <Project Path="tests/RaftMq.Transport.RabbitMQ.Tests/RaftMq.Transport.RabbitMQ.Tests.csproj" />
   </Folder>
 </Solution>

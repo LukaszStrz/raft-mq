@@ -1,3 +1,24 @@
 #nullable enable
-RaftMq.Transport.RabbitMQ.RabbitMqTransportInfo
-static RaftMq.Transport.RabbitMQ.RabbitMqTransportInfo.Name.get -> string!
+RaftMq.Transport.RabbitMQ.RabbitMqTransport
+RaftMq.Transport.RabbitMQ.RabbitMqTransport.BroadcastAsync(System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+RaftMq.Transport.RabbitMQ.RabbitMqTransport.DisposeAsync() -> System.Threading.Tasks.ValueTask
+RaftMq.Transport.RabbitMQ.RabbitMqTransport.MaxMessageSize.get -> int
+RaftMq.Transport.RabbitMQ.RabbitMqTransport.RabbitMqTransport(RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions! options) -> void
+RaftMq.Transport.RabbitMQ.RabbitMqTransport.RabbitMqTransport(RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions! options, Microsoft.Extensions.Logging.ILogger<RaftMq.Transport.RabbitMQ.RabbitMqTransport!>! logger) -> void
+RaftMq.Transport.RabbitMQ.RabbitMqTransport.SendAsync(RaftMq.NodeId recipient, System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+RaftMq.Transport.RabbitMQ.RabbitMqTransport.StartAsync(RaftMq.Transport.TransportContext! context, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task!
+RaftMq.Transport.RabbitMQ.RabbitMqTransport.State.get -> RaftMq.Transport.TransportState
+RaftMq.Transport.RabbitMQ.RabbitMqTransport.StateChanged -> System.EventHandler<RaftMq.Transport.TransportState>?
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.ConnectionString.get -> string!
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.ConnectionString.set -> void
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.MaxMessageSize.get -> int
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.MaxMessageSize.set -> void
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.MessageTtl.get -> System.TimeSpan
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.MessageTtl.set -> void
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.RabbitMqTransportOptions() -> void
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.Validate() -> void
+const RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultConnectionString = "amqp://guest:guest@localhost:5672" -> string!
+const RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultMaxMessageSize = 16777216 -> int
+const RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.MaxAllowedMessageSize = 536870912 -> int
+static readonly RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultMessageTtl -> System.TimeSpan
