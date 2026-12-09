@@ -459,3 +459,29 @@ virtual RaftMq.Messages.MessageBody.Equals(RaftMq.Messages.MessageBody? other) -
 virtual RaftMq.Messages.MessageBody.PrintMembers(System.Text.StringBuilder! builder) -> bool
 ~override RaftMq.Transport.InboundMessage.Equals(object obj) -> bool
 ~override RaftMq.Transport.InboundMessage.ToString() -> string
+RaftMq.Serialization.EnvelopeHeader
+RaftMq.Serialization.EnvelopeHeader.Cluster.get -> string!
+RaftMq.Serialization.EnvelopeHeader.Cluster.init -> void
+RaftMq.Serialization.EnvelopeHeader.Deconstruct(out RaftMq.Messages.ProtocolVersion Version, out string! Cluster, out RaftMq.NodeId From) -> void
+RaftMq.Serialization.EnvelopeHeader.EnvelopeHeader() -> void
+RaftMq.Serialization.EnvelopeHeader.EnvelopeHeader(RaftMq.Messages.ProtocolVersion Version, string! Cluster, RaftMq.NodeId From) -> void
+RaftMq.Serialization.EnvelopeHeader.Equals(RaftMq.Serialization.EnvelopeHeader other) -> bool
+RaftMq.Serialization.EnvelopeHeader.From.get -> RaftMq.NodeId
+RaftMq.Serialization.EnvelopeHeader.From.init -> void
+RaftMq.Serialization.EnvelopeHeader.Version.get -> RaftMq.Messages.ProtocolVersion
+RaftMq.Serialization.EnvelopeHeader.Version.init -> void
+RaftMq.Serialization.IMessageSerializer
+RaftMq.Serialization.IMessageSerializer.Deserialize(System.ReadOnlyMemory<byte> payload) -> RaftMq.Messages.Envelope!
+RaftMq.Serialization.IMessageSerializer.ReadHeader(System.ReadOnlyMemory<byte> payload) -> RaftMq.Serialization.EnvelopeHeader
+RaftMq.Serialization.IMessageSerializer.Serialize(RaftMq.Messages.Envelope! envelope) -> byte[]!
+RaftMq.Serialization.JsonMessageSerializer
+RaftMq.Serialization.JsonMessageSerializer.Deserialize(System.ReadOnlyMemory<byte> payload) -> RaftMq.Messages.Envelope!
+RaftMq.Serialization.JsonMessageSerializer.JsonMessageSerializer() -> void
+RaftMq.Serialization.JsonMessageSerializer.ReadHeader(System.ReadOnlyMemory<byte> payload) -> RaftMq.Serialization.EnvelopeHeader
+RaftMq.Serialization.JsonMessageSerializer.Serialize(RaftMq.Messages.Envelope! envelope) -> byte[]!
+override RaftMq.Serialization.EnvelopeHeader.GetHashCode() -> int
+static RaftMq.Serialization.EnvelopeHeader.operator !=(RaftMq.Serialization.EnvelopeHeader left, RaftMq.Serialization.EnvelopeHeader right) -> bool
+static RaftMq.Serialization.EnvelopeHeader.operator ==(RaftMq.Serialization.EnvelopeHeader left, RaftMq.Serialization.EnvelopeHeader right) -> bool
+static RaftMq.Serialization.JsonMessageSerializer.Default.get -> RaftMq.Serialization.JsonMessageSerializer!
+~override RaftMq.Serialization.EnvelopeHeader.Equals(object obj) -> bool
+~override RaftMq.Serialization.EnvelopeHeader.ToString() -> string
