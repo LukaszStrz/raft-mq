@@ -181,7 +181,7 @@ seed. CI runs a fixed seed list.
 
 - [ ] 100 fixed seeds pass in under 2 minutes in CI
 - [ ] A deliberately broken rule (e.g. commit by counting old-term entries) is caught (test of the harness)
-- [ ] `RAFTMQ_SEED=<n>` replays one seed
+- [ ] `RAFTMQ_SEED=<n>` replays one seed, and `RAFTMQ_SEEDS=<count>` runs that many random seeds locally (used for Success Criterion 5; no nightly job)
 
 Files: `tests/RaftMq.Core.Tests/Simulation/*`
 
@@ -449,21 +449,13 @@ can publish). README updated.
 
 - [ ] Getting started runs as written against the compose RabbitMQ
 
-### T40 Nightly simulation and mutation testing
-`ci:` · Deps: T13 · Size S · Needs owner OK (CI change)
-
-Scheduled workflow: 10,000 random simulation seeds, failing seeds reported as an issue or artifact;
-Stryker on `RaftMq.Core` on demand; coverage summary on PRs (85 % target, not a gate).
-
-- [ ] Workflow runs green on `workflow_dispatch`
-
 ---
 
 ## Checkpoint 6: V1 release
 
 - [ ] Success Criteria 1–4: T36 results
 - [ ] Criterion 2 and 6: T37 results
-- [ ] Criterion 5: nightly 10,000 seeds green, regression seeds committed
+- [ ] Criterion 5: a local run of 10,000 random seeds is green (result in the release checkpoint notes), regression seeds committed
 - [ ] Criterion 7: release-please PR merged by the owner, packages on nuget.org, getting started verified
 - [ ] Criterion 8: T35 recording
 - [ ] Criterion 9: CI green on Linux, Windows and macOS

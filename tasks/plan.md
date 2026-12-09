@@ -8,7 +8,7 @@ verification steps: [`tasks/todo.md`](todo.md).
 V1 delivers a .NET Raft library whose only network is a message broker: a broker-agnostic core
 (`RaftMq.Core`: engine, storage, discovery and membership, hosting, InMemory transport), a RabbitMQ
 plugin (`RaftMq.Transport.RabbitMQ`), a test pyramid that ends in a deterministic simulation suite,
-and a sample with a Blazor dashboard that spawns and kills node processes. The plan has 40 tasks,
+and a sample with a Blazor dashboard that spawns and kills node processes. The plan has 39 tasks,
 each one pull request, grouped into 7 phases with a checkpoint after each.
 
 ## Architecture decisions
@@ -42,16 +42,16 @@ T01 build hardening
                     │                 └─ T31 RabbitMQ ─ T32 reconnect        (parallel track B)
                     └─ T07 storage abstraction
                              └─ T08 election ─ T09 PreVote/CheckQuorum ─ T10 replication
-                                      └─ T11 node loop ─ T12 applier + ProposeAsync
-                                               └─ T13 simulation harness (needs T06)
-                                                    ├─ T14 forwarding ─ T15/T16 sessions
-                                                    ├─ T17 ReadBarrier
-                                                    ├─ T18 snapshots ─ T19 leader transfer
-                                                    └─ T20 FileStorage (needs only T07, T11)
-                                                             └─ phase 4 membership T21–T28
-                                                                  └─ phase 5 hosting T29–T30
-                                                                       └─ phase 6 sample T33–T35, E2E T36–T37
-docs and packaging T38–T40 run alongside from phase 5
+                                      └─ T11 node loop ─┬─ T12 applier + ProposeAsync
+                                                        │    └─ T13 simulation harness (needs T06)
+                                                        │         ├─ T14 forwarding ─ T15 sessions ─┬─ T16 settlement
+                                                        │         │                                 └─ T18 snapshots
+                                                        │         ├─ T17 ReadBarrier, T19 leader transfer
+                                                        │         └─ phase 4 membership T21–T28 (after T18; T28 also needs T19)
+                                                        │              └─ phase 5 hosting T29–T30 (also needs T20)
+                                                        │                   └─ phase 6 sample T33–T35, E2E T36–T37
+                                                        └─ T20 FileStorage (track C, needs only T07 and T11)
+docs and packaging T38–T39 run alongside from phase 5
 ```
 
 ## Task list
@@ -137,7 +137,6 @@ RabbitMQ conformance passes on the Linux leg.
 
 - [ ] T38 `chore: complete package metadata and content checks` (S) — can start any time after T01
 - [ ] T39 `docs: add getting started, configuration and plugin authoring guides` (M)
-- [ ] T40 `ci: add nightly simulation and mutation testing workflow` (S)
 
 **Checkpoint 6 (V1 release):** every Success Criterion in the spec is checked off with evidence
 (see todo.md); then the owner merges the release-please PR, which tags v0.1.0 and publishes.
@@ -151,7 +150,7 @@ Up to three sessions can work at once without touching the same files:
 | A: engine | T07–T19, T21–T28 (sequential) | T02 (T07, T08 also need T03) |
 | B: transports | T05, T06, then T31, T32 | T04 |
 | C: storage | T20 | T11 |
-| D: packaging/docs | T38, then T39 and T40 | T01 (T39 needs T29, T40 needs T13) |
+| D: packaging/docs | T38, then T39 | T01 (T39 needs T29 and T31) |
 | E: sample | T33 → T34 → T35, T36, T37 | T29 + T31 |
 
 Inside phase 3, T17 and T19 are independent of T15–T16 and can be split off to a second session.
@@ -167,13 +166,16 @@ Engine tasks in track A all touch `RaftStateMachine`, so they stay sequential to
 | Broker latency makes default timings too tight | Medium | T37 measures failover; spec says defaults get tuned before 1.0. Changing defaults is "ask first". |
 | Accidental release of an unfinished 0.1.0 | Medium | Owner keeps the release-please PR open until checkpoint 6. |
 | Claude review cost | Medium | Reviews only by the owner's label; one push per review round; ask before pushing to a reviewed PR. |
-| CI time grows with simulation seeds | Low | CI runs fixed seeds (≤ 2 min); 10,000 random seeds run nightly (T40). |
+| CI time grows with simulation seeds | Low | CI runs fixed seeds (≤ 2 min); large random-seed runs (10,000 for Success Criterion 5) run locally on demand (T13). There is no nightly job. |
 | `net10.0` lacks an API used on `net11.0` | Low | Both targets build in every PR; T01 turns on warnings as errors locally. |
 
 ## Open questions
 
 None blocking. Two things need the owner when their task comes up:
 
-- T31 and T40 change CI workflows, which the spec lists under "Ask first". D-4 already approves the
-  RabbitMQ service container; the nightly workflow in T40 needs a yes.
+- T31 changes the CI workflow, which the spec lists under "Ask first"; D-4 already approves the
+  RabbitMQ service container.
+- The spec's Testing Strategy still mentions nightly random-seed and mutation runs. The owner
+  decided against a nightly job (2026-12-09); the next PR that touches `spec/SPEC.md` should say
+  "local, on demand" instead.
 - T37: where to publish benchmark numbers (docs page in the repo is the default).
