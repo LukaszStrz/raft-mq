@@ -94,6 +94,13 @@ public interface ITransport : IAsyncDisposable
     // Cluster-wide: discovery announcements and heartbeats.
     ValueTask BroadcastAsync(ReadOnlyMemory<byte> payload, CancellationToken ct);
 
+    // Largest payload the broker accepts. The engine's own (smaller) batch and chunk limits
+    // must fit under it.
+    int MaxMessageSize { get; }
+
+    // Connected / Reconnecting / Faulted, for health checks and metrics.
+    TransportState State { get; }
+    event EventHandler<TransportState>? StateChanged;
 }
 
 public sealed record TransportContext(
@@ -112,7 +119,13 @@ Contract rules for every plugin (enforced by a shared conformance test suite, se
 - `SendAsync` and `BroadcastAsync` never block on the remote side; back-pressure surfaces as a
   dropped message plus a metric, not as an exception into the engine.
 - A broker disconnect must be retried by the plugin with backoff; the engine sees it only as
-  silence (and a `TransportState` health signal).
+  silence plus `State` changes.
+- `OnMessage` may be called concurrently from any thread. The engine only enqueues the message
+  into its input `Channel<T>` and returns, so the callback never blocks. A plugin must not rely on
+  the callback for back-pressure.
+- **One process per NodeId.** Two live processes with the same NodeId must never both receive
+  traffic; the second `StartAsync` must fail. (RabbitMQ: the inbox queue is exclusive, so the
+  second declare fails.) A duplicate NodeId would mean double voting.
 
 ### RabbitMQ mapping (V1 plugin)
 
@@ -135,7 +148,7 @@ Every payload on the wire is an envelope:
 | `v` | Protocol version as `major.minor` (starts at 1.0). Any mismatch with the receiver's own version → drop and log once (D-10). |
 | `cluster` | Cluster name, checked defensively even though topology already isolates clusters. |
 | `from`, `to` | NodeIds (`to` empty for broadcast). |
-| `type` | `RequestVote`, `RequestVoteResult`, `AppendEntries`, `AppendEntriesResult`, `InstallSnapshot`, `InstallSnapshotResult`, `TimeoutNow`, `Announce`, `Heartbeat`, `Leave`, `Removed`, `BootstrapLock`, `ForwardProposal`, `ForwardProposalResult`. |
+| `type` | `RequestVote`, `RequestVoteResult`, `AppendEntries`, `AppendEntriesResult`, `InstallSnapshot`, `InstallSnapshotResult`, `RequestVote` and `RequestVoteResult` carry a `preVote` flag (a PreVote never changes the receiver's term or vote). Also `TimeoutNow`, `ReadIndex`, `ReadIndexResult`, `ForwardProposal`, `ForwardProposalResult`, and on the control channel `Announce`, `Heartbeat`, `Leave`, `BootstrapLock`, `Removed`. This is the complete V1 list. |
 | `term` | Sender's current term. |
 | `incarnation` | Id of the cluster instance the sender belongs to: a hash of the bootstrap configuration (see [Bootstrap](#bootstrap-forming-the-first-configuration)). Empty while discovering. Raft messages with a different incarnation are dropped. |
 | `body` | Type-specific body. |
@@ -146,9 +159,11 @@ UI. A binary serializer (e.g. MessagePack) can be added later behind the same in
 benchmarks show the wire size matters. Application commands and snapshots are
 opaque `byte[]` to the engine; the application serializes them.
 
-Messages larger than the transport's `MaxMessageSize` (RabbitMQ default 128 MiB, Kafka default
-1 MiB) are split: AppendEntries batches are capped by size, and snapshots are sent in chunks
-(`InstallSnapshot` with offset/done, as in the Raft paper).
+Large payloads are split: AppendEntries batches are capped by `MaxBatchBytes` and snapshots are
+sent in chunks of `SnapshotChunkBytes` (`InstallSnapshot` with offset/done, as in the Raft paper).
+Both default to 256 KiB. RPCs and control traffic share one inbox, so big messages would delay
+the heartbeats queued behind them. The transport's `MaxMessageSize` (RabbitMQ 4.x default 16 MiB,
+Kafka default 1 MiB) is only an upper bound; startup fails if a configured limit exceeds it.
 
 ## Raft engine
 
@@ -166,13 +181,39 @@ from Ongaro's dissertation (§4). V1 features:
 - Leadership transfer (`TimeoutNow`) used on graceful leader shutdown.
 - Proposals on a follower are forwarded to the known leader (`ForwardProposal`), or fail with
   `NotLeaderException` carrying the leader id if forwarding is disabled or the leader is unknown.
+- **Exactly-once apply** (client sessions, dissertation §6.3). The transport may duplicate a
+  `ForwardProposal`, and a caller may retry after a lost result, so every proposal carries a
+  `(clientId, seq)` id. Each node has a client id; the engine assigns sequence numbers. The engine
+  keeps, in replicated state, the last applied seq and its result per client. Before calling
+  `IStateMachine.ApplyAsync` it skips an entry whose seq was already applied and returns the
+  cached result instead. Client sessions expire after `ClientSessionTimeout` (default 1 h, measured
+  in log time, not wall clock), and their state is part of snapshots. `ProposeAsync` that times
+  out or is cancelled throws `ProposalOutcomeUnknownException`: the command may or may not be
+  applied. Retrying with the same id (`ProposeAsync(command, proposalId)`) is safe.
 - Reads: V1 offers **local reads** of the applied state (possibly stale) plus
   `ReadBarrierAsync()`, which confirms leadership with a quorum heartbeat round and waits until the
   local state has applied up to the leader's commit index at that time (the ReadIndex scheme). No
   lease reads in V1 (clock assumptions).
 
 The engine is single-threaded per node (one actor loop over a `Channel<T>` of inputs: inbound
-messages, timer ticks, proposals). Time comes from `TimeProvider` so tests can control it.
+messages, timer ticks, proposals). Time comes from `TimeProvider` so tests can control it. Three
+rules keep slow user code and I/O from delaying heartbeats:
+
+- **Separate applier loop.** Committed entries go to a second loop that calls
+  `IStateMachine.ApplyAsync` and runs snapshots. A slow apply or a large snapshot never blocks
+  elections or heartbeats; the engine only waits for the applier where Raft needs it (e.g.
+  `ReadBarrierAsync` waits for the applied index).
+- **Storage writes off the timer path.** Term, vote and log entries are persisted before the
+  reply that depends on them is sent, but by a storage writer the loop awaits per message, not
+  while handling timers.
+- **Events raised outside the loop.** `LeaderChanged`, `RoleChanged` and `MembershipChanged` are
+  raised asynchronously on the thread pool, never from the engine loop, so a handler that blocks
+  or waits on `ProposeAsync` cannot deadlock the node. Handlers may see a state that is already
+  stale.
+
+The `CancellationToken` passed to `ApplyAsync` fires only on shutdown. An apply cancelled that way
+is retried from the same entry on the next start, so applies must be deterministic and must
+either finish or have no effect.
 
 ### Public API sketch
 
@@ -205,6 +246,8 @@ public interface IRaftNode
     bool IsLeader { get; }
 
     Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, CancellationToken ct);
+    // Retry-safe variant: re-proposing with the same id never applies the command twice.
+    Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, ProposalId id, CancellationToken ct);
     Task ReadBarrierAsync(CancellationToken ct);
     Task LeaveAsync(CancellationToken ct);  // graceful removal, also run on host shutdown
 
@@ -264,13 +307,15 @@ start ─► Discovering ─► (bootstrap or join) ─► Learner ─► Voter 
    heartbeat or any Raft response). A voter silent for `StaleNodeTimeout` (default 30 s, must be
    ≫ election timeout) is demoted to learner; a learner silent for the same timeout is removed.
    Demoting first means a node that comes back quickly re-promotes without a snapshot.
+   A new leader has no last-seen history, so it starts every member's last-seen time at its own
+   election time: every member gets a full `StaleNodeTimeout` after a leader change.
 
 Rules that keep this safe:
 
 - **One configuration change at a time.** The leader never appends a new configuration entry
   until the previous one is committed (single-server changes, dissertation §4.1, including the
   fix of committing a no-op entry in the new term before any configuration change).
-- **Minimum size floor.** Auto-removal never takes the voter count below `MinVoters`
+- **Minimum size floor.** Neither demotion nor removal ever takes the voter count below `MinVoters`
   (default 3, or the initial size if smaller). Below the floor, stale nodes stay as voters and the
   cluster reports `Degraded`. This prevents a slow broker outage from shrinking the cluster to a
   single node that then believes it alone is the majority.
@@ -495,9 +540,9 @@ internal sealed partial class RaftStateMachine
 | Level | Project | Runs in | What it proves |
 |---|---|---|---|
 | Unit | `RaftMq.Core.Tests` | CI | Engine transitions per Raft rule, envelope/serializer, options validation, discovery state machine |
-| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost. A failing seed is printed and replayable. |
+| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost, no proposal id applied twice. A failing seed is printed and replayable. |
 | Integration | `RaftMq.IntegrationTests` | CI | Real hosted nodes (DI, hosted service, file storage in temp dirs) over InMemory transport: bootstrap modes, auto-join, graceful leave, stale removal, leader transfer, snapshot install. |
-| Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI: InMemory on all OSes; RabbitMQ on the Linux leg against a GitHub Actions `services: rabbitmq` container (D-4) | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect). |
+| Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI: InMemory on all OSes; RabbitMQ on the Linux leg against a GitHub Actions `services: rabbitmq` container (D-4) | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect, second process with the same NodeId rejected). |
 | E2E | `RaftMq.E2ETests` | Local only (excluded from `RaftMq.CI.slnf`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
 
 Coverage target: 85 % line coverage on `RaftMq.Core` reported in CI, not a hard gate
@@ -592,7 +637,9 @@ Answered by the owner on 2026-12-09.
   number of nodes has announced. Broker-lock bootstrap is deferred.
 - **D-4 RabbitMQ in CI:** the RabbitMQ plugin's conformance tests run in CI on the Linux leg only,
   against a RabbitMQ service container (free on this public repo). The CI change ships together
-  with the first plugin test project. Testcontainers E2E stays local.
+  with the first plugin test project: `RaftMq.Transport.RabbitMQ.Tests` is left out of
+  `RaftMq.CI.slnf` and gets its own Linux-only CI step, and CONTRIBUTING.md is updated, since it
+  currently says Docker-based tests never run in CI. Testcontainers E2E stays local.
 - **D-5 Serializer:** System.Text.Json with source generation.
 - **D-6 Security:** broker-level authentication, TLS and ACLs are enough for V1. No message
   signing at the Raft layer.
