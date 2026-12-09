@@ -23,6 +23,7 @@ dotnet format --verify-no-changes       # formatting and analyzers
 - Branch from `main` with a prefix: `feat/`, `fix/`, `docs/`, `chore/`.
 - PRs are squash-merged, and the PR title becomes the commit subject, so PR titles must follow Conventional Commits (`feat: ...`, `fix: ...`, `docs: ...`, `chore: ...`). Versions are computed from them by release-please, so `feat:` and `fix:` affect the release.
 - Keep each PR to one logical change, and fill in `.github/pull_request_template.md`.
+- V1 work is tracked in GitHub issues, one per task (`T01: ...`), listed in `tasks/todo.md`; `tasks/plan.md` is the design and order reference. A task PR's description says `Closes #N` for its issue, under "Related Issues" in the template. Don't add checkboxes or status to `tasks/*.md`: the issues are the only tracker.
 
 ## Claude reviews cost money
 
