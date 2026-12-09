@@ -36,6 +36,16 @@ Thank you for your interest in contributing to `raft-mq`!
    - `chore: ...`
 4. **Quality gates:** All automated checks and review conversations must be resolved before merging.
 
+## Releasing
+
+Versions are computed automatically from Conventional Commit PR titles by [release-please](https://github.com/googleapis/release-please), run by the [Release workflow](.github/workflows/release.yml):
+
+- After each merge to `main`, release-please opens or updates a release PR titled `chore: release X.Y.Z` that bumps the version in `Directory.Build.props` and updates `CHANGELOG.md`.
+- `fix:` bumps the patch version, `feat:` the minor version, and `feat!:` or a `BREAKING CHANGE:` footer the major version. Below 1.0.0, breaking changes bump the minor version.
+- Merging the release PR tags the commit `vX.Y.Z`, creates the GitHub release, and publishes `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` to nuget.org through Trusted Publishing.
+- To force a version, put `Release-As: 1.0.0` in the squash commit message body when merging. That is the PR description only if the repository's squash merge message setting is "Pull request title and description".
+- Builds of PRs and `main` that are not releases are packed as prereleases (`X.Y.Z-pr.N.R`, `X.Y.Z-ci.R`) and kept as CI artifacts only.
+
 ## License
 
 By contributing to `raft-mq`, you agree that your contributions will be licensed under the [MIT License](LICENSE).
