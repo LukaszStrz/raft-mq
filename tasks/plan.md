@@ -165,7 +165,7 @@ Engine tasks in track A all touch `RaftStateMachine`, so they stay sequential to
 | Exactly-once sessions are subtle (window, floor, expiry) | High | Split into replicated side (T15) and client side (T16); invariant "no id applied twice, none skipped wrongly" in the harness. |
 | Broker latency makes default timings too tight | Medium | T37 measures failover; spec says defaults get tuned before 1.0. Changing defaults is "ask first". |
 | Accidental release of an unfinished 0.1.0 | Medium | Owner keeps the release-please PR open until checkpoint 6. |
-| Claude review cost | Medium | Reviews only by the owner's label; one push per review round; ask before pushing to a reviewed PR. |
+| Claude review cost | Medium | Reviews only by the owner's label; one push per review round; ask before pushing changes unrelated to the review to a reviewed PR. |
 | CI time grows with simulation seeds | Low | CI runs fixed seeds (≤ 2 min); large random-seed runs (10,000 for Success Criterion 5) run locally on demand (T13). There is no nightly job. |
 | `net10.0` lacks an API used on `net11.0` | Low | Both targets build in every PR; T01 turns on warnings as errors locally. |
 
