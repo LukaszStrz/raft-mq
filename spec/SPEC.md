@@ -202,7 +202,9 @@ from Ongaro's dissertation (§4). V1 features:
     proposalId)`) is safe while the session is alive.
 - Reads: V1 offers **local reads** of the applied state (possibly stale) plus
   `ReadBarrierAsync()`, which confirms leadership with a quorum heartbeat round and waits until the
-  local state has applied up to the leader's commit index at that time (the ReadIndex scheme). No
+  local state has applied up to the leader's commit index at that time (the ReadIndex scheme). A
+  leader answers `ReadIndex` only after it has committed an entry in its current term (its
+  election no-op), so a new leader never hands out a stale commit index. No
   lease reads in V1 (clock assumptions).
 
 The engine is single-threaded per node (one actor loop over a `Channel<T>` of inputs: inbound
