@@ -45,11 +45,12 @@ public sealed class InMemoryTransportHub
     private readonly Random _random;
     private readonly HashSet<(NodeId From, NodeId To)> _blockedLinks = [];
     private readonly HashSet<NodeId> _pausedNodes = [];
-    private readonly PriorityQueue<ScheduledMessage, (DateTimeOffset Due, long Sequence)> _scheduled = new();
-    private readonly Dictionary<(NodeId From, InboxKey To), DateTimeOffset> _linkTails = [];
+    private readonly PriorityQueue<ScheduledMessage, (TimeSpan Due, long Sequence)> _scheduled = new();
+    private readonly Dictionary<(NodeId From, InboxKey To), TimeSpan> _linkTails = [];
     private FaultPolicy _faults = FaultPolicy.None;
+    private readonly long _origin;
     private ITimer? _timer;
-    private DateTimeOffset _armedFor = DateTimeOffset.MaxValue;
+    private TimeSpan _armedFor = TimeSpan.MaxValue;
     private long _sequence;
 
     private long _droppedMessageCount;
@@ -108,6 +109,7 @@ public sealed class InMemoryTransportHub
         InboxCapacity = inboxCapacity;
         _timeProvider = timeProvider;
         _random = random;
+        _origin = timeProvider.GetTimestamp();
     }
 
     /// <summary>
@@ -381,7 +383,7 @@ public sealed class InMemoryTransportHub
             return;
         }
 
-        var now = _timeProvider.GetUtcNow();
+        var now = Now();
         Schedule(from, to, payload, policy, now);
         if (policy.DuplicateProbability > 0 && _random.NextDouble() < policy.DuplicateProbability)
         {
@@ -391,7 +393,7 @@ public sealed class InMemoryTransportHub
         DeliverDue(now);
     }
 
-    private void Schedule(NodeId from, InboxKey to, ReadOnlyMemory<byte> payload, FaultPolicy policy, DateTimeOffset now)
+    private void Schedule(NodeId from, InboxKey to, ReadOnlyMemory<byte> payload, FaultPolicy policy, TimeSpan now)
     {
         var delay = policy.MinDelay;
         var spread = policy.MaxDelay - policy.MinDelay;
@@ -421,7 +423,7 @@ public sealed class InMemoryTransportHub
 
     // Called under _faultGate: hands every message that is due to its inbox, in (due, send) order,
     // and arms the timer for the next one.
-    private void DeliverDue(DateTimeOffset now)
+    private void DeliverDue(TimeSpan now)
     {
         while (_scheduled.TryPeek(out var message, out var priority))
         {
@@ -442,6 +444,14 @@ public sealed class InMemoryTransportHub
             }
 
             _scheduled.Dequeue();
+
+            // Once the last in-order message of a link is due, later ones are due no earlier anyway.
+            var link = (message.From, message.To);
+            if (_linkTails.TryGetValue(link, out var tail) && tail <= priority.Due)
+            {
+                _linkTails.Remove(link);
+            }
+
             if (_blockedLinks.Contains((message.From, message.To.Node)))
             {
                 Interlocked.Increment(ref _lostMessageCount);
@@ -452,17 +462,24 @@ public sealed class InMemoryTransportHub
             }
         }
 
+        // Nothing left to wait for: release the timer, so an idle hub holds no timer at all.
         _linkTails.Clear();
+        _timer?.Dispose();
+        _timer = null;
+        _armedFor = TimeSpan.MaxValue;
     }
 
     private void OnTimer()
     {
         lock (_faultGate)
         {
-            _armedFor = DateTimeOffset.MaxValue;
-            DeliverDue(_timeProvider.GetUtcNow());
+            _armedFor = TimeSpan.MaxValue;
+            DeliverDue(Now());
         }
     }
+
+    // Monotonic time since the hub was created, so a wall-clock change never reorders or stalls the schedule.
+    private TimeSpan Now() => _timeProvider.GetElapsedTime(_origin);
 
     private void Deliver(InboxKey to, ReadOnlyMemory<byte> payload)
     {

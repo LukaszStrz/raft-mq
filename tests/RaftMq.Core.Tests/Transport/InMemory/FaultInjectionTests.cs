@@ -240,6 +240,44 @@ public sealed class FaultInjectionTests
         cluster.Received(B).Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task Stopped_inbox_ignores_a_late_pause()
+    {
+        // The hub can pause an inbox that is stopping but not yet unregistered; that must not
+        // re-block a pump that StopAsync has already woken.
+        var inbox = new InMemoryInbox(new InMemoryTransportHub(), _ => ValueTask.CompletedTask);
+        inbox.Start();
+        inbox.Pause();
+
+        var stop = inbox.StopAsync();
+        inbox.Pause();
+
+        inbox.IsPaused.Should().BeFalse();
+        (await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(10), Ct))).Should().BeSameAs(stop);
+    }
+
+    [Fact]
+    public async Task Long_delays_under_steady_traffic_keep_each_link_in_order()
+    {
+        // The schedule never fully drains here, so link order must survive pruning of delivered tails.
+        var time = new FakeTimeProvider();
+        var hub = new InMemoryTransportHub(time, new Random(5))
+        {
+            Faults = new FaultPolicy { MinDelay = TimeSpan.FromMilliseconds(10), MaxDelay = TimeSpan.FromMilliseconds(200) },
+        };
+        await using var cluster = await TestCluster.StartAsync(hub, A, B);
+
+        for (var i = 0; i < 300; i++)
+        {
+            await cluster.Send(A, B, i);
+            time.Advance(TimeSpan.FromMilliseconds(3));
+        }
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await cluster.FlushAsync();
+        cluster.Received(B).Should().Equal(Enumerable.Range(0, 300));
+    }
+
     [Theory]
     [InlineData(-0.1)]
     [InlineData(1.1)]

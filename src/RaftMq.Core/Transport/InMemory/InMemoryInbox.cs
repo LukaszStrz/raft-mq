@@ -45,7 +45,24 @@ internal sealed class InMemoryInbox
     {
         lock (_pauseGate)
         {
+            // A stopped pump is never resumed again, so pausing it would hang StopAsync.
+            if (_stopped)
+            {
+                return;
+            }
+
             _resumed ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    internal bool IsPaused
+    {
+        get
+        {
+            lock (_pauseGate)
+            {
+                return _resumed is not null;
+            }
         }
     }
 
@@ -67,7 +84,11 @@ internal sealed class InMemoryInbox
     /// </summary>
     public Task StopAsync()
     {
-        _stopped = true;
+        lock (_pauseGate)
+        {
+            _stopped = true;
+        }
+
         _channel.Writer.TryComplete();
         while (_channel.Reader.TryRead(out _))
         {
