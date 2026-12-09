@@ -90,7 +90,10 @@ public interface IRaftStorage : IAsyncDisposable
     /// </param>
     /// <param name="maxCount">The most entries to return, 1 or more.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
-    /// <returns>The entries, in index order. Fewer than <paramref name="maxCount"/> only at the end of the log.</returns>
+    /// <returns>
+    /// The entries, in index order. Fewer than <paramref name="maxCount"/> only at the end of the log.
+    /// Callers must not change the returned list or the entries' payloads.
+    /// </returns>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="fromIndex"/> is outside the log (for example, compacted into the snapshot), or
     /// <paramref name="maxCount"/> is less than 1.
@@ -104,13 +107,16 @@ public interface IRaftStorage : IAsyncDisposable
     /// </summary>
     /// <param name="metadata">
     /// What the snapshot covers. Its <see cref="SnapshotMetadata.LastIncludedIndex"/> is not lower than
-    /// the stored snapshot's.
+    /// the stored snapshot's, and if it is the same, so is its <see cref="SnapshotMetadata.LastIncludedTerm"/>.
+    /// Replacing a snapshot at the same index keeps the log after it.
     /// </param>
     /// <param name="data">The snapshot's bytes, read from the current position to the end. The caller keeps ownership.</param>
     /// <param name="cancellationToken">Cancels the write. A cancelled write leaves the previous snapshot in place.</param>
     /// <returns>A task that completes when the snapshot is stored.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="metadata"/> or <paramref name="data"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException">The snapshot is older than the stored one.</exception>
+    /// <exception cref="ArgumentException">
+    /// The snapshot is older than the stored one, or ends at the same index in another term.
+    /// </exception>
     ValueTask SaveSnapshotAsync(SnapshotMetadata metadata, Stream data, CancellationToken cancellationToken = default);
 
     /// <summary>

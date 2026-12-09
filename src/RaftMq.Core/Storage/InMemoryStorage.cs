@@ -8,7 +8,9 @@ namespace RaftMq.Storage;
 /// </summary>
 /// <remarks>
 /// Every write completes synchronously. Appended entries and snapshot data are copied, so the
-/// caller may reuse its buffers.
+/// caller may reuse its buffers. <see cref="ReadAsync"/> returns the stored <see cref="LogEntry"/>
+/// instances without copying: they are immutable and their payloads are read-only, so callers share
+/// them safely.
 /// </remarks>
 public sealed class InMemoryStorage : IRaftStorage
 {
@@ -169,17 +171,30 @@ public sealed class InMemoryStorage : IRaftStorage
         lock (_gate)
         {
             ThrowIfDisposed();
-            if (_snapshot is { } current && metadata.LastIncludedIndex < current.LastIncludedIndex)
+            if (_snapshot is { } current)
             {
-                throw new ArgumentException(
-                    $"The snapshot ends at index {metadata.LastIncludedIndex}, before the stored one at {current.LastIncludedIndex}.",
-                    nameof(metadata));
+                if (metadata.LastIncludedIndex < current.LastIncludedIndex)
+                {
+                    throw new ArgumentException(
+                        $"The snapshot ends at index {metadata.LastIncludedIndex}, before the stored one at {current.LastIncludedIndex}.",
+                        nameof(metadata));
+                }
+
+                if (metadata.LastIncludedIndex == current.LastIncludedIndex && metadata.LastIncludedTerm != current.LastIncludedTerm)
+                {
+                    throw new ArgumentException(
+                        $"The snapshot ends at index {metadata.LastIncludedIndex} in term {metadata.LastIncludedTerm}, but the stored one ends there in term {current.LastIncludedTerm}.",
+                        nameof(metadata));
+                }
             }
 
-            var keepFrom = _log.FindIndex(e => e.Index == metadata.LastIncludedIndex);
-            if (keepFrom >= 0 && _log[keepFrom].Term == metadata.LastIncludedTerm)
+            // The entry at the snapshot's last index is either still in the log or is the stored
+            // snapshot's last entry. If it matches, keep what follows; otherwise the log conflicts.
+            var matchesSnapshot = metadata.LastIncludedIndex == _snapshot?.LastIncludedIndex;
+            var keepFrom = matchesSnapshot ? 0 : _log.FindIndex(e => e.Index == metadata.LastIncludedIndex) + 1;
+            if (matchesSnapshot || (keepFrom > 0 && _log[keepFrom - 1].Term == metadata.LastIncludedTerm))
             {
-                _log.RemoveRange(0, keepFrom + 1);
+                _log.RemoveRange(0, keepFrom);
             }
             else
             {

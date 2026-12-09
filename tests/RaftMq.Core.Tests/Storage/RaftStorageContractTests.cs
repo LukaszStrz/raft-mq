@@ -312,6 +312,28 @@ public abstract class RaftStorageContractTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Replacing_a_snapshot_at_the_same_index_keeps_the_log_after_it()
+    {
+        var storage = await NewAsync();
+        var entries = Entries(1, 1, 2, 2, 3);
+        await storage.AppendAsync(entries, Ct);
+        await SaveSnapshotAsync(storage, Snapshot(3, 2), [1]);
+
+        await SaveSnapshotAsync(storage, Snapshot(3, 2), [2]);
+
+        var state = await storage.LoadAsync(Ct);
+        state.FirstLogIndex.Should().Be(4);
+        state.LastLogIndex.Should().Be(5);
+        ShouldMatch(await storage.ReadAsync(4, 10, Ct), entries[3..]);
+        (await ReadSnapshotAsync(storage)).Should().Equal(2);
+
+        var otherTerm = async () => await SaveSnapshotAsync(storage, Snapshot(3, 1), [3]);
+        await otherTerm.Should().ThrowAsync<ArgumentException>();
+        (await storage.LoadAsync(Ct)).Should().Be(state);
+        (await ReadSnapshotAsync(storage)).Should().Equal(2);
+    }
+
+    [Fact]
     public async Task Rejects_an_older_snapshot()
     {
         var storage = await NewAsync();
