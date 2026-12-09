@@ -1,3 +1,81 @@
 #nullable enable
+RaftMq.ClusterConfiguration
+RaftMq.ClusterConfiguration.ClusterConfiguration(System.Collections.Generic.IEnumerable<RaftMq.NodeId>! voters, System.Collections.Generic.IEnumerable<RaftMq.NodeId>! learners, System.Collections.Generic.IEnumerable<RaftMq.NodeId>! tombstones) -> void
+RaftMq.ClusterConfiguration.Equals(RaftMq.ClusterConfiguration? other) -> bool
+RaftMq.ClusterConfiguration.IsLearner(RaftMq.NodeId node) -> bool
+RaftMq.ClusterConfiguration.IsMember(RaftMq.NodeId node) -> bool
+RaftMq.ClusterConfiguration.IsTombstoned(RaftMq.NodeId node) -> bool
+RaftMq.ClusterConfiguration.IsVoter(RaftMq.NodeId node) -> bool
+RaftMq.ClusterConfiguration.Learners.get -> System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>!
+RaftMq.ClusterConfiguration.Tombstones.get -> System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>!
+RaftMq.ClusterConfiguration.Voters.get -> System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>!
+RaftMq.LogEntry
+RaftMq.LogEntry.Index.get -> long
+RaftMq.LogEntry.Kind.get -> RaftMq.LogEntryKind
+RaftMq.LogEntry.LogEntry(long index, long term, RaftMq.LogEntryKind kind, System.DateTimeOffset timestamp, System.ReadOnlyMemory<byte> payload) -> void
+RaftMq.LogEntry.Payload.get -> System.ReadOnlyMemory<byte>
+RaftMq.LogEntry.Term.get -> long
+RaftMq.LogEntry.Timestamp.get -> System.DateTimeOffset
+RaftMq.LogEntryKind
+RaftMq.LogEntryKind.Command = 0 -> RaftMq.LogEntryKind
+RaftMq.LogEntryKind.Configuration = 1 -> RaftMq.LogEntryKind
+RaftMq.LogEntryKind.Dissolve = 4 -> RaftMq.LogEntryKind
+RaftMq.LogEntryKind.NoOp = 2 -> RaftMq.LogEntryKind
+RaftMq.LogEntryKind.Session = 3 -> RaftMq.LogEntryKind
+RaftMq.NodeId
+RaftMq.NodeId.CompareTo(RaftMq.NodeId other) -> int
+RaftMq.NodeId.CompareTo(object? obj) -> int
+RaftMq.NodeId.Equals(RaftMq.NodeId other) -> bool
+RaftMq.NodeId.NodeId() -> void
+RaftMq.NotLeaderException
+RaftMq.NotLeaderException.LeaderId.get -> RaftMq.NodeId?
+RaftMq.NotLeaderException.NotLeaderException() -> void
+RaftMq.NotLeaderException.NotLeaderException(RaftMq.NodeId leaderId) -> void
+RaftMq.NotLeaderException.NotLeaderException(string? message) -> void
+RaftMq.NotLeaderException.NotLeaderException(string? message, System.Exception? innerException) -> void
+RaftMq.ProposalId
+RaftMq.ProposalId.ClientId.get -> System.Guid
+RaftMq.ProposalId.Equals(RaftMq.ProposalId other) -> bool
+RaftMq.ProposalId.ProposalId() -> void
+RaftMq.ProposalId.ProposalId(System.Guid clientId, long sequence) -> void
+RaftMq.ProposalId.Sequence.get -> long
+RaftMq.ProposalOutcomeUnknownException
+RaftMq.ProposalOutcomeUnknownException.ProposalId.get -> RaftMq.ProposalId?
+RaftMq.ProposalOutcomeUnknownException.ProposalOutcomeUnknownException() -> void
+RaftMq.ProposalOutcomeUnknownException.ProposalOutcomeUnknownException(RaftMq.ProposalId proposalId) -> void
+RaftMq.ProposalOutcomeUnknownException.ProposalOutcomeUnknownException(RaftMq.ProposalId proposalId, System.Exception? innerException) -> void
+RaftMq.ProposalOutcomeUnknownException.ProposalOutcomeUnknownException(string? message) -> void
+RaftMq.ProposalOutcomeUnknownException.ProposalOutcomeUnknownException(string? message, System.Exception? innerException) -> void
 RaftMq.RaftMqInfo
+RaftMq.RaftRole
+RaftMq.RaftRole.Candidate = 2 -> RaftMq.RaftRole
+RaftMq.RaftRole.Follower = 0 -> RaftMq.RaftRole
+RaftMq.RaftRole.Leader = 3 -> RaftMq.RaftRole
+RaftMq.RaftRole.Learner = 4 -> RaftMq.RaftRole
+RaftMq.RaftRole.PreCandidate = 1 -> RaftMq.RaftRole
+const RaftMq.NodeId.EnvironmentVariableName = "RAFTMQ_NODE_ID" -> string!
+override RaftMq.ClusterConfiguration.Equals(object? obj) -> bool
+override RaftMq.ClusterConfiguration.GetHashCode() -> int
+override RaftMq.ClusterConfiguration.ToString() -> string!
+override RaftMq.LogEntry.ToString() -> string!
+override RaftMq.NodeId.Equals(object? obj) -> bool
+override RaftMq.NodeId.GetHashCode() -> int
+override RaftMq.NodeId.ToString() -> string!
+override RaftMq.ProposalId.Equals(object? obj) -> bool
+override RaftMq.ProposalId.GetHashCode() -> int
+override RaftMq.ProposalId.ToString() -> string!
+static RaftMq.ClusterConfiguration.Empty.get -> RaftMq.ClusterConfiguration!
+static RaftMq.NodeId.FromEnvironmentOrNew() -> RaftMq.NodeId
+static RaftMq.NodeId.FromEnvironmentOrNew(string! variableName) -> RaftMq.NodeId
+static RaftMq.NodeId.New() -> RaftMq.NodeId
+static RaftMq.NodeId.Parse(string! s) -> RaftMq.NodeId
+static RaftMq.NodeId.TryParse(string? s, out RaftMq.NodeId result) -> bool
+static RaftMq.NodeId.operator !=(RaftMq.NodeId left, RaftMq.NodeId right) -> bool
+static RaftMq.NodeId.operator <(RaftMq.NodeId left, RaftMq.NodeId right) -> bool
+static RaftMq.NodeId.operator <=(RaftMq.NodeId left, RaftMq.NodeId right) -> bool
+static RaftMq.NodeId.operator ==(RaftMq.NodeId left, RaftMq.NodeId right) -> bool
+static RaftMq.NodeId.operator >(RaftMq.NodeId left, RaftMq.NodeId right) -> bool
+static RaftMq.NodeId.operator >=(RaftMq.NodeId left, RaftMq.NodeId right) -> bool
+static RaftMq.ProposalId.operator !=(RaftMq.ProposalId left, RaftMq.ProposalId right) -> bool
+static RaftMq.ProposalId.operator ==(RaftMq.ProposalId left, RaftMq.ProposalId right) -> bool
 static RaftMq.RaftMqInfo.Name.get -> string!
