@@ -1,25 +1,29 @@
-name: Publish
+name: Release
 
-# Publishes RaftMq.Core and RaftMq.Transport.RabbitMQ to nuget.org when a version
-# tag is pushed, e.g. `git tag v1.0.0 && git push origin v1.0.0`.
-# The package version is the tag without its leading "v" (v1.0.0 -> 1.0.0,
-# v1.1.0-beta.1 -> 1.1.0-beta.1).
+# Automatic versioning with release-please (https://github.com/googleapis/release-please).
 #
-# Authentication uses nuget.org Trusted Publishing: the publish job's GitHub OIDC
-# token is exchanged for an API key that is valid for one hour, so no long-lived
-# NuGet API key is stored in this repository.
+# On every push to main, release-please reads the Conventional Commit messages
+# (our squash-merged PR titles) since the last release and keeps a release PR
+# open that bumps the version and updates CHANGELOG.md:
+#   fix: -> patch, feat: -> minor, feat!: / BREAKING CHANGE -> major
+#   (while below 1.0.0, breaking changes bump the minor version instead).
+# Merging that release PR tags the commit (vX.Y.Z), creates the GitHub release,
+# and the jobs below build, test, pack and push the packages to nuget.org.
+# To force a version, put "Release-As: 1.0.0" in a commit message body.
+#
+# nuget.org authentication uses Trusted Publishing: the publish job's GitHub OIDC
+# token is exchanged for an API key valid for one hour, so no NuGet API key is
+# stored in this repository. The nuget.org policy must name this file (release.yml).
 
 on:
   push:
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-*"
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
@@ -28,46 +32,39 @@ env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
 
 jobs:
-  build:
-    name: Build, test and pack
+  release-please:
+    name: Release PR and tag
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
 
     steps:
-      - name: Checkout
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    name: Build, test and pack
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout release tag
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-
-      - name: Read version from tag
-        id: version
-        shell: bash
-        run: |
-          tag="${GITHUB_REF_NAME}"
-          version="${tag#v}"
-          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
-          if [[ ! "$version" =~ $semver ]]; then
-            echo "::error::Tag '$tag' is not v<major>.<minor>.<patch>[-prerelease]."
-            exit 1
-          fi
-          prerelease=false
-          [[ "$version" == *-* ]] && prerelease=true
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
-          echo "Publishing version $version (prerelease: $prerelease)"
-
-      # Only release commits that are already on main.
-      - name: Check tag is on main
-        shell: bash
-        run: |
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::Tag $GITHUB_REF_NAME points to a commit that is not on main."
-            exit 1
-          fi
+          ref: ${{ needs.release-please.outputs.tag_name }}
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
@@ -80,7 +77,7 @@ jobs:
       - name: Build
         run: >
           dotnet build RaftMq.CI.slnf --configuration Release --no-restore
-          -p:Version=${{ steps.version.outputs.version }}
+          -p:Version=${{ needs.release-please.outputs.version }}
 
       # RaftMq.CI.slnf leaves out the Docker-based E2E tests, which run locally only.
       - name: Test
@@ -93,12 +90,12 @@ jobs:
         run: >
           dotnet pack RaftMq.CI.slnf --configuration Release --no-build
           --output artifacts/packages
-          -p:Version=${{ steps.version.outputs.version }}
+          -p:Version=${{ needs.release-please.outputs.version }}
 
       - name: Check packages
         shell: bash
         run: |
-          version="${{ steps.version.outputs.version }}"
+          version="${{ needs.release-please.outputs.version }}"
           for id in RaftMq.Core RaftMq.Transport.RabbitMQ; do
             for ext in nupkg snupkg; do
               file="artifacts/packages/$id.$version.$ext"
@@ -116,14 +113,14 @@ jobs:
 
   publish:
     name: Push to nuget.org
-    needs: build
+    needs: [release-please, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Deployment environment: lets you add required reviewers or restrict it to
-    # v* tags in Settings > Environments, and can be pinned in the nuget.org policy.
+    # Deployment environment: lets you add required reviewers in
+    # Settings > Environments, and can be pinned in the nuget.org policy.
     environment:
       name: nuget
-      url: https://www.nuget.org/packages/RaftMq.Core/${{ needs.build.outputs.version }}
+      url: https://www.nuget.org/packages/RaftMq.Core/${{ needs.release-please.outputs.version }}
     permissions:
       contents: read
       id-token: write # GitHub OIDC token for nuget.org Trusted Publishing
@@ -161,9 +158,9 @@ jobs:
               --skip-duplicate
           done
 
-  github-release:
-    name: Create GitHub release
-    needs: [build, publish]
+  attach-packages:
+    name: Attach packages to GitHub release
+    needs: [release-please, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -176,15 +173,9 @@ jobs:
           name: nuget-packages
           path: artifacts/packages
 
-      # Release notes are generated from merged PRs, grouped by .github/release.yml.
-      - name: Create release
+      - name: Upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          flags=(--generate-notes --verify-tag --title "$GITHUB_REF_NAME")
-          if [ "${{ needs.build.outputs.prerelease }}" = "true" ]; then
-            flags+=(--prerelease)
-          fi
-          gh release create "$GITHUB_REF_NAME" artifacts/packages/* \
-            --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+        run: >
+          gh release upload "${{ needs.release-please.outputs.tag_name }}"
+          artifacts/packages/* --clobber --repo "$GITHUB_REPOSITORY"

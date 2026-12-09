@@ -38,14 +38,13 @@ Thank you for your interest in contributing to `raft-mq`!
 
 ## Releasing
 
-Maintainers release by tagging a commit on `main` with its version:
+Versions are computed automatically from Conventional Commit PR titles by [release-please](https://github.com/googleapis/release-please), run by the [Release workflow](.github/workflows/release.yml):
 
-```sh
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-The [Publish workflow](.github/workflows/publish.yml) builds and tests the CI solution, packs `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` with the tag's version (without the `v`), pushes them to nuget.org through Trusted Publishing, and creates a GitHub release with generated notes. A tag with a suffix, such as `v1.1.0-beta.1`, publishes a prerelease.
+- After each merge to `main`, release-please opens or updates a release PR titled `chore: release X.Y.Z` that bumps the version in `Directory.Build.props` and updates `CHANGELOG.md`.
+- `fix:` bumps the patch version, `feat:` the minor version, and `feat!:` or a `BREAKING CHANGE:` footer the major version. Below 1.0.0, breaking changes bump the minor version.
+- Merging the release PR tags the commit `vX.Y.Z`, creates the GitHub release, and publishes `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` to nuget.org through Trusted Publishing.
+- To force a version, add `Release-As: 1.0.0` to the body of a commit (for a squash merge, the PR description).
+- Builds of PRs and `main` that are not releases are packed as prereleases (`X.Y.Z-pr.N.R`, `X.Y.Z-ci.R`) and kept as CI artifacts only.
 
 ## License
 
