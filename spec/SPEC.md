@@ -414,12 +414,17 @@ solution skeleton (PR #6). `RaftMq.IntegrationTests`, `RaftMq.Transport.Conforma
 - Package ids `RaftMq.Core` and `RaftMq.Transport.RabbitMQ`, no owner prefix (D-8). Checked on
   2026-12-09: no package with an id starting `RaftMq` exists on nuget.org. No ID prefix reservation (owner's
   choice); the ids are claimed by the first publish.
-- Versions are computed automatically in CI (D-12); nobody edits a version number by hand.
-  The mechanism is settled together with the release workflow (PR #9), and this section follows
-  it. Releases stay pre-release (`-alpha.N`) until the success criteria below are met.
+- Versions are computed automatically in CI with release-please (D-12). Squash-merged
+  Conventional Commit PR titles drive the bump: `fix:` → patch, `feat:` → minor, `feat!:` /
+  `BREAKING CHANGE` → major (minor while below 1.0). release-please keeps a "chore: release X.Y.Z"
+  PR open that bumps `VersionPrefix` in `Directory.Build.props` and `CHANGELOG.md`; merging it tags
+  `vX.Y.Z`, creates the GitHub release and publishes the packages. A `Release-As: x.y.z` commit
+  footer forces a version. Releases start at 0.1.0; `0.x` marks pre-1.0 (no public `-alpha`
+  releases). CI builds that are not releases produce artifacts only, versioned
+  `X.Y.Z-pr.<PR>.<run>` on PRs and `X.Y.Z-ci.<run>` on `main`.
 - Packages include README, icon, license expression `MIT`, SourceLink, `.snupkg` symbols, and
   package validation (`EnablePackageValidation`) against the previous release once 1.0 ships.
-- Publishing to nuget.org from a GitHub release via NuGet Trusted Publishing (OIDC, no long-lived
+- Publishing to nuget.org from the release workflow via NuGet Trusted Publishing (OIDC, no long-lived
   API key). CI owns the workflow; this spec only fixes the requirement.
 
 ## Code Style
@@ -514,7 +519,7 @@ with process isolation.
    bug found was turned into a fixed-seed regression test.
 6. Throughput baseline is measured and published in docs (proposals/s and p99 commit latency, 3
    nodes, local RabbitMQ). No hard target for V1.
-7. `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` are published to nuget.org as pre-release with README, symbols
+7. `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` are published to nuget.org as a 0.x release with README, symbols
    and SourceLink; the getting-started doc works copy-paste.
 8. The sample dashboard can spawn, kill, pause and stop nodes and shows the resulting elections
    and membership changes live.
@@ -565,7 +570,7 @@ Answered by the owner on 2026-12-09.
   V1. A node drops messages from a different version and logs it; no rolling upgrades.
 - **D-11 Assertions:** owner asked for FluentAssertions; the spec uses AwesomeAssertions (same
   API, free license) unless the owner prefers FluentAssertions 8 under its commercial license.
-- **D-12 Package versioning:** automatic in CI, aligned with the release workflow (PR #9).
+- **D-12 Package versioning:** automatic in CI via release-please and Conventional Commits (PR #9).
 - All other assumptions the first draft marked as guesses were confirmed by the owner on
   2026-12-09 (single RabbitMQ connection per node, shipped `KeyValueStateMachine`, default
   timings, Blazor dashboard, InMemory transport inside the core package, 85 % coverage target
