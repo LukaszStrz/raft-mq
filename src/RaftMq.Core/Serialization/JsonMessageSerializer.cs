@@ -18,14 +18,17 @@ namespace RaftMq.Serialization;
 /// are camelCase.
 /// </para>
 /// <para>
-/// Reading is strict: every field must be present with the right JSON type, enums must be defined
-/// names, and nothing may follow the envelope. Unknown fields are ignored. The class is stateless
+/// Reading is strict: every field must be present once with the right JSON type, enums must be
+/// defined names, and nothing may follow the envelope. Unknown fields are ignored. The class is stateless
 /// and thread-safe.
 /// </para>
 /// </remarks>
 public sealed class JsonMessageSerializer : IMessageSerializer
 {
-    private static readonly JsonReaderOptions ReaderOptions = new() { MaxDepth = 16 };
+    /// <summary>The deepest JSON nesting accepted, for the envelope and its body alike.</summary>
+    internal const int MaxDepth = 16;
+
+    private static readonly JsonReaderOptions ReaderOptions = new() { MaxDepth = MaxDepth };
 
     /// <summary>
     /// Gets a shared instance.

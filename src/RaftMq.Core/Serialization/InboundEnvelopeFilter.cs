@@ -14,9 +14,14 @@ namespace RaftMq.Serialization;
 /// <para>
 /// The header is checked before the body is read, because a body from another protocol version
 /// may not parse. Each kind of drop is logged once per sender as a warning, and repeats at debug
-/// level, so a misconfigured node cannot flood the log. To keep memory bounded, the filter forgets
-/// which senders it has warned about once it has seen <see cref="MaxRememberedSenders"/> of them,
-/// and then warns again.
+/// level, so one misconfigured node does not flood the log. To keep memory bounded, the filter
+/// forgets which senders it has warned about once it has seen about <see cref="MaxRememberedSenders"/>
+/// of them (concurrent callers make the bound approximate), and then warns again.
+/// </para>
+/// <para>
+/// This bounds memory, not log volume against a hostile publisher: the sender id is not
+/// authenticated, so a client that can publish to the broker can forge a new id per message and
+/// get a warning for each. Broker authentication and ACLs (D-6) are what keep such clients out.
 /// </para>
 /// <para>The filter is thread-safe: transports call it from any thread.</para>
 /// </remarks>

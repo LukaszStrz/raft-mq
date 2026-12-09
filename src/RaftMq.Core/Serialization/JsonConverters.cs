@@ -39,10 +39,14 @@ internal sealed class ProposalIdJsonConverter : JsonConverter<ProposalId>
             switch (name)
             {
                 case "clientId":
-                    clientId = reader.GetGuid();
+                    clientId = clientId is null && reader.TokenType == JsonTokenType.String && reader.TryGetGuid(out var guid)
+                        ? guid
+                        : throw new JsonException("'clientId' must be one GUID string.");
                     break;
                 case "sequence":
-                    sequence = reader.GetInt64();
+                    sequence = sequence is null && reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var number)
+                        ? number
+                        : throw new JsonException("'sequence' must be one 64-bit integer.");
                     break;
                 default:
                     reader.Skip();
@@ -91,13 +95,13 @@ internal sealed class ClusterConfigurationJsonConverter : JsonConverter<ClusterC
             switch (name)
             {
                 case "voters":
-                    voters = ReadIds(ref reader, options);
+                    voters = voters is null ? ReadIds(ref reader, options) : throw Duplicate("voters");
                     break;
                 case "learners":
-                    learners = ReadIds(ref reader, options);
+                    learners = learners is null ? ReadIds(ref reader, options) : throw Duplicate("learners");
                     break;
                 case "tombstones":
-                    tombstones = ReadIds(ref reader, options);
+                    tombstones = tombstones is null ? ReadIds(ref reader, options) : throw Duplicate("tombstones");
                     break;
                 default:
                     reader.Skip();
@@ -121,6 +125,8 @@ internal sealed class ClusterConfigurationJsonConverter : JsonConverter<ClusterC
         WriteIds(writer, "tombstones", value.Tombstones, options);
         writer.WriteEndObject();
     }
+
+    private static JsonException Duplicate(string name) => new($"'{name}' appears twice.");
 
     private static ImmutableArray<NodeId> ReadIds(ref Utf8JsonReader reader, JsonSerializerOptions options)
     {

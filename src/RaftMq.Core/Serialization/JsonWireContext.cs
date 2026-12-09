@@ -11,6 +11,8 @@ namespace RaftMq.Serialization;
 /// </summary>
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    AllowDuplicateProperties = false,
+    MaxDepth = JsonMessageSerializer.MaxDepth,
     RespectNullableAnnotations = true,
     RespectRequiredConstructorParameters = true,
     Converters =
