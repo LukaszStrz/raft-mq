@@ -45,6 +45,18 @@ jobs:
         with:
           fetch-depth: 1
 
+      # Loaded with --plugin-dir, not the action's plugin_marketplaces input: the
+      # fork's marketplace.json points at upstream, which would install upstream.
+      # Bump the SHA to pick up changes to the fork.
+      - name: Checkout review plugin (LukaszStrz/agent-skills)
+        uses: actions/checkout@v7
+        with:
+          repository: LukaszStrz/agent-skills
+          ref: c01678a416f563b7aace7768ef1ab700f3d0e6c3
+          path: .review-plugins/agent-skills
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Review with Claude
         uses: anthropics/claude-code-action@v1
         with:
@@ -59,26 +71,11 @@ jobs:
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
 
-            You are reviewing a pull request for raft-mq, a .NET library that implements
-            Raft consensus over a message queue (RabbitMQ, Kafka, ...) instead of direct
-            node-to-node connections. The core engine lives in src/RaftMq.Core and each
-            queue transport is a separate plugin project.
-
-            Review the diff for:
-            1. Correctness, with extra care for Raft safety (terms, log matching, commit
-               index, leader election) and for message ordering, duplication and loss
-               on the queue.
-            2. Concurrency and async: races, deadlocks, missing cancellation, blocking calls.
-            3. Public API design of the NuGet packages: naming, nullability, breaking changes.
-            4. Tests: behavior changes need tests; Docker-based tests belong in
-               tests/RaftMq.E2ETests and must not run in CI.
-            5. Conventions in CONTRIBUTING.md, .editorconfig and Directory.Build.props.
-
-            Use inline comments for specific issues and one top-level comment for the
-            summary. Be concise, and skip praise and nitpicks a formatter would catch.
-            Start from `gh pr diff` and read other files only where the diff needs
-            context; don't explore the whole repository.
+            Review this pull request. Read REVIEW.md in the repository root first and
+            follow it. Start from `gh pr diff` and read other files only where the diff
+            needs context.
           claude_args: |
             --model ${{ github.event.label.name == 'claude-review-opus' && 'claude-opus-5-5' || 'claude-sonnet-5-5' }}
-            --max-turns 15
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
+            --max-turns 25
+            --plugin-dir .review-plugins/agent-skills
+            --allowedTools "Skill,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
