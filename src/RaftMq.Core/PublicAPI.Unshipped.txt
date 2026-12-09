@@ -485,3 +485,23 @@ static RaftMq.Serialization.EnvelopeHeader.operator ==(RaftMq.Serialization.Enve
 static RaftMq.Serialization.JsonMessageSerializer.Default.get -> RaftMq.Serialization.JsonMessageSerializer!
 ~override RaftMq.Serialization.EnvelopeHeader.Equals(object obj) -> bool
 ~override RaftMq.Serialization.EnvelopeHeader.ToString() -> string
+RaftMq.Transport.InMemory.InMemoryTransport
+RaftMq.Transport.InMemory.InMemoryTransport.BroadcastAsync(System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+RaftMq.Transport.InMemory.InMemoryTransport.DisposeAsync() -> System.Threading.Tasks.ValueTask
+RaftMq.Transport.InMemory.InMemoryTransport.InMemoryTransport() -> void
+RaftMq.Transport.InMemory.InMemoryTransport.InMemoryTransport(RaftMq.Transport.InMemory.InMemoryTransportHub! hub) -> void
+RaftMq.Transport.InMemory.InMemoryTransport.MaxMessageSize.get -> int
+RaftMq.Transport.InMemory.InMemoryTransport.SendAsync(RaftMq.NodeId recipient, System.ReadOnlyMemory<byte> payload, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+RaftMq.Transport.InMemory.InMemoryTransport.StartAsync(RaftMq.Transport.TransportContext! context, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task!
+RaftMq.Transport.InMemory.InMemoryTransport.State.get -> RaftMq.Transport.TransportState
+RaftMq.Transport.InMemory.InMemoryTransport.StateChanged -> System.EventHandler<RaftMq.Transport.TransportState>?
+RaftMq.Transport.InMemory.InMemoryTransportHub
+RaftMq.Transport.InMemory.InMemoryTransportHub.DroppedMessageCount.get -> long
+RaftMq.Transport.InMemory.InMemoryTransportHub.InMemoryTransportHub() -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.InMemoryTransportHub(int maxMessageSize, int inboxCapacity) -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.InboxCapacity.get -> int
+RaftMq.Transport.InMemory.InMemoryTransportHub.MaxMessageSize.get -> int
+const RaftMq.Transport.InMemory.InMemoryTransportHub.DefaultInboxCapacity = 4096 -> int
+const RaftMq.Transport.InMemory.InMemoryTransportHub.DefaultMaxMessageSize = 16777216 -> int
+static RaftMq.Transport.InMemory.InMemoryTransportHub.Shared.get -> RaftMq.Transport.InMemory.InMemoryTransportHub!
+RaftMq.Transport.InMemory.InMemoryTransportHub.FailedCallbackCount.get -> long
