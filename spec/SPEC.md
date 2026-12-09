@@ -181,15 +181,25 @@ from Ongaro's dissertation (§4). V1 features:
 - Leadership transfer (`TimeoutNow`) used on graceful leader shutdown.
 - Proposals on a follower are forwarded to the known leader (`ForwardProposal`), or fail with
   `NotLeaderException` carrying the leader id if forwarding is disabled or the leader is unknown.
-- **Exactly-once apply** (client sessions, dissertation §6.3). The transport may duplicate a
-  `ForwardProposal`, and a caller may retry after a lost result, so every proposal carries a
-  `(clientId, seq)` id. Each node has a client id; the engine assigns sequence numbers. The engine
-  keeps, in replicated state, the last applied seq and its result per client. Before calling
-  `IStateMachine.ApplyAsync` it skips an entry whose seq was already applied and returns the
-  cached result instead. Client sessions expire after `ClientSessionTimeout` (default 1 h, measured
-  in log time, not wall clock), and their state is part of snapshots. `ProposeAsync` that times
-  out or is cancelled throws `ProposalOutcomeUnknownException`: the command may or may not be
-  applied. Retrying with the same id (`ProposeAsync(command, proposalId)`) is safe.
+- **Exactly-once apply** (client sessions, after dissertation §6.3, extended for many concurrent
+  proposals per client). The transport may duplicate or reorder a `ForwardProposal`, and a caller
+  may retry after a lost result, so every proposal carries a `(clientId, seq)` id.
+  - **Client id per process start.** Each node process picks a fresh random client id on start, so
+    a restarted node (even with FileStorage and the same NodeId) never reuses old sequence numbers.
+    The engine assigns `seq` in increasing order.
+  - **Window, not high-water mark.** Proposals arrive out of order, so "seq ≤ last applied" would
+    skip real writes. Every proposal also carries the client's `ackedUpTo`: the highest seq below
+    which the client has received every result. Per client, replicated state keeps that floor plus
+    the results of applied seqs above it. Before calling `IStateMachine.ApplyAsync`, the engine
+    skips an entry only if its seq is in that applied set, and returns the cached result; it
+    drops cached results at or below the floor. A proposal at or below the floor is rejected as
+    stale (the client already has its result).
+  - **Expiry by leader time.** The leader stamps every entry it appends with its clock. Sessions
+    expire after `ClientSessionTimeout` (default 1 h) measured with those stamps, so every node
+    expires the same sessions at the same log position. Session state is part of snapshots.
+  - `ProposeAsync` that times out or is cancelled throws `ProposalOutcomeUnknownException`: the
+    command may or may not be applied. Retrying with the same id (`ProposeAsync(command,
+    proposalId)`) is safe while the session is alive.
 - Reads: V1 offers **local reads** of the applied state (possibly stale) plus
   `ReadBarrierAsync()`, which confirms leadership with a quorum heartbeat round and waits until the
   local state has applied up to the leader's commit index at that time (the ReadIndex scheme). No
@@ -311,7 +321,8 @@ removed ─► wipe storage, new NodeId ─► Discovering
    voter.
 4. **Graceful leave.** `LeaveAsync` (and host shutdown) broadcasts `Leave`. If the node is leader
    it first transfers leadership. The leader removes the node via the log; the leaving node waits
-   (bounded by `LeaveTimeout`) for that entry to commit before stopping.
+   (bounded by `LeaveTimeout`) for the `Removed` message the leader sends once that entry commits,
+   then stops.
 5. **Stale removal.** The leader tracks the last time it heard from each member (discovery
    heartbeat or any Raft response). A voter silent for `StaleNodeTimeout` (default 30 s, must be
    ≫ election timeout) is demoted to learner; a learner silent for the same timeout is removed.
@@ -332,12 +343,16 @@ Rules that keep this safe:
   minority cannot remove anyone; CheckQuorum makes it step down.
 - **Removed NodeIds never return.** The replicated configuration keeps a set of **tombstoned**
   NodeIds (every id ever removed), so it survives leader changes. The leader never adds a
-  tombstoned id back. It answers any message from a tombstoned id with `Removed`. A node also
-  learns it was removed when it applies the configuration entry that removes it. Either way the
-  node stops voting, **wipes its storage** (term, vote, log, snapshot and configuration), takes a
-  **new** NodeId and starts discovery again, so nothing from its old identity carries over. This
-  avoids the known hazard of a removed server disrupting elections. Tombstones are pruned only by
-  a later spec (they are 16 bytes each; V1 keeps them all).
+  tombstoned id back. A removed node usually cannot learn of its removal from the log, because a
+  configuration takes effect when appended and the leader stops replicating to it (dissertation
+  §4.2.2). So once the removal entry **commits**, the leader sends `Removed` to that node, and
+  answers any later message from a tombstoned id the same way. `Removed` is sent only for
+  committed removals, so a removal that is later truncated never makes a node wipe itself. On
+  `Removed` (or on applying its own removal, if it gets that far) the node stops voting, **wipes
+  its storage** (term, vote, log, snapshot and configuration), takes a **new** NodeId and starts
+  discovery again, so nothing from its old identity carries over. This avoids the known hazard of
+  a removed server disrupting elections. Tombstones are pruned only by a later spec (they are 16
+  bytes each; V1 keeps them all).
 - **`AutoMembership` can be turned off** (`Manual` mode): discovery still reports nodes, and the
   app calls `AddMemberAsync` / `RemoveMemberAsync` itself.
 
@@ -382,10 +397,15 @@ incarnation, so even a disjoint second set (possible only under heavy message lo
 
 That disjoint case is still a split cluster for the application, so it is detected: leaders
 broadcast their incarnation in heartbeats. A leader that sees another incarnation of the same
-cluster name whose set contains a lower NodeId than its own set yields: if its cluster has
-committed nothing but the bootstrap and no-op entries, all its members wipe storage and rejoin the
-other cluster as new nodes; otherwise it reports `Unhealthy` with a `SplitBootstrap` error, logs
-both incarnations, and leaves the fix to the operator.
+cluster name whose set contains a lower NodeId than its own set decides through its own log: it
+stops accepting proposals and appends a `Dissolve` entry. When that entry commits, the decision is
+made at its log position: if no **application command** has been applied before it
+(configuration, no-op and session-housekeeping entries don't count), every member that applies
+the committed `Dissolve` wipes its storage and rejoins the other cluster as a new node. If an
+application command was applied, `Dissolve` has no effect, the cluster resumes accepting
+proposals, and it reports `Unhealthy` with a `SplitBootstrap` error that logs both incarnations
+and leaves the fix to the operator. Members never act on the leader's say-so alone, only on a
+committed entry.
 
 Nodes that are not members of a committed set wait for a leader and join as learners. Any node
 with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that sees
@@ -561,7 +581,7 @@ internal sealed partial class RaftStateMachine
 | Level | Project | Runs in | What it proves |
 |---|---|---|---|
 | Unit | `RaftMq.Core.Tests` | CI | Engine transitions per Raft rule, envelope/serializer, options validation, discovery state machine |
-| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost, no proposal id applied twice. A failing seed is printed and replayable. |
+| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly (random seeds) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost, no proposal id applied twice, and none skipped without having been applied. A failing seed is printed and replayable. |
 | Integration | `RaftMq.IntegrationTests` | CI | Real hosted nodes (DI, hosted service, file storage in temp dirs) over InMemory transport: bootstrap modes, auto-join, graceful leave, stale removal, leader transfer, snapshot install. |
 | Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI: InMemory on all OSes; RabbitMQ on the Linux leg against a GitHub Actions `services: rabbitmq` container (D-4) | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect, second process with the same NodeId rejected). |
 | E2E | `RaftMq.E2ETests` | Local only (excluded from `RaftMq.CI.slnf`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
