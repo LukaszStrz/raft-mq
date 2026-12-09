@@ -148,7 +148,7 @@ Every payload on the wire is an envelope:
 | `v` | Protocol version as `major.minor` (starts at 1.0). Any mismatch with the receiver's own version → drop and log once (D-10). |
 | `cluster` | Cluster name, checked defensively even though topology already isolates clusters. |
 | `from`, `to` | NodeIds (`to` empty for broadcast). |
-| `type` | `RequestVote`, `RequestVoteResult`, `AppendEntries`, `AppendEntriesResult`, `InstallSnapshot`, `InstallSnapshotResult`, `RequestVote` and `RequestVoteResult` carry a `preVote` flag (a PreVote never changes the receiver's term or vote). Also `TimeoutNow`, `ReadIndex`, `ReadIndexResult`, `ForwardProposal`, `ForwardProposalResult`, and on the control channel `Announce`, `Heartbeat`, `Leave`, `BootstrapLock`, `Removed`. This is the complete V1 list. |
+| `type` | Raft RPCs: `RequestVote`, `RequestVoteResult`, `AppendEntries`, `AppendEntriesResult`, `InstallSnapshot`, `InstallSnapshotResult`, `TimeoutNow`, `ReadIndex`, `ReadIndexResult`, `ForwardProposal`, `ForwardProposalResult`. Control channel: `Announce`, `Heartbeat`, `Leave`, `BootstrapLock`, `Removed`. This is the complete V1 list. `RequestVote` and `RequestVoteResult` carry a `preVote` flag; a PreVote never changes the receiver's term or vote. `Dissolve` is a log entry, not a message, so it is not listed. |
 | `term` | Sender's current term. |
 | `incarnation` | Id of the cluster instance the sender belongs to: a hash of the bootstrap configuration (see [Bootstrap](#bootstrap-forming-the-first-configuration)). Empty while discovering. Raft messages with a different incarnation are dropped. |
 | `body` | Type-specific body. |
@@ -202,9 +202,13 @@ from Ongaro's dissertation (§4). V1 features:
     settled seq, so the floor never stalls on a call the caller gave up on. An abandoned proposal
     that commits later lands at or below the floor and is skipped, which matches the "may or may
     not be applied" outcome its caller already got.
-  - **Expiry by leader time.** The leader stamps every entry it appends with its clock. Sessions
-    expire after `ClientSessionTimeout` (default 1 h) measured with those stamps, so every node
-    expires the same sessions at the same log position. Session state is part of snapshots.
+  - **Expiry by leader time.** The leader stamps every entry it appends with its clock, clamped
+    to at least the previous entry's stamp, so a new leader whose clock is behind never makes
+    time go backwards. The applier also keeps `clusterTime = max(previous, stamp)`. Sessions
+    expire after `ClientSessionTimeout` (default 1 h) of `clusterTime`, so every node expires the
+    same sessions at the same log position. Session state is part of snapshots. Startup fails
+    unless `ProposalRetryWindow < ClientSessionTimeout`, so a retry within the window always finds
+    its session.
   - `ProposeAsync` that times out or is cancelled throws `ProposalOutcomeUnknownException`: the
     command may or may not be applied. Retrying with the same id (`ProposeAsync(command,
     proposalId)`) within `ProposalRetryWindow` is safe.
@@ -223,9 +227,13 @@ rules keep slow user code and I/O from delaying heartbeats:
   `IStateMachine.ApplyAsync` and runs snapshots. A slow apply or a large snapshot never blocks
   elections or heartbeats; the engine only waits for the applier where Raft needs it (e.g.
   `ReadBarrierAsync` waits for the applied index).
-- **Storage writes off the timer path.** Term, vote and log entries are persisted before the
-  reply that depends on them is sent, but by a storage writer the loop awaits per message, not
-  while handling timers.
+- **Storage writes off the loop, behind a durability barrier.** A separate storage writer
+  persists term, vote and log entries (with `fsync`). The engine loop hands it a write and keeps
+  running, so timers and heartbeats keep firing during a slow disk. Any reply that depends on a
+  write (a granted vote, an `AppendEntries` success) is queued behind that write and sent only
+  once it completes. The leader does not count its own log toward the commit quorum (its own
+  match index) until the entries are durable. A term or vote change is applied to in-memory state
+  immediately, but no message that reveals it leaves the node before it is durable.
 - **Events raised outside the loop.** `LeaderChanged`, `RoleChanged` and `MembershipChanged` are
   raised asynchronously on the thread pool, never from the engine loop, so a handler that blocks
   or waits on `ProposeAsync` cannot deadlock the node. Handlers may see a state that is already
