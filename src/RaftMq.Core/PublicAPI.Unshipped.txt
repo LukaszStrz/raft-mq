@@ -505,3 +505,110 @@ const RaftMq.Transport.InMemory.InMemoryTransportHub.DefaultInboxCapacity = 4096
 const RaftMq.Transport.InMemory.InMemoryTransportHub.DefaultMaxMessageSize = 16777216 -> int
 static RaftMq.Transport.InMemory.InMemoryTransportHub.Shared.get -> RaftMq.Transport.InMemory.InMemoryTransportHub!
 RaftMq.Transport.InMemory.InMemoryTransportHub.FailedCallbackCount.get -> long
+RaftMq.Transport.InMemory.FaultPolicy
+RaftMq.Transport.InMemory.FaultPolicy.<Clone>$() -> RaftMq.Transport.InMemory.FaultPolicy!
+RaftMq.Transport.InMemory.FaultPolicy.DuplicateProbability.get -> double
+RaftMq.Transport.InMemory.FaultPolicy.DuplicateProbability.init -> void
+RaftMq.Transport.InMemory.FaultPolicy.Equals(RaftMq.Transport.InMemory.FaultPolicy? other) -> bool
+RaftMq.Transport.InMemory.FaultPolicy.FaultPolicy() -> void
+RaftMq.Transport.InMemory.FaultPolicy.IsFaultFree.get -> bool
+RaftMq.Transport.InMemory.FaultPolicy.LossProbability.get -> double
+RaftMq.Transport.InMemory.FaultPolicy.LossProbability.init -> void
+RaftMq.Transport.InMemory.FaultPolicy.MaxDelay.get -> System.TimeSpan
+RaftMq.Transport.InMemory.FaultPolicy.MaxDelay.init -> void
+RaftMq.Transport.InMemory.FaultPolicy.MinDelay.get -> System.TimeSpan
+RaftMq.Transport.InMemory.FaultPolicy.MinDelay.init -> void
+RaftMq.Transport.InMemory.FaultPolicy.ReorderProbability.get -> double
+RaftMq.Transport.InMemory.FaultPolicy.ReorderProbability.init -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.BlockLink(RaftMq.NodeId from, RaftMq.NodeId to) -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.Faults.get -> RaftMq.Transport.InMemory.FaultPolicy!
+RaftMq.Transport.InMemory.InMemoryTransportHub.Faults.set -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.HealPartitions() -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.InMemoryTransportHub(System.TimeProvider! timeProvider, System.Random! random) -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.InMemoryTransportHub(int maxMessageSize, int inboxCapacity, System.TimeProvider! timeProvider, System.Random! random) -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.LostMessageCount.get -> long
+RaftMq.Transport.InMemory.InMemoryTransportHub.Partition(System.Collections.Generic.IEnumerable<RaftMq.NodeId>! side, System.Collections.Generic.IEnumerable<RaftMq.NodeId>! otherSide) -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.PauseNode(RaftMq.NodeId node) -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.ResumeNode(RaftMq.NodeId node) -> void
+RaftMq.Transport.InMemory.InMemoryTransportHub.UnblockLink(RaftMq.NodeId from, RaftMq.NodeId to) -> void
+override RaftMq.Transport.InMemory.FaultPolicy.Equals(object? obj) -> bool
+override RaftMq.Transport.InMemory.FaultPolicy.GetHashCode() -> int
+override RaftMq.Transport.InMemory.FaultPolicy.ToString() -> string!
+static RaftMq.Transport.InMemory.FaultPolicy.None.get -> RaftMq.Transport.InMemory.FaultPolicy!
+static RaftMq.Transport.InMemory.FaultPolicy.operator !=(RaftMq.Transport.InMemory.FaultPolicy? left, RaftMq.Transport.InMemory.FaultPolicy? right) -> bool
+static RaftMq.Transport.InMemory.FaultPolicy.operator ==(RaftMq.Transport.InMemory.FaultPolicy? left, RaftMq.Transport.InMemory.FaultPolicy? right) -> bool
+RaftMq.Storage.IRaftStorage
+RaftMq.Storage.IRaftStorage.AppendAsync(System.Collections.Generic.IReadOnlyList<RaftMq.LogEntry!>! entries, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.IRaftStorage.IsDurable.get -> bool
+RaftMq.Storage.IRaftStorage.LoadAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<RaftMq.Storage.RaftStorageState!>
+RaftMq.Storage.IRaftStorage.OpenSnapshotAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.IO.Stream?>
+RaftMq.Storage.IRaftStorage.ReadAsync(long fromIndex, int maxCount, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<RaftMq.LogEntry!>!>
+RaftMq.Storage.IRaftStorage.SaveBootstrapLockAsync(System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! lockedSet, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.IRaftStorage.SaveConfigurationAsync(RaftMq.Storage.PersistedConfiguration! configuration, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.IRaftStorage.SaveSnapshotAsync(RaftMq.Storage.SnapshotMetadata! metadata, System.IO.Stream! data, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.IRaftStorage.SaveTermAndVoteAsync(long term, RaftMq.NodeId? votedFor, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.IRaftStorage.TruncateFromAsync(long index, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.IRaftStorage.WipeAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.InMemoryStorage
+RaftMq.Storage.InMemoryStorage.AppendAsync(System.Collections.Generic.IReadOnlyList<RaftMq.LogEntry!>! entries, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.InMemoryStorage.DisposeAsync() -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.InMemoryStorage.InMemoryStorage() -> void
+RaftMq.Storage.InMemoryStorage.IsDurable.get -> bool
+RaftMq.Storage.InMemoryStorage.LoadAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<RaftMq.Storage.RaftStorageState!>
+RaftMq.Storage.InMemoryStorage.OpenSnapshotAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.IO.Stream?>
+RaftMq.Storage.InMemoryStorage.ReadAsync(long fromIndex, int maxCount, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<RaftMq.LogEntry!>!>
+RaftMq.Storage.InMemoryStorage.SaveBootstrapLockAsync(System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! lockedSet, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.InMemoryStorage.SaveConfigurationAsync(RaftMq.Storage.PersistedConfiguration! configuration, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.InMemoryStorage.SaveSnapshotAsync(RaftMq.Storage.SnapshotMetadata! metadata, System.IO.Stream! data, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.InMemoryStorage.SaveTermAndVoteAsync(long term, RaftMq.NodeId? votedFor, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.InMemoryStorage.TruncateFromAsync(long index, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.InMemoryStorage.WipeAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.PersistedConfiguration
+RaftMq.Storage.PersistedConfiguration.<Clone>$() -> RaftMq.Storage.PersistedConfiguration!
+RaftMq.Storage.PersistedConfiguration.Configuration.get -> RaftMq.ClusterConfiguration!
+RaftMq.Storage.PersistedConfiguration.Equals(RaftMq.Storage.PersistedConfiguration? other) -> bool
+RaftMq.Storage.PersistedConfiguration.Incarnation.get -> string!
+RaftMq.Storage.PersistedConfiguration.PersistedConfiguration(string! incarnation, RaftMq.ClusterConfiguration! configuration) -> void
+RaftMq.Storage.RaftStorageState
+RaftMq.Storage.RaftStorageState.<Clone>$() -> RaftMq.Storage.RaftStorageState!
+RaftMq.Storage.RaftStorageState.BootstrapLock.get -> System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>?
+RaftMq.Storage.RaftStorageState.BootstrapLock.init -> void
+RaftMq.Storage.RaftStorageState.Configuration.get -> RaftMq.Storage.PersistedConfiguration?
+RaftMq.Storage.RaftStorageState.Configuration.init -> void
+RaftMq.Storage.RaftStorageState.CurrentTerm.get -> long
+RaftMq.Storage.RaftStorageState.CurrentTerm.init -> void
+RaftMq.Storage.RaftStorageState.Deconstruct(out long CurrentTerm, out RaftMq.NodeId? VotedFor, out long FirstLogIndex, out long LastLogIndex, out long LastLogTerm, out RaftMq.Storage.SnapshotMetadata? Snapshot, out RaftMq.Storage.PersistedConfiguration? Configuration, out System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>? BootstrapLock) -> void
+RaftMq.Storage.RaftStorageState.Equals(RaftMq.Storage.RaftStorageState? other) -> bool
+RaftMq.Storage.RaftStorageState.FirstLogIndex.get -> long
+RaftMq.Storage.RaftStorageState.FirstLogIndex.init -> void
+RaftMq.Storage.RaftStorageState.LastLogIndex.get -> long
+RaftMq.Storage.RaftStorageState.LastLogIndex.init -> void
+RaftMq.Storage.RaftStorageState.LastLogTerm.get -> long
+RaftMq.Storage.RaftStorageState.LastLogTerm.init -> void
+RaftMq.Storage.RaftStorageState.RaftStorageState(long CurrentTerm, RaftMq.NodeId? VotedFor, long FirstLogIndex, long LastLogIndex, long LastLogTerm, RaftMq.Storage.SnapshotMetadata? Snapshot, RaftMq.Storage.PersistedConfiguration? Configuration, System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>? BootstrapLock) -> void
+RaftMq.Storage.RaftStorageState.Snapshot.get -> RaftMq.Storage.SnapshotMetadata?
+RaftMq.Storage.RaftStorageState.Snapshot.init -> void
+RaftMq.Storage.RaftStorageState.VotedFor.get -> RaftMq.NodeId?
+RaftMq.Storage.RaftStorageState.VotedFor.init -> void
+RaftMq.Storage.SnapshotMetadata
+RaftMq.Storage.SnapshotMetadata.<Clone>$() -> RaftMq.Storage.SnapshotMetadata!
+RaftMq.Storage.SnapshotMetadata.Configuration.get -> RaftMq.ClusterConfiguration!
+RaftMq.Storage.SnapshotMetadata.Equals(RaftMq.Storage.SnapshotMetadata? other) -> bool
+RaftMq.Storage.SnapshotMetadata.LastIncludedIndex.get -> long
+RaftMq.Storage.SnapshotMetadata.LastIncludedTerm.get -> long
+RaftMq.Storage.SnapshotMetadata.SnapshotMetadata(long lastIncludedIndex, long lastIncludedTerm, RaftMq.ClusterConfiguration! configuration) -> void
+override RaftMq.Storage.PersistedConfiguration.Equals(object? obj) -> bool
+override RaftMq.Storage.PersistedConfiguration.GetHashCode() -> int
+override RaftMq.Storage.PersistedConfiguration.ToString() -> string!
+override RaftMq.Storage.RaftStorageState.Equals(object? obj) -> bool
+override RaftMq.Storage.RaftStorageState.GetHashCode() -> int
+override RaftMq.Storage.RaftStorageState.ToString() -> string!
+override RaftMq.Storage.SnapshotMetadata.Equals(object? obj) -> bool
+override RaftMq.Storage.SnapshotMetadata.GetHashCode() -> int
+override RaftMq.Storage.SnapshotMetadata.ToString() -> string!
+static RaftMq.Storage.PersistedConfiguration.operator !=(RaftMq.Storage.PersistedConfiguration? left, RaftMq.Storage.PersistedConfiguration? right) -> bool
+static RaftMq.Storage.PersistedConfiguration.operator ==(RaftMq.Storage.PersistedConfiguration? left, RaftMq.Storage.PersistedConfiguration? right) -> bool
+static RaftMq.Storage.RaftStorageState.operator !=(RaftMq.Storage.RaftStorageState? left, RaftMq.Storage.RaftStorageState? right) -> bool
+static RaftMq.Storage.RaftStorageState.operator ==(RaftMq.Storage.RaftStorageState? left, RaftMq.Storage.RaftStorageState? right) -> bool
+static RaftMq.Storage.SnapshotMetadata.operator !=(RaftMq.Storage.SnapshotMetadata? left, RaftMq.Storage.SnapshotMetadata? right) -> bool
+static RaftMq.Storage.SnapshotMetadata.operator ==(RaftMq.Storage.SnapshotMetadata? left, RaftMq.Storage.SnapshotMetadata? right) -> bool
