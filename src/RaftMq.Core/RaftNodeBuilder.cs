@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using RaftMq.Engine;
@@ -37,6 +38,7 @@ public sealed class RaftNodeBuilder
     private RaftTimingOptions _timing = RaftTimingOptions.Default;
     private RaftReplicationOptions _replication = RaftReplicationOptions.Default;
     private Random? _random;
+    private ImmutableDictionary<string, string> _metadata = ImmutableDictionary.Create<string, string>(StringComparer.Ordinal);
     private bool _started;
 
     /// <summary>
@@ -148,6 +150,24 @@ public sealed class RaftNodeBuilder
     }
 
     /// <summary>
+    /// Adds a key/value to the metadata the node announces on the control channel, such as its host
+    /// or zone. Other nodes and observers see it in <see cref="Discovery.DiscoveredNode.Metadata"/>.
+    /// Setting a key again replaces its value.
+    /// </summary>
+    /// <param name="key">The key.</param>
+    /// <param name="value">The value.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="value"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
+    public RaftNodeBuilder WithMetadata(string key, string value)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        ArgumentNullException.ThrowIfNull(value);
+        _metadata = _metadata.SetItem(key, value);
+        return this;
+    }
+
+    /// <summary>
     /// Starts the node: loads its storage, joins the transport and starts its event loop.
     /// </summary>
     /// <param name="cancellationToken">Cancels the start.</param>
@@ -192,7 +212,8 @@ public sealed class RaftNodeBuilder
             _replication,
             _random ?? new Random(),
             JsonMessageSerializer.Default,
-            _stateMachine);
+            _stateMachine,
+            _metadata);
         return await RaftNode.StartAsync(settings, cancellationToken).ConfigureAwait(false);
     }
 
