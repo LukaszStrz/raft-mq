@@ -1,29 +1,16 @@
 using RaftMq.Engine;
 using RaftMq.Messages;
 using RaftMq.Storage;
+using static RaftMq.Tests.Engine.EngineTestKit;
 
 namespace RaftMq.Tests.Engine;
 
 /// <summary>
 /// Leader election rules of the Raft paper, §5.1, §5.2 and §5.4.1, on the pure state machine.
+/// Elections go through a PreVote round first; <see cref="RaftStateMachinePreVoteTests"/> covers it.
 /// </summary>
 public sealed class RaftStateMachineElectionTests
 {
-    private static readonly DateTimeOffset T0 = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-    private static readonly RaftTimingOptions Timing = RaftTimingOptions.Default;
-
-    private static readonly NodeId A = NodeId.Parse("00000000000000000000000000000001");
-    private static readonly NodeId B = NodeId.Parse("00000000000000000000000000000002");
-    private static readonly NodeId C = NodeId.Parse("00000000000000000000000000000003");
-    private static readonly NodeId D = NodeId.Parse("00000000000000000000000000000004");
-    private static readonly NodeId E = NodeId.Parse("00000000000000000000000000000005");
-    private static readonly NodeId L = NodeId.Parse("0000000000000000000000000000000f");
-
-    private static readonly ClusterConfiguration ThreeVoters = new([A, B, C], [], []);
-    private static readonly ClusterConfiguration ThreeVotersOneLearner = new([A, B, C], [L], []);
-
-    private static readonly DateTimeOffset AfterMaxTimeout = T0 + Timing.ElectionTimeoutMax;
-
     // Follower: starting an election (§5.2)
 
     [Fact]
@@ -47,11 +34,11 @@ public sealed class RaftStateMachineElectionTests
     }
 
     [Fact]
-    public void Follower_becomes_candidate_after_its_election_timeout()
+    public void Follower_becomes_candidate_once_its_PreVote_succeeds()
     {
         var node = Create(A, state: State(term: 4, lastLogIndex: 7, lastLogTerm: 3));
 
-        var result = node.Step(Tick.Instance, node.NextDeadline);
+        var result = Campaign(node);
 
         node.Status.Should().Be(new RaftStatus(RaftRole.Candidate, 5, null));
         node.VotedFor.Should().Be(A);
@@ -69,7 +56,7 @@ public sealed class RaftStateMachineElectionTests
     {
         var node = Create(A, ThreeVotersOneLearner);
 
-        var result = node.Step(Tick.Instance, node.NextDeadline);
+        var result = Campaign(node);
 
         result.Messages.Select(m => m.To).Should().BeEquivalentTo([B, C]);
     }
@@ -117,7 +104,7 @@ public sealed class RaftStateMachineElectionTests
     {
         var node = Create(A, ThreeVotersOneLearner, State(term: 1, lastLogIndex: 3, lastLogTerm: 1));
         var now = node.NextDeadline;
-        node.Step(Tick.Instance, now);
+        Campaign(node, now);
 
         var result = node.Step(Vote(B, 2, granted: true), now);
 
@@ -138,7 +125,7 @@ public sealed class RaftStateMachineElectionTests
     {
         var node = Create(A, Five());
         var now = node.NextDeadline;
-        node.Step(Tick.Instance, now);
+        Campaign(node, now);
 
         node.Step(Vote(B, 1, granted: true), now);
         node.Step(Vote(C, 1, granted: false), now);
@@ -152,7 +139,7 @@ public sealed class RaftStateMachineElectionTests
     {
         var node = Create(A, Five());
         var now = node.NextDeadline;
-        node.Step(Tick.Instance, now);
+        Campaign(node, now);
 
         node.Step(Vote(B, 1, granted: true), now);
         node.Step(Vote(B, 1, granted: true), now);
@@ -170,7 +157,7 @@ public sealed class RaftStateMachineElectionTests
     {
         var node = Create(A, ThreeVotersOneLearner);
         var now = node.NextDeadline;
-        node.Step(Tick.Instance, now);
+        Campaign(node, now);
 
         node.Step(Vote(L, 1, granted: true), now);
         node.Step(Vote(D, 1, granted: true), now);
@@ -182,9 +169,9 @@ public sealed class RaftStateMachineElectionTests
     public void Votes_from_an_earlier_term_do_not_count()
     {
         var node = Create(A);
-        node.Step(Tick.Instance, node.NextDeadline);
+        Campaign(node);
         var now = node.NextDeadline;
-        node.Step(Tick.Instance, now);
+        Campaign(node, now);
         node.CurrentTerm.Should().Be(2);
 
         var result = node.Step(Vote(B, 1, granted: true), now);
@@ -198,7 +185,7 @@ public sealed class RaftStateMachineElectionTests
     {
         var node = Create(A);
         var now = node.NextDeadline;
-        node.Step(Tick.Instance, now);
+        Campaign(node, now);
 
         var result = node.Step(Heartbeat(B, 1), now);
 
@@ -213,7 +200,7 @@ public sealed class RaftStateMachineElectionTests
     {
         var node = Create(A);
         var now = node.NextDeadline;
-        node.Step(Tick.Instance, now);
+        Campaign(node, now);
 
         var result = node.Step(Heartbeat(B, 3), now);
 
@@ -226,10 +213,13 @@ public sealed class RaftStateMachineElectionTests
     public void Candidate_starts_a_new_election_when_the_vote_splits()
     {
         var node = Create(A);
-        node.Step(Tick.Instance, node.NextDeadline);
+        Campaign(node);
         node.Step(Vote(B, 1, granted: false), node.NextDeadline - TimeSpan.FromTicks(1));
 
-        var result = node.Step(Tick.Instance, node.NextDeadline);
+        var timeout = node.NextDeadline;
+        node.Step(Tick.Instance, timeout);
+        node.Status.Should().Be(new RaftStatus(RaftRole.PreCandidate, 1, null), "a timed-out candidate runs a PreVote again");
+        var result = node.Step(PreVoteGrant(C, 2), timeout);
 
         node.Status.Should().Be(new RaftStatus(RaftRole.Candidate, 2, null));
         result.Persist.Should().Be(new TermAndVote(2, A));
@@ -275,6 +265,7 @@ public sealed class RaftStateMachineElectionTests
 
         for (var t = now; t < now + (Timing.ElectionTimeoutMax * 3); t += Timing.HeartbeatInterval)
         {
+            node.Step(HeartbeatAck(B, 1), t);
             node.Step(Tick.Instance, t);
         }
 
@@ -430,20 +421,6 @@ public sealed class RaftStateMachineElectionTests
         node.CurrentTerm.Should().Be(0);
     }
 
-    [Fact]
-    public void PreVote_messages_never_change_the_term_or_vote()
-    {
-        var node = Create(A, state: State(term: 1));
-
-        var r1 = node.Step(new ReceivedMessage(B, 2, new RequestVote(0, 0, PreVote: true, LeadershipTransfer: false)), T0);
-        var r2 = node.Step(new ReceivedMessage(B, 2, new RequestVoteResult(true, PreVote: true)), T0);
-
-        r1.IsEmpty.Should().BeTrue();
-        r2.IsEmpty.Should().BeTrue();
-        node.CurrentTerm.Should().Be(1);
-        node.VotedFor.Should().BeNull();
-    }
-
     // Term overflow: the serializer accepts any non-negative long term.
 
     [Fact]
@@ -534,7 +511,7 @@ public sealed class RaftStateMachineElectionTests
     public void Candidate_does_not_vote_for_another_candidate_in_its_term()
     {
         var node = Create(A);
-        node.Step(Tick.Instance, node.NextDeadline);
+        Campaign(node);
 
         var result = node.Step(RequestVoteFrom(B, 1), T0);
 
@@ -567,11 +544,13 @@ public sealed class RaftStateMachineElectionTests
             now += TimeSpan.FromMilliseconds(random.Next(0, 400));
             var from = peers[random.Next(peers.Length)];
             var term = Math.Max(0, node.CurrentTerm + random.Next(-1, 3));
-            RaftInput input = random.Next(5) switch
+            RaftInput input = random.Next(7) switch
             {
                 0 => Tick.Instance,
                 1 => Heartbeat(from, term),
                 2 => Vote(from, term, random.Next(2) == 0),
+                3 => PreVoteGrant(from, term),
+                4 => PreVoteFrom(from, term, random.Next(0, 3), random.Next(0, 3)),
                 _ => RequestVoteFrom(from, term, random.Next(0, 3), random.Next(0, 3)),
             };
 
@@ -579,7 +558,7 @@ public sealed class RaftStateMachineElectionTests
 
             foreach (var message in result.Messages)
             {
-                if (message.Body is RequestVoteResult { VoteGranted: true })
+                if (message.Body is RequestVoteResult { VoteGranted: true, PreVote: false })
                 {
                     var voters = grants.TryGetValue(message.Term, out var set) ? set : grants[message.Term] = [];
                     voters.Add(message.To);
@@ -642,38 +621,4 @@ public sealed class RaftStateMachineElectionTests
 
         ReceivedMessage.FromEnvelope(envelope).Should().Be(new ReceivedMessage(B, 7, body));
     }
-
-    // Helpers
-
-    private static ClusterConfiguration Five() => new([A, B, C, D, E], [], []);
-
-    private static RaftStorageState State(long term = 0, NodeId? votedFor = null, long lastLogIndex = 0, long lastLogTerm = 0) =>
-        new(term, votedFor, 1, lastLogIndex, lastLogTerm, null, null, null);
-
-    private static RaftStateMachine Create(
-        NodeId self,
-        ClusterConfiguration? configuration = null,
-        RaftStorageState? state = null,
-        Random? random = null,
-        RaftTimingOptions? timing = null) =>
-        new(self, configuration ?? ThreeVoters, timing ?? Timing, random ?? new Random(1), state ?? State(), T0);
-
-    private static (RaftStateMachine Node, DateTimeOffset Now) Leader()
-    {
-        var node = Create(A);
-        var now = node.NextDeadline;
-        node.Step(Tick.Instance, now);
-        node.Step(Vote(B, 1, granted: true), now);
-        node.Role.Should().Be(RaftRole.Leader);
-        return (node, now);
-    }
-
-    private static ReceivedMessage Vote(NodeId from, long term, bool granted) =>
-        new(from, term, new RequestVoteResult(granted, PreVote: false));
-
-    private static ReceivedMessage Heartbeat(NodeId from, long term) =>
-        new(from, term, new AppendEntries(0, 0, [], 0));
-
-    private static ReceivedMessage RequestVoteFrom(NodeId from, long term, long lastLogIndex = 0, long lastLogTerm = 0) =>
-        new(from, term, new RequestVote(lastLogIndex, lastLogTerm, PreVote: false, LeadershipTransfer: false));
 }
