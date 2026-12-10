@@ -47,6 +47,19 @@ public abstract class TransportConformanceTests : IAsyncLifetime
     /// <returns>The transport.</returns>
     protected abstract ValueTask<ITransport> CreateTransportAsync();
 
+    /// <summary>
+    /// Makes the broker drop the connection of a started node, as a broker restart or a network
+    /// failure would, without the transport's help. The default does nothing and returns
+    /// <see langword="false"/>, which skips the reconnect test: override it in plugins whose broker
+    /// can be disconnected from outside.
+    /// </summary>
+    /// <param name="cluster">The node's cluster name.</param>
+    /// <param name="node">The node whose connection to drop.</param>
+    /// <param name="ct">Cancels the operation.</param>
+    /// <returns><see langword="true"/> if the connection was dropped.</returns>
+    protected virtual ValueTask<bool> ForceDisconnectAsync(string cluster, NodeId node, CancellationToken ct) =>
+        ValueTask.FromResult(false);
+
     /// <inheritdoc />
     public virtual ValueTask InitializeAsync() => ValueTask.CompletedTask;
 
@@ -283,6 +296,39 @@ public abstract class TransportConformanceTests : IAsyncLifetime
         await sender.Transport.SendAsync(first.Id, Text("welcome-back"), Ct);
 
         await restarted.WaitForAsync(p => p.SequenceEqual(Text("welcome-back")), DeliveryTimeout);
+    }
+
+    [Fact]
+    public async Task Transport_reconnects_after_the_broker_drops_its_connection()
+    {
+        var cluster = NewClusterName();
+        var node = await StartNodeAsync(cluster);
+        var peer = await StartNodeAsync(cluster);
+        var states = new ConcurrentQueue<TransportState>();
+        node.Transport.StateChanged += (_, state) => states.Enqueue(state);
+
+        if (!await ForceDisconnectAsync(cluster, node.Id, Ct))
+        {
+            Assert.Skip("This transport cannot be disconnected from outside.");
+        }
+
+        // The engine sees the outage only as State changes: Reconnecting, then Connected again.
+        await WaitUntilAsync(() => states.Contains(TransportState.Reconnecting));
+        await WaitUntilAsync(() => states.SkipWhile(s => s != TransportState.Reconnecting).Contains(TransportState.Connected));
+        node.Transport.State.Should().Be(TransportState.Connected);
+
+        // Once Connected again, the topology is back: the node receives direct and broadcast
+        // messages and can send both.
+        await peer.Transport.SendAsync(node.Id, Text("direct-after"), Ct);
+        await peer.Transport.BroadcastAsync(Text("broadcast-after"), Ct);
+        await node.Transport.SendAsync(peer.Id, Text("reply-after"), Ct);
+        await node.Transport.BroadcastAsync(Text("node-broadcast-after"), Ct);
+
+        await node.WaitForAsync(p => p.SequenceEqual(Text("direct-after")), DeliveryTimeout);
+        await node.WaitForAsync(p => p.SequenceEqual(Text("broadcast-after")), DeliveryTimeout);
+        await node.WaitForAsync(p => p.SequenceEqual(Text("node-broadcast-after")), DeliveryTimeout);
+        await peer.WaitForAsync(p => p.SequenceEqual(Text("reply-after")), DeliveryTimeout);
+        await peer.WaitForAsync(p => p.SequenceEqual(Text("node-broadcast-after")), DeliveryTimeout);
     }
 
     /// <summary>
