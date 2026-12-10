@@ -1,0 +1,125 @@
+name: Nightly simulation
+
+# Runs the deterministic simulation over fresh random seeds, but only on nights when main has
+# changed since the last finished run of this workflow. A manual run always runs.
+
+on:
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Number of random seeds to run
+        required: false
+        default: '10000'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-simulation
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  changes:
+    name: Check for changes
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.compare.outputs.run }}
+    steps:
+      - name: Compare with the last run
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != "schedule" ]; then
+            echo "Manual run: the simulation always runs."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          workflow_id=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.workflow_id')
+          # Runs that finished (passed or failed) on main, newest first, this one left out.
+          # A cancelled run doesn't count, so its commits are tested the next night.
+          last_sha=$(gh api "repos/$REPO/actions/workflows/$workflow_id/runs?branch=main&status=completed&per_page=50" \
+            --jq "[.workflow_runs[] | select(.id != $RUN_ID and (.conclusion == \"success\" or .conclusion == \"failure\"))][0].head_sha // \"\"")
+          if [ "$last_sha" = "$HEAD_SHA" ]; then
+            echo "main is still at $HEAD_SHA, as in the last run: skipping the simulation." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "main moved from ${last_sha:-(no earlier run)} to $HEAD_SHA: running the simulation." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  simulation:
+    name: Random-seed simulation
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: dotnet build tests/RaftMq.Core.Tests --configuration Release
+
+      # RAFTMQ_SEEDS makes SimulationTests draw that many random seeds; each test case is named
+      # after its seed, so the TRX report holds every seed that ran.
+      - name: Simulate
+        env:
+          RAFTMQ_SEEDS: ${{ inputs.seeds || '10000' }}
+        run: >
+          dotnet test --project tests/RaftMq.Core.Tests
+          --configuration Release --no-build
+          --report-trx
+          --results-directory "${{ github.workspace }}/artifacts/simulation"
+          -- --filter-method "*Every_invariant_holds"
+
+      - name: Summarize seeds
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          trx=$(find artifacts/simulation -name '*.trx' | head -n 1)
+          if [ -z "$trx" ]; then
+            echo "No test report was written." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          total=$(grep -oP 'testName="[^"]*Every_invariant_holds\(seed: -?\d+\)"' "$trx" | wc -l)
+          failed=$(grep -oP '<UnitTestResult [^>]*outcome="Failed"[^>]*>' "$trx" \
+            | grep -oP 'testName="[^"]*\(seed: \K-?\d+' | sort -n | uniq || true)
+          {
+            echo "### Simulation: $total random seeds"
+            if [ -z "$failed" ]; then
+              echo "All seeds held every invariant."
+            else
+              echo "Failing seeds (replay with \`RAFTMQ_SEED=<n> dotnet test --project tests/RaftMq.Core.Tests -- --filter-class \"*SimulationTests\"\`):"
+              echo '```'
+              echo "$failed"
+              echo '```'
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload failing seed report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulation-results
+          path: artifacts/simulation/
+          if-no-files-found: warn
+          retention-days: 30

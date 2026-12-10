@@ -6,7 +6,7 @@ namespace RaftMq.Tests.Simulation;
 /// Runs the deterministic simulation over a list of seeds, and proves the harness catches broken rules.
 /// </summary>
 /// <remarks>
-/// CI runs seeds 1 to 100. Locally, <c>RAFTMQ_SEED=n</c> replays one seed, and
+/// CI runs seeds 1 to 100; the nightly simulation workflow sets <c>RAFTMQ_SEEDS</c>. Locally, <c>RAFTMQ_SEED=n</c> replays one seed, and
 /// <c>RAFTMQ_SEEDS=count</c> runs that many random seeds instead; a failure names its seed.
 /// Turn every seed that found a bug into a fixed-seed regression test.
 /// </remarks>
