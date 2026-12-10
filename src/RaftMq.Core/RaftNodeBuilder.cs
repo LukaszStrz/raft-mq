@@ -37,6 +37,7 @@ public sealed class RaftNodeBuilder
     private RaftTimingOptions _timing = RaftTimingOptions.Default;
     private RaftReplicationOptions _replication = RaftReplicationOptions.Default;
     private Random? _random;
+    private bool _forwardProposals = true;
     private bool _started;
 
     /// <summary>
@@ -148,6 +149,19 @@ public sealed class RaftNodeBuilder
     }
 
     /// <summary>
+    /// Sets whether a node that is not the leader forwards proposals to the leader it knows. It is
+    /// on by default; with it off, <see cref="IRaftNode.ProposeAsync"/> on such a node throws
+    /// <see cref="NotLeaderException"/> naming the leader.
+    /// </summary>
+    /// <param name="enabled">Whether to forward proposals.</param>
+    /// <returns>This builder.</returns>
+    public RaftNodeBuilder WithProposalForwarding(bool enabled)
+    {
+        _forwardProposals = enabled;
+        return this;
+    }
+
+    /// <summary>
     /// Starts the node: loads its storage, joins the transport and starts its event loop.
     /// </summary>
     /// <param name="cancellationToken">Cancels the start.</param>
@@ -192,7 +206,8 @@ public sealed class RaftNodeBuilder
             _replication,
             _random ?? new Random(),
             JsonMessageSerializer.Default,
-            _stateMachine);
+            _stateMachine,
+            _forwardProposals);
         return await RaftNode.StartAsync(settings, cancellationToken).ConfigureAwait(false);
     }
 

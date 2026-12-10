@@ -39,9 +39,12 @@ internal sealed class NodeTestKit : IAsyncDisposable
         ClusterConfiguration configuration,
         IRaftStorage? storage = null,
         int seed = 1,
-        IStateMachine? stateMachine = null)
+        IStateMachine? stateMachine = null,
+        Action<RaftNodeBuilder>? configure = null)
     {
-        var node = (RaftNode)await new RaftNodeBuilder(Cluster)
+        var builder = new RaftNodeBuilder(Cluster);
+        configure?.Invoke(builder);
+        var node = (RaftNode)await builder
             .WithNodeId(id)
             .WithStaticConfiguration(configuration)
             .WithRandom(new Random(seed))
