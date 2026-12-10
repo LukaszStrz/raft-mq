@@ -7,9 +7,10 @@ namespace RaftMq.Engine;
 /// What the node must do after one <see cref="RaftStateMachine.Step"/>.
 /// </summary>
 /// <remarks>
-/// Durability barrier: when <see cref="Persist"/> is set, the node writes it and sends
-/// <see cref="Messages"/> only after that write (and every earlier one) is durable, because the
-/// messages may reveal the new term or vote.
+/// Durability barrier: when <see cref="Persist"/> or <see cref="Log"/> is set, the node writes them
+/// (term and vote first) and sends <see cref="Messages"/> only after those writes (and every earlier
+/// one) are durable, because the messages may reveal the new term or vote, or acknowledge the new
+/// entries. After the log write the node steps <see cref="LogPersisted"/>.
 /// </remarks>
 internal sealed class StepResult
 {
@@ -19,11 +20,20 @@ internal sealed class StepResult
     /// <param name="persist">The term and vote to persist, or <see langword="null"/> if they did not change.</param>
     /// <param name="messages">The messages to send, in order.</param>
     /// <param name="statusChanged">The new status if the role, term or leader changed, otherwise <see langword="null"/>.</param>
-    public StepResult(TermAndVote? persist, ImmutableArray<OutboundMessage> messages, RaftStatus? statusChanged)
+    /// <param name="log">The log change to persist, or <see langword="null"/> if the log did not change.</param>
+    /// <param name="commitIndex">The new commit index if it advanced, otherwise <see langword="null"/>.</param>
+    public StepResult(
+        TermAndVote? persist,
+        ImmutableArray<OutboundMessage> messages,
+        RaftStatus? statusChanged,
+        LogWrite? log = null,
+        long? commitIndex = null)
     {
         Persist = persist;
         Messages = messages.IsDefault ? [] : messages;
         StatusChanged = statusChanged;
+        Log = log;
+        CommitIndex = commitIndex;
     }
 
     /// <summary>
@@ -49,10 +59,30 @@ internal sealed class StepResult
     public RaftStatus? StatusChanged { get; }
 
     /// <summary>
+    /// Gets the log change to persist before <see cref="Messages"/> are sent, or
+    /// <see langword="null"/> if the log did not change.
+    /// </summary>
+    public LogWrite? Log { get; }
+
+    /// <summary>
+    /// Gets the new commit index if it advanced in this step, otherwise <see langword="null"/>.
+    /// Entries up to it may be applied; the commit index itself is not persisted.
+    /// </summary>
+    public long? CommitIndex { get; }
+
+    /// <summary>
     /// Gets whether the step changed nothing.
     /// </summary>
-    public bool IsEmpty => Persist is null && Messages.IsEmpty && StatusChanged is null;
+    public bool IsEmpty => Persist is null && Messages.IsEmpty && StatusChanged is null && Log is null && CommitIndex is null;
 }
+
+/// <summary>
+/// A change to the stored log: remove the entries from <see cref="TruncateFrom"/> on (if set), then
+/// append <see cref="Entries"/>.
+/// </summary>
+/// <param name="TruncateFrom">The first index to remove, or <see langword="null"/> to remove nothing.</param>
+/// <param name="Entries">The entries to append after the truncation, in index order.</param>
+internal sealed record LogWrite(long? TruncateFrom, ImmutableArray<LogEntry> Entries);
 
 /// <summary>
 /// A message to send to one node. The node wraps it in an <see cref="Envelope"/>.

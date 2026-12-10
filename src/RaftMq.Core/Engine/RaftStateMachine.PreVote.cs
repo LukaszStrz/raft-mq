@@ -48,7 +48,7 @@ internal sealed partial class RaftStateMachine
         }
 
         var nextTerm = CurrentTerm + 1;
-        var request = new RequestVote(_lastLogIndex, _lastLogTerm, PreVote: true, LeadershipTransfer: false);
+        var request = new RequestVote(_log.LastIndex, _log.LastTerm, PreVote: true, LeadershipTransfer: false);
         foreach (var voter in Configuration.Voters)
         {
             if (voter != Self)

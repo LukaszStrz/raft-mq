@@ -84,3 +84,21 @@ internal sealed record Tick : RaftInput
     /// </summary>
     public static Tick Instance { get; } = new();
 }
+
+/// <summary>
+/// A request to append an entry to the leader's log. A node that is not the leader ignores it; the
+/// caller checks <see cref="RaftStateMachine.Role"/> first and reads the entry's index from
+/// <see cref="StepResult.Log"/>.
+/// </summary>
+/// <param name="Kind">What the entry holds. <see cref="LogEntryKind.NoOp"/> is reserved for the engine.</param>
+/// <param name="Payload">The entry's content.</param>
+internal sealed record Propose(LogEntryKind Kind, ReadOnlyMemory<byte> Payload) : RaftInput;
+
+/// <summary>
+/// The node's log is durable up to <paramref name="Index"/>, whose entry has <paramref name="Term"/>.
+/// The node loop sends it after each storage write of <see cref="StepResult.Log"/>. A leader counts
+/// its own log toward the commit quorum only up to this index.
+/// </summary>
+/// <param name="Index">The last durable index.</param>
+/// <param name="Term">The term of the entry at <paramref name="Index"/>, to ignore a report about entries truncated since.</param>
+internal sealed record LogPersisted(long Index, long Term) : RaftInput;
