@@ -29,6 +29,7 @@ internal sealed partial class Applier : IAsyncDisposable
     private readonly ILogger _logger;
     private readonly Channel<LogEntry> _entries = Channel.CreateUnbounded<LogEntry>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     private readonly Dictionary<long, Proposal> _proposals = [];
+    private readonly PriorityQueue<TaskCompletionSource, long> _waiters = new();
     private readonly Lock _lock = new();
     private readonly CancellationTokenSource _stopping = new();
     private readonly Task _loop;
@@ -80,6 +81,30 @@ internal sealed partial class Applier : IAsyncDisposable
     }
 
     /// <summary>
+    /// Waits until the entry at <paramref name="index"/> is applied. The task fails with
+    /// <see cref="ObjectDisposedException"/> if the applier stops first.
+    /// </summary>
+    public Task WaitForAppliedAsync(long index)
+    {
+        lock (_lock)
+        {
+            if (AppliedIndex >= index)
+            {
+                return Task.CompletedTask;
+            }
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return Task.FromException(new ObjectDisposedException(nameof(Applier)));
+            }
+
+            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _waiters.Enqueue(waiter, index);
+            return waiter.Task;
+        }
+    }
+
+    /// <summary>
     /// Reports the outcome of the proposals at <paramref name="index"/> and after as unknown: the
     /// node removed those entries from its log.
     /// </summary>
@@ -118,6 +143,10 @@ internal sealed partial class Applier : IAsyncDisposable
             }
 
             _proposals.Clear();
+            while (_waiters.TryDequeue(out var waiter, out _))
+            {
+                waiter.TrySetException(new ObjectDisposedException(nameof(Applier)));
+            }
         }
     }
 
@@ -190,6 +219,12 @@ internal sealed partial class Applier : IAsyncDisposable
         Proposal proposal;
         lock (_lock)
         {
+            while (_waiters.TryPeek(out var waiter, out var index) && index <= entry.Index)
+            {
+                _waiters.Dequeue();
+                waiter.TrySetResult();
+            }
+
             if (!_proposals.Remove(entry.Index, out proposal))
             {
                 return;

@@ -9,10 +9,10 @@ namespace RaftMq.Tests.Simulation;
 /// <summary>
 /// A deterministic simulation of a static Raft cluster: 3 to 7 nodes over the fault-injecting
 /// InMemory transport, on a <see cref="FakeTimeProvider"/>, with random proposals, message loss,
-/// delay, duplication and reordering, partitions, slow disks, crashes and restarts. Simulated
-/// clients retry proposals with the same id, possibly through another leader, as a duplicated or
-/// reordered forward or a caller's retry would, give up on some, and come and go so their sessions
-/// expire. The
+/// delay, duplication and reordering, partitions, slow disks, crashes, restarts and read barriers
+/// on random nodes. Simulated clients retry proposals with the same id, possibly through another
+/// leader, as a duplicated or reordered forward or a caller's retry would, give up on some, and
+/// come and go so their sessions expire. The
 /// <see cref="InvariantChecker"/> checks the Raft safety properties after every step, and the run
 /// ends by healing everything and checking that the cluster commits again.
 /// </summary>
@@ -35,7 +35,9 @@ internal sealed class Simulation : IDisposable
     private DateTimeOffset? _healAt;
     private int _crashes;
     private int _partitions;
+    private int _transfers;
     private int _proposals;
+    private int _reads;
     private int _retries;
     private readonly List<SimClient> _clients = [];
     private readonly Dictionary<Guid, SimClient> _allClients = [];
@@ -98,7 +100,8 @@ internal sealed class Simulation : IDisposable
         Recover();
         return $"seed {Options.Seed}: {Nodes.Count} nodes, {Checker.LeadersElected} terms with a leader, "
             + $"{Checker.CommittedCount} entries committed of {_proposals} proposed ({_retries} retries, {Checker.Duplicates} skipped, "
-            + $"{Checker.Expirations} sessions expired), {_crashes} crashes, {_partitions} partitions";
+            + $"{Checker.Expirations} sessions expired), "
+            + $"{Checker.ReadsDone} reads passed and {Checker.ReadsFailed} failed of {_reads}, {_crashes} crashes, {_partitions} partitions, {_transfers} leadership transfers";
     }
 
     public TimeSpan DrawDiskLatency() => TimeSpan.FromTicks((long)(_random.NextDouble() * _maxDiskLatency.Ticks));
@@ -180,6 +183,13 @@ internal sealed class Simulation : IDisposable
             Propose(up[_random.Next(up.Count)]);
         }
 
+        if (up.Count > 0 && _random.NextDouble() < 0.2)
+        {
+            // Ids come from a counter, so that a seed replays the same run.
+            _reads++;
+            up[_random.Next(up.Count)].Read(new Guid(_reads, 0, 0, new byte[8]), Now);
+        }
+
         if (_random.NextDouble() < 1.0 / 400)
         {
             // A client process stops and another starts: the old session expires.
@@ -201,6 +211,15 @@ internal sealed class Simulation : IDisposable
             node.Crash();
             node.RestartAt = Now + downtime;
             _crashes++;
+        }
+
+        if (_random.NextDouble() < 1.0 / 200 && Nodes.FirstOrDefault(n => n.IsUp && n.Machine is { Role: RaftRole.Leader }) is { } leader)
+        {
+            if (leader.TransferLeadership(Now))
+            {
+                Trace($"{leader.Id} hands leadership to {leader.Machine!.TransferTarget}");
+                _transfers++;
+            }
         }
 
         if (_healAt is null && _random.NextDouble() < 1.0 / 400)

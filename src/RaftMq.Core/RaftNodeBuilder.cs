@@ -1,6 +1,9 @@
+using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using RaftMq.Discovery;
 using RaftMq.Engine;
+using RaftMq.Messages;
 using RaftMq.Serialization;
 using RaftMq.Storage;
 using RaftMq.Transport;
@@ -37,6 +40,7 @@ public sealed class RaftNodeBuilder
     private RaftTimingOptions _timing = RaftTimingOptions.Default;
     private RaftReplicationOptions _replication = RaftReplicationOptions.Default;
     private Random? _random;
+    private ImmutableDictionary<string, string> _metadata = ImmutableDictionary.Create<string, string>(StringComparer.Ordinal);
     private bool _forwardProposals = true;
     private bool _started;
 
@@ -149,6 +153,35 @@ public sealed class RaftNodeBuilder
     }
 
     /// <summary>
+    /// Adds a key/value to the metadata the node announces on the control channel, such as its host
+    /// or zone. Other nodes and observers see it in <see cref="DiscoveredNode.Metadata"/>.
+    /// Setting a key again replaces its value.
+    /// </summary>
+    /// <param name="key">The key.</param>
+    /// <param name="value">The value.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="value"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="key"/> is empty, or the metadata would exceed 64 key/values or 8,192 characters
+    /// in total, the most other nodes accept.
+    /// </exception>
+    public RaftNodeBuilder WithMetadata(string key, string value)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        ArgumentNullException.ThrowIfNull(value);
+        var metadata = _metadata.SetItem(key, value);
+        if (!DiscoveryTable.WithinLimits(new Announce(string.Empty, default, metadata, [])))
+        {
+            throw new ArgumentException(
+                $"The metadata may hold at most {DiscoveryTable.MaxMetadataEntries} key/values and {DiscoveryTable.MaxMetadataLength} characters.",
+                nameof(value));
+        }
+
+        _metadata = metadata;
+        return this;
+    }
+
+    /// <summary>
     /// Sets whether a node that is not the leader forwards proposals to the leader it knows. It is
     /// on by default; with it off, <see cref="IRaftNode.ProposeAsync"/> on such a node throws
     /// <see cref="NotLeaderException"/> naming the leader.
@@ -207,6 +240,7 @@ public sealed class RaftNodeBuilder
             _random ?? new Random(),
             JsonMessageSerializer.Default,
             _stateMachine,
+            _metadata,
             _forwardProposals);
         return await RaftNode.StartAsync(settings, cancellationToken).ConfigureAwait(false);
     }

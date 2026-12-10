@@ -18,7 +18,7 @@ namespace RaftMq.Tests.Simulation;
 /// replayed step by step: writes complete in order; every message waits for the latest term-and-vote
 /// write, an <see cref="AppendEntriesResult"/> also for the latest log write; a completed log write
 /// is reported to the machine as <see cref="LogPersisted"/>; committed entries are applied in order,
-/// through the replicated <see cref="ClientSessions"/>.
+/// through the replicated <see cref="ClientSessions"/>; a read completes once its read index is applied.
 /// A crash loses the machine, the writes in flight, the held messages and what was applied; a
 /// restart loads the disk, as <see cref="RaftNode"/> does on start.
 /// </remarks>
@@ -32,6 +32,8 @@ internal sealed class SimNode : IDisposable
     private readonly ConcurrentQueue<Envelope> _inbox = new();
     private readonly Queue<PendingWrite> _writes = new();
     private readonly List<(long RequiredWrite, OutboundMessage Message)> _held = [];
+    private readonly Dictionary<Guid, long> _readsAwaitingIndex = [];
+    private readonly List<(Guid Id, long Index)> _readsAwaitingApply = [];
 
     private InMemoryTransport? _transport;
     private long _lastWrite;
@@ -115,6 +117,8 @@ internal sealed class SimNode : IDisposable
         _inbox.Clear();
         _writes.Clear();
         _held.Clear();
+        _readsAwaitingIndex.Clear();
+        _readsAwaitingApply.Clear();
         _lastWrite = _durableWrite = _lastTermAndVoteWrite = _lastLogWrite = 0;
         _lastWriteDue = default;
         _commitIndex = 0;
@@ -176,10 +180,42 @@ internal sealed class SimNode : IDisposable
         return entry;
     }
 
+    /// <summary>
+    /// Starts a leadership transfer to the most up-to-date voter if the node leads. Returns whether
+    /// a transfer is in progress.
+    /// </summary>
+    public bool TransferLeadership(DateTimeOffset now)
+    {
+        if (Machine is not { Role: RaftRole.Leader })
+        {
+            return false;
+        }
+
+        Handle(Machine.Step(new TransferLeadership(null), now), now);
+        return Machine.TransferTarget is not null;
+    }
+
+    /// <summary>
+    /// Starts a read barrier. With <see cref="BrokenRule.StaleReads"/> the node reads its local
+    /// state at once instead.
+    /// </summary>
+    public void Read(Guid id, DateTimeOffset now)
+    {
+        _simulation.Checker.OnReadStarted(this, id);
+        if (_simulation.Options.BrokenRule == BrokenRule.StaleReads)
+        {
+            _simulation.Checker.OnReadDone(this, id);
+            return;
+        }
+
+        _readsAwaitingIndex[id] = now.Ticks;
+        Handle(Machine!.Step(new ReadRequest(id), now), now);
+    }
+
     private ValueTask OnMessage(InboundMessage message)
     {
         var envelope = JsonMessageSerializer.Default.Deserialize(message.Payload);
-        if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult)
+        if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or TimeoutNow or ReadIndex or ReadIndexResult)
         {
             _inbox.Enqueue(envelope);
         }
@@ -236,6 +272,36 @@ internal sealed class SimNode : IDisposable
                 Apply(entry);
                 AppliedIndex = index;
             }
+        }
+
+        foreach (var read in result.Reads)
+        {
+            if (!_readsAwaitingIndex.Remove(read.RequestId))
+            {
+                continue;
+            }
+
+            if (read.Index is { } readIndex)
+            {
+                _readsAwaitingApply.Add((read.RequestId, readIndex));
+            }
+            else
+            {
+                _simulation.Checker.OnReadFailed(read.RequestId);
+            }
+        }
+
+        if (_readsAwaitingApply.Count > 0)
+        {
+            foreach (var (id, readIndex) in _readsAwaitingApply)
+            {
+                if (readIndex <= AppliedIndex)
+                {
+                    _simulation.Checker.OnReadDone(this, id);
+                }
+            }
+
+            _readsAwaitingApply.RemoveAll(r => r.Index <= AppliedIndex);
         }
 
         foreach (var message in result.Messages)

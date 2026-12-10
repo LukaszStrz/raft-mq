@@ -178,7 +178,13 @@ from Ongaro's dissertation (§4). V1 features:
 - Log replication with batching and pipelining limits, commit on majority, apply in order.
 - Snapshots: application-driven via `IStateMachine.CreateSnapshotAsync`, triggered by log size
   (configurable entry count / byte threshold); log compaction after snapshot.
-- Leadership transfer (`TimeoutNow`) used on graceful leader shutdown.
+- Leadership transfer (dissertation §3.10), used on graceful leader shutdown. The leader picks
+  the voter with the highest match index (ties go to the lowest NodeId), stops appending
+  proposals, brings that voter's log up to its own and sends it `TimeoutNow`. The target starts an
+  election at once, skipping PreVote, with `leadershipTransfer` set on its `RequestVote`. Proposals
+  made meanwhile, local or forwarded, wait. Once the leader steps down they are handled as on any
+  follower (forwarded, or `NotLeaderException`); if the transfer has not finished within
+  `ElectionTimeoutMin`, it is abandoned and they go ahead.
 - Proposals on a follower are forwarded to the known leader (`ForwardProposal`), or fail with
   `NotLeaderException` carrying the leader id if forwarding is disabled or the leader is unknown.
   Forwarding is on by default (`ForwardProposals = true`).
@@ -232,6 +238,16 @@ from Ongaro's dissertation (§4). V1 features:
   leader answers `ReadIndex` only after it has committed an entry in its current term (its
   election no-op), so a new leader never hands out a stale commit index. No
   lease reads in V1 (clock assumptions).
+  - **Confirming leadership.** The leader numbers its read rounds. Every `AppendEntries` carries
+    the current round (`readRound`) and the follower echoes it in its `AppendEntriesResult`. A
+    read fixes the commit index and starts the next round, sent at once to every voter as a
+    heartbeat; it is confirmed once a majority of voters, the leader included, has echoed that
+    round or a later one. Answers to requests sent before the read arrived do not count. Reads
+    that arrive in the same engine step share a round.
+  - **Followers and learners** send `ReadIndex` to the leader they know and ask again if no
+    answer comes within `ElectionTimeoutMax`. `ReadBarrierAsync` throws `NotLeaderException` when
+    no leader confirms the read: the node knows no leader, the leader changes, or the leader
+    steps down (a newer term or CheckQuorum) before a majority answers. The caller may retry.
 
 The engine is single-threaded per node (one actor loop over a `Channel<T>` of inputs: inbound
 messages, timer ticks, proposals). Time comes from `TimeProvider` so tests can control it. Three
@@ -360,6 +376,17 @@ removed ─► wipe storage, new NodeId ─► Discovering
 1. **Announce.** On start a node broadcasts `Announce {nodeId, version, startedAt, metadata}` on
    the control channel and then sends a `Heartbeat` every `DiscoveryHeartbeatInterval`
    (default 1 s). Metadata is free-form key/values from the app (e.g. host, zone).
+   A node that hears a node it did not know yet broadcasts its `Announce` again with its next
+   heartbeat (at most once per interval), so nodes that missed an `Announce` or started later
+   still learn each other's metadata. Each node keeps a table of the nodes it heard (id,
+   incarnation, term, leader flag, version, start time, metadata, first and last seen), whether or
+   not they are members. Discovery messages reveal the sender's term, so like Raft messages they
+   wait for the latest term-and-vote write. A **passive observer** (the dashboard) receives the
+   control channel and keeps the same table but never sends, so no node ever sees it or counts it
+   as a node; it learns a node's version and metadata only from an `Announce` it receives.
+   Since anyone who can publish on the control channel can invent node ids, the table holds at
+   most 1024 nodes (it drops the one heard longest ago) and ignores an `Announce` with more than
+   64 metadata entries or 8192 characters of metadata; the builder rejects such metadata.
 2. **Join.** A leader that sees an `Announce` or `Heartbeat` from an unknown node, whose id is not
    tombstoned (see below), appends a configuration entry adding it as a **learner** (non-voting). The learner receives log entries
    or a snapshot.

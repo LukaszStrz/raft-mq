@@ -49,7 +49,8 @@ internal sealed partial class RaftStateMachine
                 nameof(propose));
         }
 
-        if (Role != RaftRole.Leader)
+        // A leader handing over leadership takes no new work (dissertation §3.10).
+        if (Role != RaftRole.Leader || _transferTarget is not null)
         {
             return;
         }
@@ -138,7 +139,7 @@ internal sealed partial class RaftStateMachine
 
         var prev = next - 1;
         var entries = next <= _log.LastIndex ? _log.Slice(next, _replication.MaxBatchBytes) : [];
-        Send(member, new AppendEntries(prev, _log.TermAt(prev)!.Value, entries, CommitIndex));
+        Send(member, new AppendEntries(prev, _log.TermAt(prev)!.Value, entries, CommitIndex) { ReadRound = _readRound });
         progress.Sent(prev + entries.Length);
         return true;
     }
@@ -161,12 +162,14 @@ internal sealed partial class RaftStateMachine
                 var prev = Math.Max(progress.MatchIndex, _log.BaseIndex);
                 if (_log.TermAt(prev) is { } prevTerm)
                 {
-                    Send(member, new AppendEntries(prev, prevTerm, [], CommitIndex));
+                    Send(member, new AppendEntries(prev, prevTerm, [], CommitIndex) { ReadRound = _readRound });
                 }
             }
 
             progress.EndRound();
         }
+
+        ResendTimeoutNow();
     }
 
     private void HandleAppendEntriesResult(NodeId member, long term, AppendEntriesResult result)
@@ -187,6 +190,10 @@ internal sealed partial class RaftStateMachine
 
             progress.Succeeded(result.MatchIndex);
             AdvanceCommit();
+            if (member == _transferTarget)
+            {
+                SendTimeoutNowIfCaughtUp();
+            }
         }
         else
         {

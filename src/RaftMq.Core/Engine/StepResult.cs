@@ -26,18 +26,21 @@ internal sealed class StepResult
     /// <param name="statusChanged">The new status if the role, term or leader changed, otherwise <see langword="null"/>.</param>
     /// <param name="log">The log change to persist, or <see langword="null"/> if the log did not change.</param>
     /// <param name="commitIndex">The new commit index if it advanced, otherwise <see langword="null"/>.</param>
+    /// <param name="reads">The node's own reads that finished.</param>
     public StepResult(
         TermAndVote? persist,
         ImmutableArray<OutboundMessage> messages,
         RaftStatus? statusChanged,
         LogWrite? log = null,
-        long? commitIndex = null)
+        long? commitIndex = null,
+        ImmutableArray<ReadResult> reads = default)
     {
         Persist = persist;
         Messages = messages.IsDefault ? [] : messages;
         StatusChanged = statusChanged;
         Log = log;
         CommitIndex = commitIndex;
+        Reads = reads.IsDefault ? [] : reads;
     }
 
     /// <summary>
@@ -75,10 +78,28 @@ internal sealed class StepResult
     public long? CommitIndex { get; }
 
     /// <summary>
+    /// Gets the node's own reads (<see cref="ReadRequest"/>) that finished in this step. A read
+    /// index is confirmed when it is returned: it reveals no term or vote, so it need not wait for
+    /// a storage write.
+    /// </summary>
+    public ImmutableArray<ReadResult> Reads { get; }
+
+    /// <summary>
     /// Gets whether the step changed nothing.
     /// </summary>
-    public bool IsEmpty => Persist is null && Messages.IsEmpty && StatusChanged is null && Log is null && CommitIndex is null;
+    public bool IsEmpty => Persist is null && Messages.IsEmpty && StatusChanged is null && Log is null && CommitIndex is null && Reads.IsEmpty;
 }
+
+/// <summary>
+/// The outcome of a <see cref="ReadRequest"/>.
+/// </summary>
+/// <param name="RequestId">The read's id.</param>
+/// <param name="Index">
+/// The read index: once the node has applied up to it, its state reflects every write committed
+/// before the read. <see langword="null"/> if the read failed because no leader confirmed it; the
+/// caller may try again.
+/// </param>
+internal readonly record struct ReadResult(Guid RequestId, long? Index);
 
 /// <summary>
 /// A change to the stored log: remove the entries from <see cref="TruncateFrom"/> on (if set), then

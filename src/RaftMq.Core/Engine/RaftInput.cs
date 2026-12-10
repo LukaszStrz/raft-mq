@@ -95,6 +95,14 @@ internal sealed record Tick : RaftInput
 internal sealed record Propose(LogEntryKind Kind, ReadOnlyMemory<byte> Payload) : RaftInput;
 
 /// <summary>
+/// A read barrier on this node: the leader confirms its leadership with a quorum and fixes a read
+/// index; a follower or learner asks the leader for one. The outcome comes back in
+/// <see cref="StepResult.Reads"/>, in this step or a later one.
+/// </summary>
+/// <param name="RequestId">The read's id, unique on this node.</param>
+internal sealed record ReadRequest(Guid RequestId) : RaftInput;
+
+/// <summary>
 /// The node's log is durable up to <paramref name="Index"/>, whose entry has <paramref name="Term"/>.
 /// The node loop sends it after each storage write of <see cref="StepResult.Log"/>. A leader counts
 /// its own log toward the commit quorum only up to this index.
@@ -102,3 +110,12 @@ internal sealed record Propose(LogEntryKind Kind, ReadOnlyMemory<byte> Payload) 
 /// <param name="Index">The last durable index.</param>
 /// <param name="Term">The term of the entry at <paramref name="Index"/>, to ignore a report about entries truncated since.</param>
 internal sealed record LogPersisted(long Index, long Term) : RaftInput;
+
+/// <summary>
+/// A request to hand leadership to another voter. A node that is not the leader, or is already
+/// transferring, ignores it; so does a leader with no other voter, or when
+/// <paramref name="Target"/> is not one. The caller reads
+/// <see cref="RaftStateMachine.TransferTarget"/> to see whether a transfer started and when it ends.
+/// </summary>
+/// <param name="Target">The voter to hand leadership to, or <see langword="null"/> for the most up-to-date voter.</param>
+internal sealed record TransferLeadership(NodeId? Target) : RaftInput;

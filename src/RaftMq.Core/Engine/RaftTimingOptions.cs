@@ -27,6 +27,11 @@ internal sealed record RaftTimingOptions
     public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromMilliseconds(150);
 
     /// <summary>
+    /// Gets how often a node sends its discovery heartbeat on the control channel.
+    /// </summary>
+    public TimeSpan DiscoveryHeartbeatInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
     /// Gets how long a client session may stay idle, in cluster time (the leaders' entry stamps),
     /// before every node expires it.
     /// </summary>
@@ -44,6 +49,7 @@ internal sealed record RaftTimingOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(ElectionTimeoutMax, ElectionTimeoutMin, nameof(ElectionTimeoutMax));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HeartbeatInterval, TimeSpan.Zero, nameof(HeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(HeartbeatInterval, ElectionTimeoutMin, nameof(HeartbeatInterval));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DiscoveryHeartbeatInterval, TimeSpan.Zero, nameof(DiscoveryHeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ClientSessionTimeout, TimeSpan.Zero, nameof(ClientSessionTimeout));
     }
 }

@@ -42,17 +42,16 @@ internal sealed class NodeTestKit : IAsyncDisposable
         IStateMachine? stateMachine = null,
         Action<RaftNodeBuilder>? configure = null)
     {
-        var builder = new RaftNodeBuilder(Cluster);
-        configure?.Invoke(builder);
-        var node = (RaftNode)await builder
+        var builder = new RaftNodeBuilder(Cluster)
             .WithNodeId(id)
             .WithStaticConfiguration(configuration)
             .WithRandom(new Random(seed))
             .UseStateMachine(stateMachine ?? new KeyValueStateMachine())
             .UseTransport(new InMemoryTransport(Hub))
             .UseStorage(storage ?? new GatedStorage())
-            .UseTimeProvider(Time)
-            .StartAsync(TestContext.Current.CancellationToken);
+            .UseTimeProvider(Time);
+        configure?.Invoke(builder);
+        var node = (RaftNode)await builder.StartAsync(TestContext.Current.CancellationToken);
         Nodes.Add(node);
         _owned.Add(node);
         return node;
@@ -143,14 +142,18 @@ internal sealed class NodeTestKit : IAsyncDisposable
 
 /// <summary>
 /// A node the test plays by hand: it sends the messages the test writes and records what it receives.
+/// Discovery broadcasts are kept apart from the Raft messages, in <see cref="Discovery"/>.
 /// </summary>
 internal sealed class ScriptedPeer(NodeId id, ITransport transport) : IAsyncDisposable
 {
     private readonly ConcurrentQueue<Envelope> _received = new();
+    private readonly ConcurrentQueue<Envelope> _discovery = new();
 
     public NodeId Id => id;
 
     public IReadOnlyCollection<Envelope> Received => _received;
+
+    public IReadOnlyCollection<Envelope> Discovery => _discovery;
 
     public IEnumerable<T> ReceivedBodies<T>()
         where T : MessageBody => _received.Select(e => e.Body).OfType<T>();
@@ -158,7 +161,8 @@ internal sealed class ScriptedPeer(NodeId id, ITransport transport) : IAsyncDisp
     public Task StartAsync() => transport.StartAsync(
         new TransportContext(NodeTestKit.Cluster, id, message =>
         {
-            _received.Enqueue(JsonMessageSerializer.Default.Deserialize(message.Payload));
+            var envelope = JsonMessageSerializer.Default.Deserialize(message.Payload);
+            (envelope.Body is Announce or RaftMq.Messages.Heartbeat ? _discovery : _received).Enqueue(envelope);
             return default;
         }),
         TestContext.Current.CancellationToken);
@@ -167,6 +171,12 @@ internal sealed class ScriptedPeer(NodeId id, ITransport transport) : IAsyncDisp
     {
         var envelope = new Envelope(ProtocolVersion.Current, NodeTestKit.Cluster, id, to, term, incarnation, body);
         return transport.SendAsync(to, JsonMessageSerializer.Default.Serialize(envelope), TestContext.Current.CancellationToken);
+    }
+
+    public ValueTask BroadcastAsync(long term, MessageBody body, string incarnation)
+    {
+        var envelope = new Envelope(ProtocolVersion.Current, NodeTestKit.Cluster, id, null, term, incarnation, body);
+        return transport.BroadcastAsync(JsonMessageSerializer.Default.Serialize(envelope), TestContext.Current.CancellationToken);
     }
 
     public ValueTask DisposeAsync() => transport.DisposeAsync();

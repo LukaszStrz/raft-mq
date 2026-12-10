@@ -33,8 +33,17 @@ internal sealed partial class RaftNode
 
     private async ValueTask ForwardAsync(ProposeRequest request, NodeId leader, CancellationToken ct)
     {
-        var header = _client.Next(request.Completion.Task);
+        // A forwarded proposal that waited out a leadership transfer here keeps its own id.
+        var header = request.Header ?? _client.Next(request.Completion.Task);
         var id = header.Id;
+        if (_forwards.ContainsKey(id))
+        {
+            // A second copy of a forwarded proposal, both paused by a transfer: the first copy
+            // carries it on, and this one's outcome stays unknown.
+            request.Completion.TrySetException(new ProposalOutcomeUnknownException(id));
+            return;
+        }
+
         var expiry = new CancellationTokenSource(_forwardTimeout, _time);
         _forwards.Add(id, new PendingForward(leader, request.Completion, expiry));
         expiry.Token.Register(
@@ -90,6 +99,15 @@ internal sealed partial class RaftNode
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+
+        // During a leadership transfer it waits like a local proposal: when the transfer ends it is
+        // proposed here, or forwarded to the new leader, or answered NotLeader.
+        if (_machine.TransferTarget is not null)
+        {
+            _pausedProposals.Add(new ProposeRequest(proposal.Command, completion, new ProposalHeader(proposal.ProposalId, proposal.AckedUpTo)));
+            return;
+        }
+
         var payload = new ProposalHeader(proposal.ProposalId, proposal.AckedUpTo).Prepend(proposal.Command.Span);
         await StepAsync(new Propose(LogEntryKind.Command, payload), ct, completion).ConfigureAwait(false);
     }

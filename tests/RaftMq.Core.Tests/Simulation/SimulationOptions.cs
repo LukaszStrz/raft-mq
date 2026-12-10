@@ -25,6 +25,12 @@ public enum BrokenRule
     DiskLostOnRestart,
 
     /// <summary>
+    /// A read barrier returns at once and reads the node's local state, which may miss writes a
+    /// newer leader committed.
+    /// </summary>
+    StaleReads,
+
+    /// <summary>
     /// Nodes apply every command entry, ignoring the client sessions' decision to skip a duplicate
     /// or a command at or below its client's floor.
     /// </summary>
