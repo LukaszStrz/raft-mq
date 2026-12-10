@@ -46,9 +46,11 @@ Thank you for your interest in contributing to `raft-mq`!
 
 ## Claude Reviews
 
-Claude reviews pull requests through the [Claude PR review workflow](.github/workflows/claude-review.yml). Each review is paid for with Anthropic API credits, so reviews never run automatically: not when a PR is opened, marked ready, reopened or pushed to.
+Claude reviews pull requests through the [Claude PR review workflow](.github/workflows/claude-review.yml). Each review is paid for with Anthropic API credits, so each PR gets one automatic review and later reviews are on request:
 
-To ask for a review, add one of these labels to a ready (non-draft) PR. The workflow removes the label when it starts, so you can add it again later for another review. Labels on drafts, fork PRs and Dependabot PRs are ignored.
+- A PR gets one Claude Sonnet 5.5 review when it is opened as a ready (non-draft) PR, or when a draft is marked ready for review. Pushes never start a review, and neither does reopening a PR.
+- To ask for another review, add one of these labels to a ready PR. The workflow removes the label when it starts, so you can add it again later.
+- Drafts, fork PRs and Dependabot PRs are never reviewed.
 
 | Label | Model | Relative cost |
 | --- | --- | --- |
@@ -57,8 +59,8 @@ To ask for a review, add one of these labels to a ready (non-draft) PR. The work
 
 To keep costs down:
 
-- Ask for a review once the PR is complete, not after every change.
-- Batch review fixes into one push, then ask for one follow-up review with the label.
+- Open a PR as a draft while it is still changing, and mark it ready for review once it is complete: that starts its one automatic review.
+- Batch review fixes into one push, then ask for one follow-up review with a label if you need it.
 - Agents may push the fixes for a review's findings to the reviewed PR without asking, but must ask the owner before pushing anything else to it.
 - A review stops after 25 turns, and a review that has started always runs to completion.
 

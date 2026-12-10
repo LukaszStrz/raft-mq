@@ -1,13 +1,14 @@
 name: Claude PR review
 
 # Review rules are documented in CONTRIBUTING.md ("Claude Reviews").
-# Reviews cost API credits, so they never run automatically. A review runs only
-# when a maintainer adds a label to a ready (non-draft) PR: `claude-review-sonnet`
-# or `claude-review-opus`. The job removes the label when it starts, so it can be
-# added again later.
+# Reviews cost API credits, so each PR gets one automatic Sonnet review: when it is
+# opened as a ready (non-draft) PR, or when a draft is marked ready for review.
+# Pushes never start a review. After that, a maintainer asks for another review by
+# adding a label to a ready PR: `claude-review-sonnet` or `claude-review-opus`. The
+# job removes the label when it starts, so it can be added again later.
 on:
   pull_request:
-    types: [labeled]
+    types: [opened, ready_for_review, labeled]
 
 permissions:
   contents: read
@@ -22,10 +23,13 @@ concurrency:
 jobs:
   review:
     # Forks and Dependabot cannot mint the OIDC token used for Claude API auth,
-    # and drafts are not ready for review.
+    # and drafts are not ready for review. `opened` fires for drafts too, so the
+    # draft check also covers it; a draft gets its review on `ready_for_review`.
     if: >
       !github.event.pull_request.draft &&
-      (github.event.label.name == 'claude-review-sonnet' ||
+      (github.event.action == 'opened' ||
+       github.event.action == 'ready_for_review' ||
+       github.event.label.name == 'claude-review-sonnet' ||
        github.event.label.name == 'claude-review-opus') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.actor != 'dependabot[bot]'
@@ -34,6 +38,7 @@ jobs:
 
     steps:
       - name: Remove the review label so it can be added again
+        if: github.event.action == 'labeled'
         env:
           GH_TOKEN: ${{ github.token }}
           LABEL: ${{ github.event.label.name }}
