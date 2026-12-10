@@ -12,6 +12,23 @@ public sealed class RaftClusterElectionTests
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]
+    public void Healthy_leader_keeps_its_leadership_and_term(int seed)
+    {
+        var cluster = new StateMachineCluster(Five(), seed);
+        var leader = cluster.RunUntilLeader(TimeSpan.FromSeconds(30));
+        var term = leader.CurrentTerm;
+
+        cluster.RunFor(Timing.ElectionTimeoutMax * 20);
+
+        cluster.Leaders.Should().ContainSingle().Which.Should().BeSameAs(leader);
+        cluster.Nodes.Should().AllSatisfy(n => n.Status.Should().Be(
+            new RaftStatus(n == leader ? RaftRole.Leader : RaftRole.Follower, term, leader.Self)));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
     public void Rejoining_partitioned_node_does_not_raise_the_cluster_term(int seed)
     {
         var cluster = new StateMachineCluster(ThreeVoters, seed);

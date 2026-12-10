@@ -8,11 +8,6 @@ namespace RaftMq.Tests.Engine;
 /// off. Messages are delivered at once, in order. This is only enough to test election behaviour
 /// across nodes; the simulation harness of T13 replaces it.
 /// </summary>
-/// <remarks>
-/// Followers do not answer AppendEntries until log replication (T10) exists, so the cluster answers
-/// every AppendEntries that a node accepts with an empty AppendEntriesResult in its name. That is
-/// what keeps a leader's CheckQuorum satisfied.
-/// </remarks>
 internal sealed class StateMachineCluster
 {
     private readonly Dictionary<NodeId, RaftStateMachine> _nodes;
@@ -91,12 +86,6 @@ internal sealed class StateMachineCluster
             }
 
             Enqueue(to.Self, to.Step(new ReceivedMessage(from, message.Term, message.Body), Now));
-
-            if (message.Body is AppendEntries && to.Leader == from && to.CurrentTerm == message.Term)
-            {
-                var ack = new AppendEntriesResult(Success: true, MatchIndex: 0, ConflictIndex: 0, ConflictTerm: 0);
-                _inFlight.Enqueue((to.Self, new OutboundMessage(from, to.CurrentTerm, ack)));
-            }
         }
     }
 }

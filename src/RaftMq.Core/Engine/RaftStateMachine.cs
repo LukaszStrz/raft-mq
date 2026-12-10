@@ -218,8 +218,8 @@ internal sealed partial class RaftStateMachine
             case RequestVoteResult result:
                 HandleRequestVoteResult(message.From, message.Term, result, now);
                 break;
-            case AppendEntries:
-                HandleAppendEntries(message.From, message.Term, now);
+            case AppendEntries append:
+                HandleAppendEntries(message.From, message.Term, append, now);
                 break;
             case AppendEntriesResult:
                 RecordFollowerContact(message.From, message.Term, now);
@@ -274,7 +274,7 @@ internal sealed partial class RaftStateMachine
         }
     }
 
-    private void HandleAppendEntries(NodeId leader, long term, DateTimeOffset now)
+    private void HandleAppendEntries(NodeId leader, long term, AppendEntries request, DateTimeOffset now)
     {
         // §5.1: reject a stale leader, so it learns the current term and steps down.
         if (term < CurrentTerm)
@@ -300,7 +300,17 @@ internal sealed partial class RaftStateMachine
         _leaderContact = now;
         ResetElectionDeadline(now);
 
-        // The log consistency check and the reply come with log replication.
+        // Answer every accepted AppendEntries: the answer is what the leader's CheckQuorum counts.
+        // Until log replication (T10) brings the real consistency check, this node keeps only its
+        // last log position, so it reports success only when the leader's previous entry is
+        // provably that position (or the start of the log) and there is nothing to append.
+        var matches = request.Entries.IsEmpty
+            && (request.PrevLogIndex == 0 || (request.PrevLogIndex == _lastLogIndex && request.PrevLogTerm == _lastLogTerm));
+        Send(leader, new AppendEntriesResult(
+            Success: matches,
+            MatchIndex: matches ? request.PrevLogIndex : 0,
+            ConflictIndex: 0,
+            ConflictTerm: 0));
     }
 
     private void StartElection(DateTimeOffset now)
