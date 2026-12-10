@@ -19,7 +19,11 @@ public sealed record ForwardProposal(ProposalId ProposalId, long AckedUpTo, Read
 /// </summary>
 /// <param name="ProposalId">The id of the proposal this answers.</param>
 /// <param name="Status">What happened to the proposal.</param>
-/// <param name="Result">When <paramref name="Status"/> is <see cref="ForwardProposalStatus.Applied"/>, the state machine's result.</param>
+/// <param name="Result">
+/// When <paramref name="Status"/> is <see cref="ForwardProposalStatus.Applied"/>, the state machine's result. When it is
+/// <see cref="ForwardProposalStatus.Failed"/>, the UTF-8 text of the exception's full type name, a line feed and its message.
+/// Otherwise empty.
+/// </param>
 /// <param name="LeaderId">When <paramref name="Status"/> is <see cref="ForwardProposalStatus.NotLeader"/>, the leader the sender knows of, if any.</param>
 public sealed record ForwardProposalResult(
     ProposalId ProposalId,
@@ -43,8 +47,15 @@ public enum ForwardProposalStatus
     NotLeader = 1,
 
     /// <summary>
-    /// The leader did not accept the proposal, for example because it is leaving or has paused
-    /// proposals. The proposer may retry with the same id.
+    /// The leader did not accept the proposal, for example because it is leaving or the command is
+    /// too large, or it lost the proposal's entry, so the outcome is unknown. The proposer may
+    /// retry with the same id.
     /// </summary>
     Rejected = 2,
+
+    /// <summary>
+    /// The proposal was committed, and the leader's state machine threw applying it. The entry
+    /// counts as applied; the result holds the exception's type name and message.
+    /// </summary>
+    Failed = 3,
 }

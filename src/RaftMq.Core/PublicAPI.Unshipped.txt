@@ -696,3 +696,11 @@ RaftMq.RoleChangedEventArgs.Term.get -> long
 override RaftMq.RaftNodeStatus.ToString() -> string!
 static RaftMq.KeyValueStateMachine.DeleteCommand(string! key) -> byte[]!
 static RaftMq.KeyValueStateMachine.SetCommand(string! key, System.ReadOnlySpan<byte> value) -> byte[]!
+RaftMq.Messages.ForwardProposalStatus.Failed = 3 -> RaftMq.Messages.ForwardProposalStatus
+RaftMq.RaftNodeBuilder.WithProposalForwarding(bool enabled) -> RaftMq.RaftNodeBuilder!
+RaftMq.RemoteApplyException
+RaftMq.RemoteApplyException.ExceptionType.get -> string?
+RaftMq.RemoteApplyException.RemoteApplyException() -> void
+RaftMq.RemoteApplyException.RemoteApplyException(string! exceptionType, string? message) -> void
+RaftMq.RemoteApplyException.RemoteApplyException(string? message) -> void
+RaftMq.RemoteApplyException.RemoteApplyException(string? message, System.Exception? innerException) -> void
