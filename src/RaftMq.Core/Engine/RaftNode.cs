@@ -91,7 +91,8 @@ internal sealed partial class RaftNode : IRaftNode
     private readonly Dictionary<Guid, TaskCompletionSource<long>> _reads = [];
     private readonly bool _forwardProposals;
     private readonly TimeSpan _forwardTimeout;
-    private readonly ProposalClient _client = new();
+    private readonly ProposalClient _client;
+    private readonly TimeSpan _retryWindow;
 
     private Task _loop = Task.CompletedTask;
     private StatusBox _status;
@@ -133,6 +134,8 @@ internal sealed partial class RaftNode : IRaftNode
         _maxBatchBytes = settings.Replication.MaxBatchBytes;
         _forwardProposals = settings.ForwardProposals;
         _forwardTimeout = settings.Timing.ElectionTimeoutMax * 2;
+        _retryWindow = settings.Timing.ProposalRetryWindow;
+        _client = new ProposalClient(_retryWindow, settings.TimeProvider);
         // Session state comes with snapshots (T18); without one the applier starts from the first entry.
         _applier = new Applier(
             settings.StateMachine,
@@ -234,7 +237,31 @@ internal sealed partial class RaftNode : IRaftNode
     }
 
     /// <inheritdoc/>
-    public Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, CancellationToken cancellationToken = default)
+    public Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, CancellationToken cancellationToken = default) =>
+        CheckProposal(command, cancellationToken) ?? ProposeAsync(command, _client.Begin(), cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, ProposalId proposalId, CancellationToken cancellationToken)
+    {
+        if (CheckProposal(command, cancellationToken) is { } early)
+        {
+            return early;
+        }
+
+        if (!_client.TryRetry(proposalId, out var header))
+        {
+            return Task.FromException<ReadOnlyMemory<byte>>(new ProposalOutcomeUnknownException(
+                $"Proposal {proposalId} is settled: its call returned an outcome, or its retry window of {_retryWindow} passed. It can no longer be retried safely, and may or may not be applied."));
+        }
+
+        return ProposeAsync(command, header, cancellationToken);
+    }
+
+    /// <summary>
+    /// Fails a proposal that cannot start: too large, already cancelled, or on a node that cannot
+    /// take it. Returns <see langword="null"/> if it can start.
+    /// </summary>
+    private Task<ReadOnlyMemory<byte>>? CheckProposal(ReadOnlyMemory<byte> command, CancellationToken cancellationToken)
     {
         if (!FitsOneBatch(command.Length))
         {
@@ -254,15 +281,24 @@ internal sealed partial class RaftNode : IRaftNode
             return Task.FromException<ReadOnlyMemory<byte>>(NotLeader(status.Leader));
         }
 
+        return null;
+    }
+
+    /// <summary>
+    /// Starts one attempt of a proposal: hands it to the loop, and ends the attempt with the
+    /// client once the caller has its outcome.
+    /// </summary>
+    private Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, ProposalHeader header, CancellationToken cancellationToken)
+    {
         var completion = new TaskCompletionSource<ReadOnlyMemory<byte>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!Enqueue(new ProposeRequest(command.ToArray(), completion)))
+        if (!Enqueue(new ProposeRequest(command.ToArray(), completion, header)))
         {
+            // Never proposed, so this attempt's outcome is known.
+            _client.End(header.Id.Sequence, outcomeKnown: true);
             return Task.FromException<ReadOnlyMemory<byte>>(Stopped());
         }
 
-        return cancellationToken.CanBeCanceled
-            ? WaitAsync(completion.Task, cancellationToken)
-            : completion.Task;
+        return OutcomeAsync(completion.Task, header.Id, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -456,15 +492,38 @@ internal sealed partial class RaftNode : IRaftNode
     private static NotLeaderException NotLeader(NodeId? leader) =>
         leader is { } known ? new NotLeaderException(known) : new NotLeaderException();
 
-    private static async Task<ReadOnlyMemory<byte>> WaitAsync(Task<ReadOnlyMemory<byte>> result, CancellationToken cancellationToken)
+    /// <summary>
+    /// Waits for a proposal's outcome and ends the attempt with the client. The outcome is known
+    /// unless the caller gets <see cref="ProposalOutcomeUnknownException"/>, which then always
+    /// carries the proposal's id so that the caller can retry with it: an attempt the caller
+    /// stopped waiting for counts as unknown even if it applies later, since the caller never saw
+    /// its result.
+    /// </summary>
+    private async Task<ReadOnlyMemory<byte>> OutcomeAsync(Task<ReadOnlyMemory<byte>> result, ProposalId id, CancellationToken cancellationToken)
     {
+        var known = true;
         try
         {
             return await result.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested && !result.IsCompleted)
         {
-            throw new ProposalOutcomeUnknownException("The wait for the command's result was cancelled: it may or may not be applied.", ex);
+            known = false;
+            throw new ProposalOutcomeUnknownException(id, ex);
+        }
+        catch (ProposalOutcomeUnknownException ex)
+        {
+            known = false;
+            if (ex.ProposalId == id)
+            {
+                throw;
+            }
+
+            throw new ProposalOutcomeUnknownException(id, ex);
+        }
+        finally
+        {
+            _client.End(id.Sequence, known);
         }
     }
 
@@ -690,7 +749,7 @@ internal sealed partial class RaftNode : IRaftNode
 
         try
         {
-            var payload = (request.Header ?? _client.Next(request.Completion.Task)).Prepend(request.Command.Span);
+            var payload = request.Header.Prepend(request.Command.Span);
             await StepAsync(new Propose(LogEntryKind.Command, payload), ct, request.Completion).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -949,10 +1008,10 @@ internal sealed partial class RaftNode : IRaftNode
     private sealed record ReadBarrierRequest(Guid RequestId, TaskCompletionSource<long> Completion);
 
     /// <summary>
-    /// A proposal for the loop: a local one, or, with <paramref name="Header"/>, one another node
-    /// forwarded that waited for a leadership transfer and keeps its id.
+    /// A proposal for the loop, with its id and floor: an attempt of a local proposal, or one another
+    /// node forwarded that waited for a leadership transfer.
     /// </summary>
-    private sealed record ProposeRequest(ReadOnlyMemory<byte> Command, TaskCompletionSource<ReadOnlyMemory<byte>> Completion, ProposalHeader? Header = null);
+    private sealed record ProposeRequest(ReadOnlyMemory<byte> Command, TaskCompletionSource<ReadOnlyMemory<byte>> Completion, ProposalHeader Header);
 
     private sealed record TransferRequest(NodeId? Target, TaskCompletionSource<bool> Completion);
 }
