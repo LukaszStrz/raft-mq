@@ -88,6 +88,16 @@ internal sealed record SimulationOptions(int Seed)
     };
 
     /// <summary>
+    /// Gets the replication limits. Snapshots are taken every few entries and sent in small chunks,
+    /// so a run compacts often and a node that was down or cut off catches up by snapshot.
+    /// </summary>
+    public RaftReplicationOptions Replication { get; init; } = new()
+    {
+        SnapshotThresholdEntries = 25,
+        SnapshotChunkBytes = 64,
+    };
+
+    /// <summary>
     /// Gets the rule the run breaks on purpose.
     /// </summary>
     public BrokenRule BrokenRule { get; init; }

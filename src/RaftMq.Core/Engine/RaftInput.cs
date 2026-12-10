@@ -1,4 +1,5 @@
 using RaftMq.Messages;
+using RaftMq.Storage;
 
 namespace RaftMq.Engine;
 
@@ -119,3 +120,10 @@ internal sealed record LogPersisted(long Index, long Term) : RaftInput;
 /// </summary>
 /// <param name="Target">The voter to hand leadership to, or <see langword="null"/> for the most up-to-date voter.</param>
 internal sealed record TransferLeadership(NodeId? Target) : RaftInput;
+
+/// <summary>
+/// The node stored a snapshot it took itself: the log drops the entries it covers. The node steps
+/// it once <see cref="IRaftStorage.SaveSnapshotAsync"/> has completed.
+/// </summary>
+/// <param name="Snapshot">What the stored snapshot covers. It must be committed.</param>
+internal sealed record CompactLog(SnapshotMetadata Snapshot) : RaftInput;

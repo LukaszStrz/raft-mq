@@ -39,6 +39,23 @@ public sealed class SimulationTests
     }
 
     [Fact]
+    public void Nodes_far_behind_catch_up_by_snapshot()
+    {
+        // Crashed and cut-off nodes fall behind leaders that compact every few entries, so they
+        // can only catch up by installing the leader's snapshot, sent in chunks.
+        var installed = 0;
+        for (var seed = 1; seed <= 10; seed++)
+        {
+            using var simulation = new Simulation(new SimulationOptions(seed));
+            simulation.Run();
+            simulation.Checker.SnapshotsTaken.Should().BePositive();
+            installed += simulation.Checker.SnapshotsInstalled;
+        }
+
+        installed.Should().BePositive();
+    }
+
+    [Fact]
     public void The_same_seed_replays_the_same_run()
     {
         static string[] RunOnce()

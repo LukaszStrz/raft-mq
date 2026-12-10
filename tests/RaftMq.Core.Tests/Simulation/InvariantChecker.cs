@@ -19,6 +19,8 @@ internal sealed class InvariantChecker(Simulation simulation)
     public const string AppliedOnce = "No proposal applied twice";
     public const string SessionsAgree = "Sessions agree";
     public const string NoneSkippedWrongly = "No proposal skipped wrongly";
+    public const string SnapshotSafety = "Snapshots hold committed entries";
+    public const string ChunkSize = "Chunks within SnapshotChunkBytes";
 
     private readonly Dictionary<long, NodeId> _leaders = [];
     private readonly Dictionary<(long Index, long Term), (long PreviousTerm, LogEntry Entry)> _entries = [];
@@ -46,6 +48,12 @@ internal sealed class InvariantChecker(Simulation simulation)
 
     public int ReadsFailed { get; private set; }
 
+    public int SnapshotsTaken { get; private set; }
+
+    public int SnapshotsInstalled { get; private set; }
+
+    public int ChunksSent { get; private set; }
+
     public int CommittedCount => _committed.Count;
 
     public long? CommittedTermAt(long index) => _committed.TryGetValue(index, out var c) ? c.Term : null;
@@ -72,7 +80,8 @@ internal sealed class InvariantChecker(Simulation simulation)
         {
             // Only entries committed before this term must be there: a leader of an older term,
             // elected late with votes granted earlier, may lack entries a newer leader committed.
-            if (committed.SeenInTerm <= status.Term && node.Machine!.Log.TermAt(index) != committed.Term)
+            // Entries the node's snapshot covers are committed ones (checked when it installs one).
+            if (committed.SeenInTerm <= status.Term && index > node.Machine!.Log.BaseIndex && node.Machine.Log.TermAt(index) != committed.Term)
             {
                 simulation.Fail(
                     LeaderCompleteness,
@@ -174,6 +183,36 @@ internal sealed class InvariantChecker(Simulation simulation)
         if (!_committed.TryGetValue(index, out var committed) || committed.Term != entry.Term)
         {
             simulation.Fail(StateMachineSafety, $"{node.Id} applied {entry}, which is not the committed entry at {index}.");
+        }
+    }
+
+    /// <summary>
+    /// A follower installs a snapshot from the leader: it must end at a committed entry.
+    /// </summary>
+    public void OnSnapshotInstalled(SimNode node, RaftMq.Storage.SnapshotMetadata snapshot)
+    {
+        SnapshotsInstalled++;
+        simulation.Trace($"{node.Id} installs the snapshot at {snapshot.LastIncludedIndex}, term {snapshot.LastIncludedTerm}");
+        if (CommittedTermAt(snapshot.LastIncludedIndex) != snapshot.LastIncludedTerm)
+        {
+            simulation.Fail(SnapshotSafety, $"{node.Id} installed a snapshot ending at {snapshot.LastIncludedIndex}, term {snapshot.LastIncludedTerm}, which is not a committed entry.");
+        }
+    }
+
+    /// <summary>
+    /// A node took a snapshot of its applied state.
+    /// </summary>
+    public void OnSnapshotTaken() => SnapshotsTaken++;
+
+    /// <summary>
+    /// A leader sent a snapshot chunk: it never carries more than the configured chunk size.
+    /// </summary>
+    public void OnChunkSent(int bytes, int limit)
+    {
+        ChunksSent++;
+        if (bytes > limit)
+        {
+            simulation.Fail(ChunkSize, $"A snapshot chunk carried {bytes} bytes, more than {limit}.");
         }
     }
 

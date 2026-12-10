@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using RaftMq.Messages;
+using RaftMq.Storage;
 
 namespace RaftMq.Engine;
 
@@ -27,14 +28,20 @@ internal sealed class StepResult
     /// <param name="log">The log change to persist, or <see langword="null"/> if the log did not change.</param>
     /// <param name="commitIndex">The new commit index if it advanced, otherwise <see langword="null"/>.</param>
     /// <param name="reads">The node's own reads that finished.</param>
+    /// <param name="snapshotChunks">The snapshot chunks to read and send.</param>
+    /// <param name="installSnapshot">A snapshot received from the leader, to store and restore.</param>
     public StepResult(
         TermAndVote? persist,
         ImmutableArray<OutboundMessage> messages,
         RaftStatus? statusChanged,
         LogWrite? log = null,
         long? commitIndex = null,
-        ImmutableArray<ReadResult> reads = default)
+        ImmutableArray<ReadResult> reads = default,
+        ImmutableArray<SnapshotChunkRequest> snapshotChunks = default,
+        SnapshotInstall? installSnapshot = null)
     {
+        SnapshotChunks = snapshotChunks.IsDefault ? [] : snapshotChunks;
+        InstallSnapshot = installSnapshot;
         Persist = persist;
         Messages = messages.IsDefault ? [] : messages;
         StatusChanged = statusChanged;
@@ -85,9 +92,26 @@ internal sealed class StepResult
     public ImmutableArray<ReadResult> Reads { get; }
 
     /// <summary>
+    /// Gets the snapshot chunks the leader sends: the node reads each from its stored snapshot and
+    /// sends it as an <see cref="Messages.InstallSnapshot"/>, under the same barrier as any message.
+    /// If the stored snapshot is no longer the one requested, the node skips the chunk, and the
+    /// leader asks for it again after a heartbeat round without an answer.
+    /// </summary>
+    public ImmutableArray<SnapshotChunkRequest> SnapshotChunks { get; }
+
+    /// <summary>
+    /// Gets a snapshot received from the leader, or <see langword="null"/>. The node stores it
+    /// before the step's log write, in the same storage write, and hands it to the applier before
+    /// any entry after it. The log already reflects it: the entries it covers are gone, and the
+    /// commit index is at least its last index.
+    /// </summary>
+    public SnapshotInstall? InstallSnapshot { get; }
+
+    /// <summary>
     /// Gets whether the step changed nothing.
     /// </summary>
-    public bool IsEmpty => Persist is null && Messages.IsEmpty && StatusChanged is null && Log is null && CommitIndex is null && Reads.IsEmpty;
+    public bool IsEmpty => Persist is null && Messages.IsEmpty && StatusChanged is null && Log is null && CommitIndex is null && Reads.IsEmpty
+        && SnapshotChunks.IsEmpty && InstallSnapshot is null;
 }
 
 /// <summary>
@@ -108,6 +132,23 @@ internal readonly record struct ReadResult(Guid RequestId, long? Index);
 /// <param name="TruncateFrom">The first index to remove, or <see langword="null"/> to remove nothing.</param>
 /// <param name="Entries">The entries to append after the truncation, in index order.</param>
 internal sealed record LogWrite(long? TruncateFrom, ImmutableArray<LogEntry> Entries);
+
+/// <summary>
+/// A request to send one chunk of the stored snapshot to a follower.
+/// </summary>
+/// <param name="To">The follower.</param>
+/// <param name="Term">The leader's term, for the envelope.</param>
+/// <param name="Snapshot">The snapshot the leader is sending.</param>
+/// <param name="Offset">The byte offset of the chunk.</param>
+internal readonly record struct SnapshotChunkRequest(NodeId To, long Term, SnapshotMetadata Snapshot, long Offset);
+
+/// <summary>
+/// A whole snapshot a follower received from the leader, in the engine's layout
+/// (<see cref="SnapshotFormat"/>).
+/// </summary>
+/// <param name="Metadata">What the snapshot covers.</param>
+/// <param name="Data">The snapshot's bytes.</param>
+internal sealed record SnapshotInstall(SnapshotMetadata Metadata, ReadOnlyMemory<byte> Data);
 
 /// <summary>
 /// A message to send to one node. The node wraps it in an <see cref="Envelope"/>.

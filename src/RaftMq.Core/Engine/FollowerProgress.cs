@@ -1,3 +1,5 @@
+using RaftMq.Storage;
+
 namespace RaftMq.Engine;
 
 /// <summary>
@@ -11,11 +13,17 @@ namespace RaftMq.Engine;
 /// rejection returns it to probe mode. So does a whole heartbeat interval in which requests were
 /// unanswered and the match index did not move: the leader then takes them as lost and sends again
 /// from <see cref="MatchIndex"/> + 1.
+/// <para>
+/// A follower that needs entries the leader has compacted gets the snapshot instead, one chunk at
+/// a time: <see cref="Snapshot"/> is set until the follower reports it installed. A chunk without
+/// an answer for a whole heartbeat round is sent again from <see cref="SnapshotOffset"/>.
+/// </para>
 /// </remarks>
 internal sealed class FollowerProgress
 {
     private readonly Queue<long> _inflight = new();
     private long _matchAtLastRound = -1;
+    private long _offsetAtLastRound = -1;
     private bool _awaitingAtLastRound;
 
     /// <summary>
@@ -54,9 +62,24 @@ internal sealed class FollowerProgress
     public int InflightCount => _inflight.Count;
 
     /// <summary>
+    /// Gets the snapshot being sent, or <see langword="null"/> when the follower gets entries.
+    /// </summary>
+    public SnapshotMetadata? Snapshot { get; private set; }
+
+    /// <summary>
+    /// Gets the offset of the next snapshot chunk to send.
+    /// </summary>
+    public long SnapshotOffset { get; private set; }
+
+    /// <summary>
+    /// Gets a value indicating whether a snapshot chunk is unanswered.
+    /// </summary>
+    public bool ChunkSent { get; private set; }
+
+    /// <summary>
     /// Gets a value indicating whether anything sent is still unanswered.
     /// </summary>
-    public bool AwaitingAnswer => ProbeSent || _inflight.Count > 0;
+    public bool AwaitingAnswer => ProbeSent || ChunkSent || _inflight.Count > 0;
 
     /// <summary>
     /// Records a sent batch that ends at <paramref name="lastIndex"/>.
@@ -102,6 +125,16 @@ internal sealed class FollowerProgress
     /// </summary>
     public void CheckForLoss()
     {
+        if (Snapshot is not null)
+        {
+            if (ChunkSent && _awaitingAtLastRound && SnapshotOffset == _offsetAtLastRound)
+            {
+                ChunkSent = false;
+            }
+
+            return;
+        }
+
         if (AwaitingAnswer && _awaitingAtLastRound && MatchIndex == _matchAtLastRound)
         {
             Probe(Probing ? NextIndex : MatchIndex + 1);
@@ -115,6 +148,7 @@ internal sealed class FollowerProgress
     {
         _awaitingAtLastRound = AwaitingAnswer;
         _matchAtLastRound = MatchIndex;
+        _offsetAtLastRound = SnapshotOffset;
     }
 
     /// <summary>
@@ -125,6 +159,51 @@ internal sealed class FollowerProgress
     {
         NextIndex = Math.Max(nextIndex, MatchIndex + 1);
         Probing = true;
+        ProbeSent = false;
+        _inflight.Clear();
+        Snapshot = null;
+        ChunkSent = false;
+    }
+
+    /// <summary>
+    /// Starts sending <paramref name="snapshot"/> from its first byte, instead of entries.
+    /// </summary>
+    public void StartSnapshot(SnapshotMetadata snapshot)
+    {
+        Snapshot = snapshot;
+        SnapshotOffset = 0;
+        ChunkSent = false;
+        ProbeSent = false;
+        _inflight.Clear();
+        _awaitingAtLastRound = false;
+    }
+
+    /// <summary>
+    /// Records a sent snapshot chunk.
+    /// </summary>
+    public void ChunkRequested() => ChunkSent = true;
+
+    /// <summary>
+    /// Records the follower's answer to a chunk: it expects <paramref name="nextOffset"/> next.
+    /// </summary>
+    public void ChunkAnswered(long nextOffset)
+    {
+        SnapshotOffset = nextOffset;
+        ChunkSent = false;
+    }
+
+    /// <summary>
+    /// Records that the follower holds everything up to <paramref name="lastIncludedIndex"/>, the
+    /// end of the snapshot it installed, and goes back to sending entries after it.
+    /// </summary>
+    public void SnapshotInstalled(long lastIncludedIndex)
+    {
+        Snapshot = null;
+        ChunkSent = false;
+        SnapshotOffset = 0;
+        MatchIndex = Math.Max(MatchIndex, lastIncludedIndex);
+        NextIndex = MatchIndex + 1;
+        Probing = false;
         ProbeSent = false;
         _inflight.Clear();
     }

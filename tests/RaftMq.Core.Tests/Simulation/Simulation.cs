@@ -10,7 +10,7 @@ namespace RaftMq.Tests.Simulation;
 /// A deterministic simulation of a static Raft cluster: 3 to 7 nodes over the fault-injecting
 /// InMemory transport, on a <see cref="FakeTimeProvider"/>, with random proposals, message loss,
 /// delay, duplication and reordering, partitions, slow disks, crashes, restarts and read barriers
-/// on random nodes. Simulated clients retry proposals with the same id, possibly through another
+/// on random nodes, with snapshots, log compaction and snapshot transfers. Simulated clients retry proposals with the same id, possibly through another
 /// leader, as a duplicated or reordered forward or a caller's retry would, give up on some, and
 /// come and go so their sessions expire. The
 /// <see cref="InvariantChecker"/> checks the Raft safety properties after every step, and the run
@@ -101,7 +101,8 @@ internal sealed class Simulation : IDisposable
         return $"seed {Options.Seed}: {Nodes.Count} nodes, {Checker.LeadersElected} terms with a leader, "
             + $"{Checker.CommittedCount} entries committed of {_proposals} proposed ({_retries} retries, {Checker.Duplicates} skipped, "
             + $"{Checker.Expirations} sessions expired), "
-            + $"{Checker.ReadsDone} reads passed and {Checker.ReadsFailed} failed of {_reads}, {_crashes} crashes, {_partitions} partitions, {_transfers} leadership transfers";
+            + $"{Checker.ReadsDone} reads passed and {Checker.ReadsFailed} failed of {_reads}, {_crashes} crashes, {_partitions} partitions, {_transfers} leadership transfers, "
+            + $"{Checker.SnapshotsTaken} snapshots taken, {Checker.SnapshotsInstalled} installed from {Checker.ChunksSent} chunks";
     }
 
     public TimeSpan DrawDiskLatency() => TimeSpan.FromTicks((long)(_random.NextDouble() * _maxDiskLatency.Ticks));

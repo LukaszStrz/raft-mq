@@ -1,7 +1,8 @@
 namespace RaftMq.Engine;
 
 /// <summary>
-/// How the leader batches and pipelines log entries to each follower.
+/// How the leader batches and pipelines log entries to each follower, and when and in what pieces
+/// snapshots are taken and sent.
 /// </summary>
 internal sealed record RaftReplicationOptions
 {
@@ -25,6 +26,23 @@ internal sealed record RaftReplicationOptions
     public int MaxInflightAppends { get; init; } = 8;
 
     /// <summary>
+    /// Gets the largest number of snapshot bytes in one <c>InstallSnapshot</c>. The spec's default
+    /// is 256 KiB.
+    /// </summary>
+    public int SnapshotChunkBytes { get; init; } = 256 * 1024;
+
+    /// <summary>
+    /// Gets how many entries the applier applies after the last snapshot before it takes a new one.
+    /// </summary>
+    public int SnapshotThresholdEntries { get; init; } = 10_000;
+
+    /// <summary>
+    /// Gets how many payload bytes the applier applies after the last snapshot before it takes a
+    /// new one, whichever of this and <see cref="SnapshotThresholdEntries"/> comes first.
+    /// </summary>
+    public long SnapshotThresholdBytes { get; init; } = 64L * 1024 * 1024;
+
+    /// <summary>
     /// Throws if a value cannot work.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">A value is out of range.</exception>
@@ -32,5 +50,8 @@ internal sealed record RaftReplicationOptions
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxBatchBytes, LogEntrySize.Overhead, nameof(MaxBatchBytes));
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxInflightAppends, 1, nameof(MaxInflightAppends));
+        ArgumentOutOfRangeException.ThrowIfLessThan(SnapshotChunkBytes, 1, nameof(SnapshotChunkBytes));
+        ArgumentOutOfRangeException.ThrowIfLessThan(SnapshotThresholdEntries, 1, nameof(SnapshotThresholdEntries));
+        ArgumentOutOfRangeException.ThrowIfLessThan(SnapshotThresholdBytes, 1, nameof(SnapshotThresholdBytes));
     }
 }

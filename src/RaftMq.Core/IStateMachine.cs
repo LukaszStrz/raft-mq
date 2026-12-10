@@ -43,7 +43,15 @@ public interface IStateMachine
     /// Writes the whole state to <paramref name="destination"/>, so that
     /// <see cref="RestoreSnapshotAsync"/> can rebuild it.
     /// </summary>
-    /// <param name="destination">The stream to write the snapshot to.</param>
+    /// <remarks>
+    /// The engine calls it between two applies, once enough entries have been applied since the
+    /// last snapshot, and then compacts its log. It is called on the applier loop, so later
+    /// applies wait for it. An exception skips this snapshot; the engine tries again later.
+    /// </remarks>
+    /// <param name="destination">
+    /// The stream to write the snapshot to, from its current position. The engine owns it: do not
+    /// dispose or seek it.
+    /// </param>
     /// <param name="cancellationToken">Fires only when the node is stopping.</param>
     /// <returns>A task that completes when the snapshot is written.</returns>
     ValueTask CreateSnapshotAsync(Stream destination, CancellationToken cancellationToken);
@@ -51,7 +59,14 @@ public interface IStateMachine
     /// <summary>
     /// Replaces the whole state with the snapshot in <paramref name="source"/>.
     /// </summary>
-    /// <param name="source">A stream holding a snapshot that <see cref="CreateSnapshotAsync"/> wrote.</param>
+    /// <remarks>
+    /// The engine calls it on start, if storage holds a snapshot, and when a node too far behind
+    /// receives the leader's snapshot.
+    /// </remarks>
+    /// <param name="source">
+    /// A stream holding, from its current position to its end, a snapshot that
+    /// <see cref="CreateSnapshotAsync"/> wrote, possibly on another node. The engine owns it.
+    /// </param>
     /// <param name="cancellationToken">Fires only when the node is stopping.</param>
     /// <returns>A task that completes when the state is restored.</returns>
     ValueTask RestoreSnapshotAsync(Stream source, CancellationToken cancellationToken);

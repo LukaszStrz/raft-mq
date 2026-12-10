@@ -10,7 +10,8 @@ namespace RaftMq.Engine;
 /// <param name="Sequence">The write's number. Writes complete in this order.</param>
 /// <param name="TermAndVote">The term and vote to store, or <see langword="null"/>.</param>
 /// <param name="Log">The log change to store, or <see langword="null"/>.</param>
-internal sealed record StorageWrite(long Sequence, TermAndVote? TermAndVote, LogWrite? Log);
+/// <param name="Snapshot">A snapshot received from the leader, stored before <paramref name="Log"/>, or <see langword="null"/>.</param>
+internal sealed record StorageWrite(long Sequence, TermAndVote? TermAndVote, LogWrite? Log, SnapshotInstall? Snapshot = null);
 
 /// <summary>
 /// Writes to <see cref="IRaftStorage"/> off the node loop, one write at a time and in order, so
@@ -24,6 +25,7 @@ internal sealed record StorageWrite(long Sequence, TermAndVote? TermAndVote, Log
 internal sealed class StorageWriter : IAsyncDisposable
 {
     private readonly IRaftStorage _storage;
+    private readonly SnapshotStore? _snapshots;
     private readonly Action<StorageWrite, Exception?> _completed;
     private readonly Channel<StorageWrite> _queue = Channel.CreateUnbounded<StorageWrite>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
@@ -36,8 +38,10 @@ internal sealed class StorageWriter : IAsyncDisposable
     /// </summary>
     /// <param name="storage">The storage to write to.</param>
     /// <param name="completed">Called after each write, with the exception if it failed. It must not throw.</param>
-    public StorageWriter(IRaftStorage storage, Action<StorageWrite, Exception?> completed)
+    /// <param name="snapshots">Stores snapshots received from the leader; required for writes that carry one.</param>
+    public StorageWriter(IRaftStorage storage, Action<StorageWrite, Exception?> completed, SnapshotStore? snapshots = null)
     {
+        _snapshots = snapshots;
         ArgumentNullException.ThrowIfNull(storage);
         ArgumentNullException.ThrowIfNull(completed);
         _storage = storage;
@@ -98,6 +102,14 @@ internal sealed class StorageWriter : IAsyncDisposable
         if (write.TermAndVote is { } termAndVote)
         {
             await _storage.SaveTermAndVoteAsync(termAndVote.Term, termAndVote.VotedFor, ct).ConfigureAwait(false);
+        }
+
+        if (write.Snapshot is { } snapshot)
+        {
+            // The applier may have stored a snapshot as recent meanwhile; then this one is not needed.
+            var store = _snapshots ?? throw new InvalidOperationException("The writer has no snapshot store.");
+            using var data = SnapshotFormat.OpenRead(snapshot.Data);
+            await store.SaveAsync(snapshot.Metadata, data, ct).ConfigureAwait(false);
         }
 
         if (write.Log is { } log)

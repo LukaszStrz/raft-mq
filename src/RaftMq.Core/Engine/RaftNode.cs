@@ -55,7 +55,8 @@ internal sealed record RaftNodeSettings(
 /// (<see cref="LogPersisted"/>), so heartbeats and replication keep flowing while its disk is slow.
 /// </para>
 /// <para>
-/// A storage write that fails, or any other error in the loop, stops the node: it can no longer
+/// A storage write that fails, an applier that cannot go on (such as a snapshot from the leader that
+/// cannot be restored), or any other error in the loop, stops the node: it can no longer
 /// keep the promises its messages made. It disposes its transport, refuses further inputs and
 /// reports itself as a follower with no leader, as if it had crashed. Proposals still waiting for
 /// their result fail with <see cref="ProposalOutcomeUnknownException"/>.
@@ -93,11 +94,17 @@ internal sealed partial class RaftNode : IRaftNode
     private readonly TimeSpan _forwardTimeout;
     private readonly ProposalClient _client;
     private readonly TimeSpan _retryWindow;
+    private readonly SnapshotStore _snapshots;
+    private readonly int _snapshotChunkBytes;
 
     private Task _loop = Task.CompletedTask;
     private StatusBox _status;
     private long _commitIndex;
     private long _lastLogIndex;
+    private long _durableLogIndex;
+    private long _storedLogIndex;
+    private readonly List<(long Sequence, long Floor)> _pendingReplacements = [];
+    private long _logBaseIndex;
     private long _handedToApplier;
     private int _queuedMessages;
     private long _droppedMessages;
@@ -112,7 +119,7 @@ internal sealed partial class RaftNode : IRaftNode
     private long _lastTermAndVoteWrite;
     private long _lastLogWrite;
 
-    private RaftNode(RaftNodeSettings settings, RaftStateMachine machine, string incarnation)
+    private RaftNode(RaftNodeSettings settings, RaftStateMachine machine, string incarnation, ClientSessions sessions)
     {
         _clusterName = settings.ClusterName;
         _incarnation = incarnation;
@@ -131,19 +138,34 @@ internal sealed partial class RaftNode : IRaftNode
         _commitIndex = machine.CommitIndex;
         _handedToApplier = machine.CommitIndex;
         _lastLogIndex = machine.Log.LastIndex;
+        _durableLogIndex = machine.Log.LastIndex;
+        _storedLogIndex = machine.Log.LastIndex;
+        _logBaseIndex = machine.Log.BaseIndex;
         _maxBatchBytes = settings.Replication.MaxBatchBytes;
         _forwardProposals = settings.ForwardProposals;
         _forwardTimeout = settings.Timing.ElectionTimeoutMax * 2;
         _retryWindow = settings.Timing.ProposalRetryWindow;
         _client = new ProposalClient(_retryWindow, settings.TimeProvider);
-        // Session state comes with snapshots (T18); without one the applier starts from the first entry.
+        _snapshots = new SnapshotStore(settings.Storage, machine.Snapshot);
+        _snapshotChunkBytes = settings.Replication.SnapshotChunkBytes;
+
+        // The state machine and the sessions hold the stored snapshot, if any, which the log starts after.
         _applier = new Applier(
             settings.StateMachine,
             machine.CommitIndex,
-            new ClientSessions(settings.Timing.ClientSessionTimeout),
-            settings.LoggerFactory.CreateLogger<Applier>());
+            sessions,
+            settings.LoggerFactory.CreateLogger<Applier>(),
+            new SnapshotPolicy(
+                _snapshots,
+                settings.Replication.SnapshotThresholdEntries,
+                settings.Replication.SnapshotThresholdBytes,
+                settings.Timing.ClientSessionTimeout,
+                () => _machine.Configuration,
+                () => Volatile.Read(ref _durableLogIndex),
+                snapshot => Post(new CompactLog(snapshot))),
+            error => Enqueue(new ApplierFailed(error)));
         _dispatcher = new EventDispatcher(settings.LoggerFactory.CreateLogger<EventDispatcher>());
-        _writer = new StorageWriter(settings.Storage, OnWriteCompleted);
+        _writer = new StorageWriter(settings.Storage, OnWriteCompleted, _snapshots);
         _timer = _time.CreateTimer(static state => ((RaftNode)state!).Post(Tick.Instance), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _discovery = new DiscoveryTable(_time, settings.LoggerFactory.CreateLogger("RaftMq.Discovery"));
         _discoveryInterval = settings.Timing.DiscoveryHeartbeatInterval;
@@ -180,6 +202,11 @@ internal sealed partial class RaftNode : IRaftNode
     /// Gets the index of the last entry applied to the state machine.
     /// </summary>
     internal long AppliedIndex => _applier.AppliedIndex;
+
+    /// <summary>
+    /// Gets the index of the last entry the node's snapshot covers, which its log starts after.
+    /// </summary>
+    internal long LogBaseIndex => Volatile.Read(ref _logBaseIndex);
 
     /// <summary>
     /// Gets the highest index the node knows to be committed.
@@ -400,6 +427,7 @@ internal sealed partial class RaftNode : IRaftNode
 
         await _writer.DisposeAsync().ConfigureAwait(false);
         await DisposeQuietlyAsync(_storage).ConfigureAwait(false);
+        _snapshots.Dispose();
         _stopping.Dispose();
     }
 
@@ -447,6 +475,20 @@ internal sealed partial class RaftNode : IRaftNode
             next += batch.Count;
         }
 
+        // The application's state and the client sessions start from the stored snapshot; the
+        // applier applies the committed entries after it.
+        var sessions = new ClientSessions(settings.Timing.ClientSessionTimeout);
+        if (state.Snapshot is not null)
+        {
+            var stream = await storage.OpenSnapshotAsync(ct).ConfigureAwait(false)
+                ?? throw new InvalidDataException("The storage lists a snapshot but has no snapshot data.");
+            await using (stream.ConfigureAwait(false))
+            {
+                sessions = SnapshotFormat.ReadHeader(stream, settings.Timing.ClientSessionTimeout);
+                await settings.StateMachine.RestoreSnapshotAsync(stream, ct).ConfigureAwait(false);
+            }
+        }
+
         var machine = new RaftStateMachine(
             self,
             configuration,
@@ -456,7 +498,7 @@ internal sealed partial class RaftNode : IRaftNode
             state,
             log,
             settings.TimeProvider.GetUtcNow());
-        return new RaftNode(settings, machine, incarnation);
+        return new RaftNode(settings, machine, incarnation, sessions);
     }
 
     private static NodeId ChooseId(RaftNodeSettings settings, RaftStorageState state)
@@ -559,7 +601,8 @@ internal sealed partial class RaftNode : IRaftNode
         }
 
         if (envelope.Body is not (RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult
-            or TimeoutNow or ForwardProposal or ForwardProposalResult or ReadIndex or ReadIndexResult))
+            or TimeoutNow or ForwardProposal or ForwardProposalResult or ReadIndex or ReadIndexResult
+            or InstallSnapshot or InstallSnapshotResult))
         {
             return default;
         }
@@ -668,8 +711,11 @@ internal sealed partial class RaftNode : IRaftNode
                 break;
             case WriteCompleted { Error: { } error }:
                 throw new InvalidOperationException("A storage write failed, so the node stopped.", error);
+            case ApplierFailed failed:
+                throw new InvalidOperationException("Applying committed entries failed, so the node stopped.", failed.Error);
             case WriteCompleted { Write: var write }:
                 _durableWrite = write.Sequence;
+                TrackDurableLog(write);
                 await SendReleasedAsync(ct).ConfigureAwait(false);
                 await SendHeldDiscoveryAsync(ct).ConfigureAwait(false);
                 if (write.Log is { Entries: [.., var last] })
@@ -763,6 +809,7 @@ internal sealed partial class RaftNode : IRaftNode
     private async ValueTask StepAsync(RaftInput input, CancellationToken ct, TaskCompletionSource<ReadOnlyMemory<byte>>? proposal = null)
     {
         var result = _machine.Step(input, _time.GetUtcNow());
+        Volatile.Write(ref _logBaseIndex, _machine.Log.BaseIndex);
         if (proposal is not null && result.Log is not { Entries.Length: > 0 })
         {
             // The machine appended nothing, which a leader never does; fail rather than hang.
@@ -775,7 +822,7 @@ internal sealed partial class RaftNode : IRaftNode
             return;
         }
 
-        if (result.Persist is not null || result.Log is not null)
+        if (result.Persist is not null || result.Log is not null || result.InstallSnapshot is not null)
         {
             var sequence = ++_lastWrite;
             if (result.Persist is not null)
@@ -783,12 +830,34 @@ internal sealed partial class RaftNode : IRaftNode
                 _lastTermAndVoteWrite = sequence;
             }
 
-            if (result.Log is not null)
+            // A snapshot from the leader replaces log entries, so it counts as a log write.
+            if (result.Log is not null || result.InstallSnapshot is not null)
             {
                 _lastLogWrite = sequence;
             }
 
-            _writer.Enqueue(new StorageWrite(sequence, result.Persist, result.Log));
+            _writer.Enqueue(new StorageWrite(sequence, result.Persist, result.Log, result.InstallSnapshot));
+
+            // Stored entries from a truncation or a snapshot's end on are about to be replaced: the
+            // applier must not snapshot them, although storage still holds the old ones.
+            var floor = Math.Min(
+                result.Log?.TruncateFrom ?? long.MaxValue,
+                result.InstallSnapshot is { } replacing ? replacing.Metadata.LastIncludedIndex + 1 : long.MaxValue);
+            if (floor != long.MaxValue)
+            {
+                _pendingReplacements.Add((sequence, floor));
+                UpdateDurableLogIndex();
+            }
+        }
+
+        if (result.InstallSnapshot is { } install)
+        {
+            // Entries the snapshot covers are not applied; proposals the replaced log held never commit here.
+            var index = install.Metadata.LastIncludedIndex;
+            _applier.Restore(install);
+            _applier.Truncated(_machine.Log.LastIndex + 1);
+            _handedToApplier = Math.Max(_handedToApplier, index);
+            Volatile.Write(ref _lastLogIndex, _machine.Log.LastIndex);
         }
 
         if (result.Log is { } log)
@@ -845,6 +914,80 @@ internal sealed partial class RaftNode : IRaftNode
         {
             await DispatchAsync(message, ct).ConfigureAwait(false);
         }
+
+        foreach (var request in result.SnapshotChunks)
+        {
+            await SendSnapshotChunkAsync(request, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Reads a chunk of the stored snapshot and sends it. A chunk that cannot be read now (a newer
+    /// snapshot is being stored, or the read failed) is skipped; the leader asks for it again
+    /// after a heartbeat round without an answer.
+    /// </summary>
+    private async ValueTask SendSnapshotChunkAsync(SnapshotChunkRequest request, CancellationToken ct)
+    {
+        SnapshotChunk? chunk;
+        try
+        {
+            chunk = await _snapshots.TryReadChunkAsync(request.Snapshot, request.Offset, _snapshotChunkBytes, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            LogSnapshotReadFailed(_logger, ex, request.Snapshot.LastIncludedIndex, request.To);
+            return;
+        }
+
+        if (chunk is { } read)
+        {
+            var snapshot = request.Snapshot;
+            var body = new InstallSnapshot(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.Configuration, request.Offset, read.Data, read.Done);
+            await DispatchAsync(new OutboundMessage(request.To, request.Term, body), ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Tracks how far the stored log reaches, for the applier, which snapshots only entries the
+    /// log has stored. After a snapshot from the leader it says the snapshot's last index, which
+    /// may be less than stored: being low only delays the next snapshot. Entries a queued write
+    /// will truncate or replace do not count, since the applier may hold their replacements.
+    /// </summary>
+    private void TrackDurableLog(StorageWrite write)
+    {
+        var durable = _storedLogIndex;
+        if (write.Snapshot is { } snapshot)
+        {
+            durable = snapshot.Metadata.LastIncludedIndex;
+        }
+
+        if (write.Log is { } log)
+        {
+            if (log.TruncateFrom is { } from)
+            {
+                durable = Math.Min(durable, from - 1);
+            }
+
+            if (log.Entries is [.., var last])
+            {
+                durable = last.Index;
+            }
+        }
+
+        _storedLogIndex = durable;
+        _pendingReplacements.RemoveAll(p => p.Sequence <= write.Sequence);
+        UpdateDurableLogIndex();
+    }
+
+    private void UpdateDurableLogIndex()
+    {
+        var durable = _storedLogIndex;
+        foreach (var (_, floor) in _pendingReplacements)
+        {
+            durable = Math.Min(durable, floor - 1);
+        }
+
+        Volatile.Write(ref _durableLogIndex, durable);
     }
 
     /// <summary>
@@ -852,7 +995,7 @@ internal sealed partial class RaftNode : IRaftNode
     /// </summary>
     private async ValueTask DispatchAsync(OutboundMessage message, CancellationToken ct)
     {
-        var required = message.Body is AppendEntriesResult
+        var required = message.Body is AppendEntriesResult or InstallSnapshotResult
             ? Math.Max(_lastTermAndVoteWrite, _lastLogWrite)
             : _lastTermAndVoteWrite;
         if (required <= _durableWrite)
@@ -1001,9 +1144,14 @@ internal sealed partial class RaftNode : IRaftNode
     [LoggerMessage(EventId = 2003, Level = LogLevel.Debug, Message = "Sending {Type} to {Recipient} failed.")]
     private static partial void LogSendFailed(ILogger logger, Exception exception, MessageType type, NodeId recipient);
 
+    [LoggerMessage(EventId = 2004, Level = LogLevel.Warning, Message = "Reading snapshot {Index} to send to {Recipient} failed.")]
+    private static partial void LogSnapshotReadFailed(ILogger logger, Exception exception, long index, NodeId recipient);
+
     private sealed record StatusBox(RaftStatus Status);
 
     private sealed record WriteCompleted(StorageWrite Write, Exception? Error);
+
+    private sealed record ApplierFailed(Exception Error);
 
     private sealed record ReadBarrierRequest(Guid RequestId, TaskCompletionSource<long> Completion);
 
