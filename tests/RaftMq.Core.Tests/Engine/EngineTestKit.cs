@@ -24,6 +24,9 @@ internal static class EngineTestKit
 
     public static readonly DateTimeOffset AfterMaxTimeout = T0 + Timing.ElectionTimeoutMax;
 
+    private static readonly Guid TestClient = Guid.Parse("7e57c11e-0000-4000-8000-000000000001");
+    private static long s_lastSequence;
+
     public static ClusterConfiguration Five() => new([A, B, C, D, E], [], []);
 
     public static RaftStorageState State(long term = 0, NodeId? votedFor = null, long lastLogIndex = 0, long lastLogTerm = 0) =>
@@ -53,6 +56,13 @@ internal static class EngineTestKit
     /// </summary>
     public static RaftStateMachine WithLog(NodeId self, long currentTerm, params long[] terms) =>
         Create(self, state: State(currentTerm, lastLogIndex: terms.Length, lastLogTerm: terms.Length == 0 ? 0 : terms[^1]), log: Entries(terms));
+
+    /// <summary>
+    /// Returns a command entry's payload as the node writes it: <paramref name="command"/> behind a
+    /// session header with a new proposal id, for tests that step a node with <see cref="Propose"/>.
+    /// </summary>
+    public static byte[] CommandPayload(params byte[] command) =>
+        new ProposalHeader(new ProposalId(TestClient, Interlocked.Increment(ref s_lastSequence)), 0).Prepend(command);
 
     public static LogEntry Entry(long index, long term, int payloadBytes = 0) =>
         new(index, term, LogEntryKind.Command, T0, new byte[payloadBytes]);

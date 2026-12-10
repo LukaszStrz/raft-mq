@@ -198,7 +198,9 @@ from Ongaro's dissertation (§4). V1 features:
   may retry after a lost result, so every proposal carries a `(clientId, seq)` id.
   - **Client id per process start.** Each node process picks a fresh random client id on start, so
     a restarted node (even with FileStorage and the same NodeId) never reuses old sequence numbers.
-    The engine assigns `seq` in increasing order.
+    The engine assigns `seq` in increasing order. The id and the client's `ackedUpTo` (below) go
+    in a small header in front of the command in the log entry's payload; the state machine gets
+    an entry holding the command alone.
   - **Window, not high-water mark.** Proposals arrive out of order, so "seq ≤ last applied" would
     skip real writes. Every proposal also carries the client's `ackedUpTo`: the highest seq below
     which the client has received every result. Per client, replicated state keeps that floor plus
@@ -490,6 +492,7 @@ Defaults, all configurable, chosen for a broker hop of ~1–10 ms:
 | `ElectionTimeout` (randomized range) | 1000–2000 ms |
 | `DiscoveryHeartbeatInterval` | 1 s |
 | `StaleNodeTimeout` | 30 s |
+| `ClientSessionTimeout` (idle time, in cluster time, before a client session expires) | 1 h |
 | RPC message TTL | 2 × max election timeout |
 
 These are starting points; the E2E suite will measure failover time against

@@ -55,6 +55,7 @@ public sealed class SimulationTests
     [Theory]
     [InlineData(BrokenRule.SkipDurabilityBarrier)]
     [InlineData(BrokenRule.DiskLostOnRestart)]
+    [InlineData(BrokenRule.NoDeduplication)]
     public void A_broken_rule_is_caught(BrokenRule rule)
     {
         SimulationFailure? caught = null;

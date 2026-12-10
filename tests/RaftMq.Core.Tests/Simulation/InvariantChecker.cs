@@ -15,6 +15,9 @@ internal sealed class InvariantChecker(Simulation simulation)
     public const string StateMachineSafety = "State machine safety";
     public const string CommittedNeverLost = "Committed entries never lost";
     public const string Liveness = "Liveness";
+    public const string AppliedOnce = "No proposal applied twice";
+    public const string SessionsAgree = "Sessions agree";
+    public const string NoneSkippedWrongly = "No proposal skipped wrongly";
 
     private readonly Dictionary<long, NodeId> _leaders = [];
     private readonly Dictionary<(long Index, long Term), (long PreviousTerm, LogEntry Entry)> _entries = [];
@@ -22,6 +25,15 @@ internal sealed class InvariantChecker(Simulation simulation)
     // Index -> the committed entry's term, and the lowest term in which a node saw it committed.
     private readonly Dictionary<long, (long Term, long SeenInTerm)> _committed = [];
     private readonly Dictionary<long, long> _applied = [];
+
+    // Per node, the proposals its state machine applied since it started; per index, the sessions'
+    // decision and the sessions it expired, as the first node to apply the index took them.
+    private readonly Dictionary<NodeId, HashSet<ProposalId>> _executed = [];
+    private readonly Dictionary<long, (AdmissionVerdict Verdict, Guid[] Expired)> _admissions = [];
+
+    public int Duplicates { get; private set; }
+
+    public int Expirations { get; private set; }
 
     public int LeadersElected => _leaders.Count;
 
@@ -152,6 +164,51 @@ internal sealed class InvariantChecker(Simulation simulation)
         if (!_committed.TryGetValue(index, out var committed) || committed.Term != entry.Term)
         {
             simulation.Fail(StateMachineSafety, $"{node.Id} applied {entry}, which is not the committed entry at {index}.");
+        }
+    }
+
+    /// <summary>
+    /// A node (re)starts: it applies the log from the start again, with empty sessions.
+    /// </summary>
+    public void OnStarted(SimNode node) => _executed[node.Id] = [];
+
+    /// <summary>
+    /// Exactly-once apply: a node's state machine applies a proposal at most once; every node takes
+    /// the same session decision and expires the same sessions at each index; and a proposal is
+    /// skipped as at or below its client's floor only if its client already got its result or gave
+    /// up on it.
+    /// </summary>
+    public void OnAdmitted(SimNode node, LogEntry entry, Admission admission, IReadOnlyList<Guid> expired)
+    {
+        if (admission.Verdict == AdmissionVerdict.Apply && !_executed[node.Id].Add(admission.Id!.Value))
+        {
+            simulation.Fail(AppliedOnce, $"{node.Id} applied proposal {admission.Id} again at {entry.Index}.");
+        }
+
+        if (_admissions.TryGetValue(entry.Index, out var known))
+        {
+            if (known.Verdict != admission.Verdict || !known.Expired.SequenceEqual(expired))
+            {
+                simulation.Fail(
+                    SessionsAgree,
+                    $"{node.Id} decided {admission.Verdict} and expired [{string.Join(',', expired)}] at {entry.Index}, "
+                    + $"another node {known.Verdict} and [{string.Join(',', known.Expired)}].");
+            }
+        }
+        else
+        {
+            _admissions.Add(entry.Index, (admission.Verdict, [.. expired]));
+            Duplicates += admission.Verdict is AdmissionVerdict.Duplicate or AdmissionVerdict.BelowFloor ? 1 : 0;
+            Expirations += expired.Count;
+        }
+
+        if (admission.Verdict is AdmissionVerdict.Apply or AdmissionVerdict.Duplicate)
+        {
+            simulation.OnResult(admission.Id!.Value);
+        }
+        else if (admission.Verdict == AdmissionVerdict.BelowFloor && !simulation.IsSettled(admission.Id!.Value))
+        {
+            simulation.Fail(NoneSkippedWrongly, $"{node.Id} skipped proposal {admission.Id} at {entry.Index}, which its client still waits for.");
         }
     }
 

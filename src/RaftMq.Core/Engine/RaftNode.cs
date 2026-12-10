@@ -85,6 +85,7 @@ internal sealed partial class RaftNode : IRaftNode
     private readonly int _maxBatchBytes;
     private readonly bool _forwardProposals;
     private readonly TimeSpan _forwardTimeout;
+    private readonly ProposalClient _client = new();
 
     private Task _loop = Task.CompletedTask;
     private StatusBox _status;
@@ -126,7 +127,12 @@ internal sealed partial class RaftNode : IRaftNode
         _maxBatchBytes = settings.Replication.MaxBatchBytes;
         _forwardProposals = settings.ForwardProposals;
         _forwardTimeout = settings.Timing.ElectionTimeoutMax * 2;
-        _applier = new Applier(settings.StateMachine, machine.CommitIndex, settings.LoggerFactory.CreateLogger<Applier>());
+        // Session state comes with snapshots (T18); without one the applier starts from the first entry.
+        _applier = new Applier(
+            settings.StateMachine,
+            machine.CommitIndex,
+            new ClientSessions(settings.Timing.ClientSessionTimeout),
+            settings.LoggerFactory.CreateLogger<Applier>());
         _dispatcher = new EventDispatcher(settings.LoggerFactory.CreateLogger<EventDispatcher>());
         _writer = new StorageWriter(settings.Storage, OnWriteCompleted);
         _timer = _time.CreateTimer(static state => ((RaftNode)state!).Post(Tick.Instance), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -549,7 +555,8 @@ internal sealed partial class RaftNode : IRaftNode
 
         try
         {
-            await StepAsync(new Propose(LogEntryKind.Command, request.Command), ct, request.Completion).ConfigureAwait(false);
+            var payload = _client.Next(request.Completion.Task).Prepend(request.Command.Span);
+            await StepAsync(new Propose(LogEntryKind.Command, payload), ct, request.Completion).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -650,7 +657,7 @@ internal sealed partial class RaftNode : IRaftNode
     }
 
     private bool FitsOneBatch(int commandLength) =>
-        LogEntrySize.Overhead + LogEntrySize.PayloadBound(commandLength) <= _maxBatchBytes;
+        LogEntrySize.Overhead + LogEntrySize.PayloadBound(ProposalHeader.Size + commandLength) <= _maxBatchBytes;
 
     private async ValueTask SendReleasedAsync(CancellationToken ct)
     {

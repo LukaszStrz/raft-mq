@@ -113,8 +113,9 @@ public sealed class ProposalOutcomeUnknownException : Exception
 
 /// <summary>
 /// Thrown on a follower when it forwarded a proposal to the leader, and the leader's
-/// <see cref="IStateMachine.ApplyAsync"/> threw applying the command. The entry counts as applied:
-/// the exception is the command's outcome, as the original exception would be on the leader.
+/// <see cref="IStateMachine.ApplyAsync"/> threw applying the command, or for a duplicate of a
+/// proposal whose first apply threw. The entry counts as applied: the exception is the command's
+/// outcome, as the original exception would be on the leader.
 /// </summary>
 public sealed class RemoteApplyException : Exception
 {

@@ -23,6 +23,12 @@ public enum BrokenRule
     /// state in memory, so it forgets its vote and the entries it acknowledged.
     /// </summary>
     DiskLostOnRestart,
+
+    /// <summary>
+    /// Nodes apply every command entry, ignoring the client sessions' decision to skip a duplicate
+    /// or a command at or below its client's floor.
+    /// </summary>
+    NoDeduplication,
 }
 
 /// <summary>
@@ -71,7 +77,15 @@ internal sealed record SimulationOptions(int Seed)
         ElectionTimeoutMin = TimeSpan.FromMilliseconds(300),
         ElectionTimeoutMax = TimeSpan.FromMilliseconds(600),
         HeartbeatInterval = TimeSpan.FromMilliseconds(50),
+        ClientSessionTimeout = TimeSpan.FromSeconds(2),
     };
+
+    /// <summary>
+    /// Gets how long a simulated client keeps retrying a proposal before it gives up on it. It is
+    /// shorter than <see cref="RaftTimingOptions.ClientSessionTimeout"/>, as the spec requires, so a
+    /// retry always finds its session.
+    /// </summary>
+    public TimeSpan RetryWindow { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Gets the rule the run breaks on purpose.

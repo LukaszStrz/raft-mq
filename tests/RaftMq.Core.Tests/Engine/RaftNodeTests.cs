@@ -110,7 +110,7 @@ public sealed class RaftNodeTests
         await kit.RunUntilAsync(() => kit.Nodes.All(n => n.CommitIndex >= 1), TimeSpan.FromSeconds(5), "the no-op commits");
 
         storages[leader.Id].Block();
-        leader.Post(new Propose(LogEntryKind.Command, new byte[] { 1, 2, 3 })).Should().BeTrue();
+        leader.Post(new Propose(LogEntryKind.Command, CommandPayload(1, 2, 3))).Should().BeTrue();
         await kit.RunForAsync(Timing.ElectionTimeoutMax * 3);
 
         kit.Nodes.Should().AllSatisfy(n =>
