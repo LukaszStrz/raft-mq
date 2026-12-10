@@ -21,12 +21,12 @@ Thank you for your interest in contributing to `raft-mq`!
   dotnet test --project tests/RaftMq.E2ETests
   ```
   Mark every E2E test class with `[Trait("Category", "E2E")]`, and add any new CI-safe test project to `RaftMq.CI.slnf`.
-- **RabbitMQ transport tests** in `tests/RaftMq.Transport.RabbitMQ.Tests` (unit tests plus the transport conformance suite) need a RabbitMQ broker. They are the one broker-based exception: CI runs them in their own step on the Linux leg, against a `rabbitmq:4` service container, so the project is not in `RaftMq.CI.slnf`. Locally, start a broker and run them:
+- **RabbitMQ transport tests** in `tests/RaftMq.Transport.RabbitMQ.Tests` (unit tests plus the transport conformance suite) need a RabbitMQ broker. They are the one broker-based exception: CI runs them in their own step on the Linux leg, against a `rabbitmq:4-management` service container, so the project is not in `RaftMq.CI.slnf`. Locally, start a broker and run them:
   ```sh
-  docker run -d --rm -p 5672:5672 rabbitmq:4
+  docker run -d --rm -p 5672:5672 -p 15672:15672 rabbitmq:4-management
   dotnet test --project tests/RaftMq.Transport.RabbitMQ.Tests
   ```
-  They connect to `amqp://guest:guest@localhost:5672` unless `RAFTMQ_RABBITMQ_URI` names another broker.
+  They connect to `amqp://guest:guest@localhost:5672` unless `RAFTMQ_RABBITMQ_URI` names another broker. The reconnect tests force-close connections through the management API at `http://guest:guest@localhost:15672`, or `RAFTMQ_RABBITMQ_MANAGEMENT_URI`.
 
 ## Pull Request Workflow
 

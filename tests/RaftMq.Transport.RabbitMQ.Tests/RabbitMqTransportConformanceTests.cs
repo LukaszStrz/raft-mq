@@ -7,4 +7,7 @@ public sealed class RabbitMqTransportConformanceTests : TransportConformanceTest
 {
     protected override ValueTask<ITransport> CreateTransportAsync() =>
         ValueTask.FromResult<ITransport>(new RabbitMqTransport(RabbitMqTestBroker.Options()));
+
+    protected override async ValueTask<bool> ForceDisconnectAsync(string cluster, NodeId node, CancellationToken ct) =>
+        await RabbitMqManagementApi.CloseConnectionsAsync(cluster, node, ct);
 }
