@@ -28,6 +28,12 @@ internal sealed class NodeTestKit : IAsyncDisposable
 
     public IEnumerable<RaftNode> Leaders => Nodes.Where(n => n.IsLeader);
 
+    /// <summary>
+    /// Gets more conditions <see cref="SettleAsync"/> waits for, such as storage writes in progress,
+    /// which a node's loop does not count as busy.
+    /// </summary>
+    public List<Func<bool>> IdleChecks { get; } = [];
+
     public async Task<RaftNode> StartAsync(NodeId id, ClusterConfiguration configuration, IRaftStorage? storage = null, int seed = 1)
     {
         var node = (RaftNode)await new RaftNodeBuilder(Cluster)
@@ -72,7 +78,7 @@ internal sealed class NodeTestKit : IAsyncDisposable
         for (var i = 0; i < 500 && idleRounds < 2; i++)
         {
             await Task.Delay(1, TestContext.Current.CancellationToken);
-            idleRounds = Nodes.All(n => n.IsIdle) ? idleRounds + 1 : 0;
+            idleRounds = Nodes.All(n => n.IsIdle) && IdleChecks.All(check => check()) ? idleRounds + 1 : 0;
         }
     }
 
