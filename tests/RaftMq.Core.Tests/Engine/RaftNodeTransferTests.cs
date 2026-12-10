@@ -39,8 +39,15 @@ public sealed class RaftNodeTransferTests
         await using var kit = new NodeTestKit();
         var leader = await StartClusterAsync(kit, seed: 4);
 
+        // The followers hear nothing until the proposal is waiting, so that the transfer cannot
+        // finish (and the new leader become known) before the leader takes the proposal.
+        var followers = kit.Nodes.Where(n => n != leader).Select(n => n.Id).ToList();
+        followers.ForEach(kit.Hub.PauseNode);
         var transfer = leader.TransferLeadershipAsync(cancellationToken: TestContext.Current.CancellationToken);
         var proposal = leader.ProposeAsync(KeyValueStateMachine.SetCommand("k", "v"u8), TestContext.Current.CancellationToken);
+        await kit.SettleAsync();
+        proposal.IsCompleted.Should().BeFalse("the proposal waits for the transfer");
+        followers.ForEach(kit.Hub.ResumeNode);
         await kit.RunUntilAsync(() => proposal.IsCompleted, Timing.ElectionTimeoutMin, "the paused proposal ends with the transfer");
 
         (await transfer).Should().BeTrue();
