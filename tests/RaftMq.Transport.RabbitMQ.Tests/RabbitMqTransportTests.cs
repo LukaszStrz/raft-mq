@@ -103,6 +103,7 @@ public sealed class RabbitMqTransportTests : IAsyncLifetime
         await Task.Delay(300, Ct);
         received.Should().ContainSingle().Which.Should().Equal(Encoding.UTF8.GetBytes("fits"));
         transport.State.Should().Be(TransportState.Connected);
+        transport.DroppedMessageCount.Should().Be(2);
     }
 
     [Fact]
@@ -137,6 +138,148 @@ public sealed class RabbitMqTransportTests : IAsyncLifetime
 
         await WaitUntilAsync(() => !received.IsEmpty);
         received.Should().ContainSingle().Which.Should().Equal(1);
+    }
+
+    // Reconnecting, with the management API breaking the connection from outside.
+
+    [Fact]
+    public async Task Sends_while_reconnecting_are_dropped_and_counted()
+    {
+        var cluster = NewClusterName();
+        var transport = Track(new RabbitMqTransport(SlowReconnect()));
+        var self = NodeId.New();
+        await transport.StartAsync(new TransportContext(cluster, self, NoOp), Ct);
+
+        await ForceCloseAsync(cluster, self);
+        await WaitUntilAsync(() => transport.State == TransportState.Reconnecting);
+
+        var stopwatch = Stopwatch.StartNew();
+        await transport.SendAsync(NodeId.New(), new byte[1], Ct);
+        await transport.BroadcastAsync(new byte[1], Ct);
+
+        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1), "a send never waits for the broker");
+        transport.DroppedMessageCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Dispose_while_reconnecting_stops_and_frees_the_node_id()
+    {
+        var cluster = NewClusterName();
+        var states = new ConcurrentQueue<TransportState>();
+        var transport = new RabbitMqTransport(SlowReconnect());
+        transport.StateChanged += (_, s) => states.Enqueue(s);
+        var self = NodeId.New();
+        await transport.StartAsync(new TransportContext(cluster, self, NoOp), Ct);
+        await ForceCloseAsync(cluster, self);
+        await WaitUntilAsync(() => states.Contains(TransportState.Reconnecting));
+
+        await transport.DisposeAsync();
+        await Task.Delay(TimeSpan.FromSeconds(2.5), Ct);
+
+        states.Should().Equal(TransportState.Connected, TransportState.Reconnecting, TransportState.Faulted);
+        transport.State.Should().Be(TransportState.Faulted);
+        var restarted = Track(new RabbitMqTransport(RabbitMqTestBroker.Options()));
+        await restarted.StartAsync(new TransportContext(cluster, self, NoOp), Ct);
+    }
+
+    [Fact]
+    public async Task Reconnect_waits_while_another_process_holds_the_node_id()
+    {
+        var cluster = NewClusterName();
+        var self = NodeId.New();
+        var originalReceived = new ConcurrentQueue<byte[]>();
+        var original = Track(new RabbitMqTransport(new RabbitMqTransportOptions
+        {
+            ConnectionString = RabbitMqTestBroker.ConnectionString,
+            ReconnectInitialDelay = TimeSpan.FromSeconds(1),
+            ReconnectMaxDelay = TimeSpan.FromMilliseconds(1500),
+        }));
+        await original.StartAsync(new TransportContext(cluster, self, m => Collect(originalReceived, m)), Ct);
+        var sender = Track(new RabbitMqTransport(RabbitMqTestBroker.Options()));
+        await sender.StartAsync(new TransportContext(cluster, NodeId.New(), NoOp), Ct);
+
+        // While the original transport waits to reconnect, another process takes the node id.
+        await ForceCloseAsync(cluster, self);
+        var impostorReceived = new ConcurrentQueue<byte[]>();
+        var impostor = new RabbitMqTransport(RabbitMqTestBroker.Options());
+        await StartWithRetryAsync(impostor, new TransportContext(cluster, self, m => Collect(impostorReceived, m)));
+
+        // The original keeps failing to declare the inbox and never takes the impostor's traffic.
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        original.State.Should().Be(TransportState.Reconnecting);
+        await sender.SendAsync(self, Encoding.UTF8.GetBytes("to-impostor"), Ct);
+        await WaitUntilAsync(() => !impostorReceived.IsEmpty);
+        originalReceived.Should().BeEmpty();
+
+        // Once the node id is free, the original reconnects and gets the node's traffic again.
+        await impostor.DisposeAsync();
+        await WaitUntilAsync(() => original.State == TransportState.Connected);
+        await sender.SendAsync(self, Encoding.UTF8.GetBytes("to-original"), Ct);
+        await WaitUntilAsync(() => !originalReceived.IsEmpty);
+        originalReceived.Should().ContainSingle().Which.Should().Equal(Encoding.UTF8.GetBytes("to-original"));
+    }
+
+    [Fact]
+    public async Task Dispose_from_a_StateChanged_handler_does_not_deadlock()
+    {
+        var cluster = NewClusterName();
+        var transport = new RabbitMqTransport(FastReconnect());
+        using var disposed = new SemaphoreSlim(0);
+        transport.StateChanged += (_, s) =>
+        {
+            if (s == TransportState.Reconnecting)
+            {
+                // A blocking dispose on the thread that raises the event.
+#pragma warning disable VSTHRD002 // The test is about exactly this blocking call.
+                transport.DisposeAsync().AsTask().GetAwaiter().GetResult();
+#pragma warning restore VSTHRD002
+                disposed.Release();
+            }
+        };
+        var self = NodeId.New();
+        await transport.StartAsync(new TransportContext(cluster, self, NoOp), Ct);
+
+        await ForceCloseAsync(cluster, self);
+
+        (await disposed.WaitAsync(TimeSpan.FromSeconds(10), Ct)).Should().BeTrue();
+        transport.State.Should().Be(TransportState.Faulted);
+    }
+
+    private static RabbitMqTransportOptions FastReconnect() => new()
+    {
+        ConnectionString = RabbitMqTestBroker.ConnectionString,
+        ReconnectInitialDelay = TimeSpan.FromMilliseconds(50),
+        ReconnectMaxDelay = TimeSpan.FromMilliseconds(200),
+    };
+
+    // The first attempt comes 1 to 2 seconds after the loss, long enough to act while reconnecting.
+    private static RabbitMqTransportOptions SlowReconnect() => new()
+    {
+        ConnectionString = RabbitMqTestBroker.ConnectionString,
+        ReconnectInitialDelay = TimeSpan.FromSeconds(2),
+        ReconnectMaxDelay = TimeSpan.FromSeconds(2),
+    };
+
+    private static async Task ForceCloseAsync(string cluster, NodeId node) =>
+        (await RabbitMqManagementApi.CloseConnectionsAsync(cluster, node, Ct)).Should().BeTrue("the broker should list the node's connection");
+
+    private async Task StartWithRetryAsync(RabbitMqTransport transport, TransportContext context)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                await transport.StartAsync(context, Ct);
+                _transports.Add(transport);
+                return;
+            }
+            catch (InvalidOperationException) when (stopwatch.Elapsed < TimeSpan.FromSeconds(1))
+            {
+                // The broker has not deleted the old connection's inbox yet.
+                await Task.Delay(20, Ct);
+            }
+        }
     }
 
     private static string NewClusterName() => "rabbitmq-tests-" + Guid.NewGuid().ToString("N");

@@ -30,7 +30,8 @@ jobs:
         include:
           - platform: linux
             os: ubuntu-latest
-            rabbitmq-image: rabbitmq:4
+            # The management plugin lets the reconnect tests force-close a connection.
+            rabbitmq-image: rabbitmq:4-management
           # Service containers need a Linux runner. An empty image skips the service.
           - platform: windows
             os: windows-latest
@@ -42,6 +43,7 @@ jobs:
         image: ${{ matrix.rabbitmq-image }}
         ports:
           - 5672:5672
+          - 15672:15672
         options: >-
           --health-cmd "rabbitmq-diagnostics -q ping"
           --health-interval 5s
@@ -79,6 +81,7 @@ jobs:
         if: matrix.platform == 'linux'
         env:
           RAFTMQ_RABBITMQ_URI: amqp://guest:guest@localhost:5672
+          RAFTMQ_RABBITMQ_MANAGEMENT_URI: http://guest:guest@localhost:15672
         run: >
           dotnet test --project tests/RaftMq.Transport.RabbitMQ.Tests
           --configuration Release --no-build
