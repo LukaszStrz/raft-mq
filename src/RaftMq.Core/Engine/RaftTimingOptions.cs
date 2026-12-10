@@ -38,8 +38,18 @@ internal sealed record RaftTimingOptions
     public TimeSpan ClientSessionTimeout { get; init; } = TimeSpan.FromHours(1);
 
     /// <summary>
+    /// Gets how long after a proposal's last attempt ended with an unknown outcome the caller may
+    /// still retry it with the same <see cref="ProposalId"/>. Once it passes, the proposal is
+    /// settled: its client's floor moves past it, so a late copy of it is skipped. Must be shorter
+    /// than <see cref="ClientSessionTimeout"/>, so that a retry within the window always finds its
+    /// session.
+    /// </summary>
+    public TimeSpan ProposalRetryWindow { get; init; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>
     /// Throws if the timing cannot work: a non-positive value, an empty-or-inverted election range,
-    /// a heartbeat interval not shorter than the shortest election timeout, or a non-positive
+    /// a heartbeat interval not shorter than the shortest election timeout, a non-positive client
+    /// session timeout, or a proposal retry window that is not positive and shorter than the
     /// client session timeout.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">A value is out of range.</exception>
@@ -51,5 +61,7 @@ internal sealed record RaftTimingOptions
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(HeartbeatInterval, ElectionTimeoutMin, nameof(HeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DiscoveryHeartbeatInterval, TimeSpan.Zero, nameof(DiscoveryHeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ClientSessionTimeout, TimeSpan.Zero, nameof(ClientSessionTimeout));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ProposalRetryWindow, TimeSpan.Zero, nameof(ProposalRetryWindow));
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(ProposalRetryWindow, ClientSessionTimeout, nameof(ProposalRetryWindow));
     }
 }

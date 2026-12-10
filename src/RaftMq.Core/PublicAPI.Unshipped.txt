@@ -727,3 +727,4 @@ RaftMq.Discovery.DiscoveryObserver.Nodes.get -> System.Collections.Generic.IRead
 RaftMq.IRaftNode.DiscoveredNodes.get -> System.Collections.Generic.IReadOnlyList<RaftMq.Discovery.DiscoveredNode!>!
 RaftMq.RaftNodeBuilder.WithMetadata(string! key, string! value) -> RaftMq.RaftNodeBuilder!
 static RaftMq.Discovery.DiscoveryObserver.StartAsync(string! clusterName, RaftMq.Transport.ITransport! transport, System.TimeProvider? timeProvider = null, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<RaftMq.Discovery.DiscoveryObserver!>!
+RaftMq.IRaftNode.ProposeAsync(System.ReadOnlyMemory<byte> command, RaftMq.ProposalId proposalId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<System.ReadOnlyMemory<byte>>!

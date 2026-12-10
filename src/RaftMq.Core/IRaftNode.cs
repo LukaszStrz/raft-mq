@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using RaftMq.Discovery;
 
 namespace RaftMq;
@@ -9,7 +10,7 @@ namespace RaftMq;
 /// The properties read the node's latest published state. They are safe to read from any thread,
 /// and may already be stale when the caller looks at them. The events are raised on the thread
 /// pool, one at a time and in the order the changes happened, never from the node's event loop,
-/// so a handler may block or wait on <see cref="ProposeAsync"/>; it delays only later events.
+/// so a handler may block or wait on <see cref="ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>; it delays only later events.
 /// Disposing the node stops it at once,
 /// without leaving the cluster, as if the process had stopped; it also disposes the node's
 /// transport and storage.
@@ -72,13 +73,56 @@ public interface IRaftNode : IAsyncDisposable
     /// The wait was cancelled, the node lost leadership or stopped before the command was applied,
     /// or a forwarded command got no answer from its leader (the leader changed, rejected it, or did
     /// not answer within two maximum election timeouts): the command may or may not be applied.
+    /// The exception's <see cref="ProposalOutcomeUnknownException.ProposalId"/> names the proposal;
+    /// retrying with it through <see cref="ProposeAsync(ReadOnlyMemory{byte}, ProposalId, CancellationToken)"/>
+    /// within the proposal retry window (1 minute) never applies the command twice.
     /// </exception>
     /// <exception cref="RemoteApplyException">The command was forwarded, and the leader's <see cref="IStateMachine.ApplyAsync"/> threw for it.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call; nothing was proposed.</exception>
     /// <exception cref="ObjectDisposedException">The node is disposed.</exception>
     /// <exception cref="InvalidOperationException">The node stopped after a failure.</exception>
     /// <remarks>On the leader, any exception <see cref="IStateMachine.ApplyAsync"/> threw for the command is thrown as is.</remarks>
+    [SuppressMessage("ApiDesign", "RS0027:API with optional parameter(s) should have the most parameters amongst its public overloads", Justification = "The retry overload needs an id the caller only has after a failed call; the common call stays ProposeAsync(command).")]
     Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Retries a proposal whose outcome is unknown, with the same id: the command is applied at most
+    /// once, however many attempts reach the leader. If an earlier attempt was already applied, the
+    /// call returns that attempt's result (or throws its exception) without applying again.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Take <paramref name="proposalId"/> from the <see cref="ProposalOutcomeUnknownException"/> that
+    /// an earlier call on this node threw, and pass the same command. A retry is safe until the
+    /// proposal is <em>settled</em>: once an attempt returned its outcome, or once the proposal
+    /// retry window (1 minute) passed after its last attempt ended. After that the node tells the
+    /// cluster that the proposal is settled, and a late copy of it is skipped instead of applied.
+    /// </para>
+    /// <para>
+    /// Ids belong to the node that issued them, for as long as it runs: a restarted node starts a
+    /// new client with a fresh id, so ids from before the restart cannot be retried on it.
+    /// </para>
+    /// </remarks>
+    /// <param name="command">The command of the earlier call. It is copied before the method returns.</param>
+    /// <param name="proposalId">The id of the earlier call, from its <see cref="ProposalOutcomeUnknownException"/>.</param>
+    /// <param name="cancellationToken">Stops waiting for the result. The command may still be applied.</param>
+    /// <returns>The result <see cref="IStateMachine.ApplyAsync"/> returned for the command.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="proposalId"/> was not issued by this node since it started, or
+    /// <paramref name="command"/> is too large to replicate.
+    /// </exception>
+    /// <exception cref="ProposalOutcomeUnknownException">
+    /// As for <see cref="ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>; the exception carries
+    /// <paramref name="proposalId"/>, and the caller may retry again. If the proposal is already
+    /// settled, the exception's <see cref="ProposalOutcomeUnknownException.ProposalId"/> is
+    /// <see langword="null"/>: retrying is no longer safe, and the outcome stays unknown.
+    /// </exception>
+    /// <exception cref="NotLeaderException">As for <see cref="ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>.</exception>
+    /// <exception cref="RemoteApplyException">As for <see cref="ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call; nothing was proposed.</exception>
+    /// <exception cref="ObjectDisposedException">The node is disposed.</exception>
+    /// <exception cref="InvalidOperationException">The node stopped after a failure.</exception>
+    Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, ProposalId proposalId, CancellationToken cancellationToken);
 
     /// <summary>
     /// Waits until this node's state machine reflects every command committed before the call, so

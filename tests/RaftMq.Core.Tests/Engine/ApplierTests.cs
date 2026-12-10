@@ -6,7 +6,7 @@ using static RaftMq.Tests.Engine.EngineTestKit;
 namespace RaftMq.Tests.Engine;
 
 /// <summary>
-/// The applier loop, <see cref="IRaftNode.ProposeAsync"/>, events and status: the acceptance
+/// The applier loop, <see cref="IRaftNode.ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>, events and status: the acceptance
 /// criteria of T12.
 /// </summary>
 public sealed class ApplierTests

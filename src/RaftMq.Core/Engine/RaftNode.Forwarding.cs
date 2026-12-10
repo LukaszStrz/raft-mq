@@ -15,8 +15,8 @@ namespace RaftMq.Engine;
 /// outcome as unknown, since the forward or its answer may be lost, or still be applied.
 /// </para>
 /// <para>
-/// Every proposal gets a <see cref="ProposalId"/> and the client's floor from the node's
-/// <see cref="ProposalClient"/>. The leader appends every forward it receives, duplicates too:
+/// Every proposal carries the <see cref="ProposalId"/> and the client's floor that the node's
+/// <see cref="ProposalClient"/> gave its attempt. The leader appends every forward it receives, duplicates too:
 /// replicated client sessions skip a copy when it applies, and answer it with the outcome of the
 /// first apply.
 /// </para>
@@ -33,14 +33,14 @@ internal sealed partial class RaftNode
 
     private async ValueTask ForwardAsync(ProposeRequest request, NodeId leader, CancellationToken ct)
     {
-        // A forwarded proposal that waited out a leadership transfer here keeps its own id.
-        var header = request.Header ?? _client.Next(request.Completion.Task);
+        var header = request.Header;
         var id = header.Id;
-        if (_forwards.ContainsKey(id))
+        if (_forwards.TryGetValue(id, out var waiting))
         {
-            // A second copy of a forwarded proposal, both paused by a transfer: the first copy
-            // carries it on, and this one's outcome stays unknown.
-            request.Completion.TrySetException(new ProposalOutcomeUnknownException(id));
+            // A retry of a proposal whose forward still waits for its answer, or a second copy of a
+            // forwarded proposal, both paused by a transfer: the forward in flight carries it, and
+            // this copy gets the same outcome.
+            Mirror(waiting.Completion.Task, request.Completion);
             return;
         }
 
@@ -195,6 +195,25 @@ internal sealed partial class RaftNode
                 "The leader the command was forwarded to is no longer the known leader: it may or may not be applied."));
         }
     }
+
+    private static void Mirror(Task<ReadOnlyMemory<byte>> source, TaskCompletionSource<ReadOnlyMemory<byte>> target) =>
+        _ = source.ContinueWith(
+            static (outcome, state) =>
+            {
+                var copy = (TaskCompletionSource<ReadOnlyMemory<byte>>)state!;
+                if (outcome.IsCompletedSuccessfully)
+                {
+                    copy.TrySetResult(outcome.Result);
+                }
+                else
+                {
+                    copy.TrySetException(outcome.Exception!.InnerExceptions);
+                }
+            },
+            target,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
     private sealed record PendingForward(NodeId Leader, TaskCompletionSource<ReadOnlyMemory<byte>> Completion, CancellationTokenSource Expiry);
 

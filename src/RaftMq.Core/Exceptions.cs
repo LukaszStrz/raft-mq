@@ -104,7 +104,9 @@ public sealed class ProposalOutcomeUnknownException : Exception
     }
 
     /// <summary>
-    /// Gets the proposal whose outcome is unknown, if known.
+    /// Gets the proposal whose outcome is unknown. <see cref="IRaftNode.ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>
+    /// always sets it, so the caller can retry with it; it is <see langword="null"/> when a retry
+    /// found the proposal already settled, and retrying is no longer safe.
     /// </summary>
     public ProposalId? ProposalId { get; }
 

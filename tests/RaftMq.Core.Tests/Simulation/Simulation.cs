@@ -173,11 +173,6 @@ internal sealed class Simulation : IDisposable
     private void Chaos()
     {
         var up = Nodes.Where(n => n.IsUp).ToList();
-        foreach (var client in _clients)
-        {
-            client.GiveUp(Now - Options.RetryWindow);
-        }
-
         if (up.Count > 0 && _random.NextDouble() < 0.2)
         {
             Propose(up[_random.Next(up.Count)]);
@@ -258,21 +253,25 @@ internal sealed class Simulation : IDisposable
         }
 
         var client = _clients[_random.Next(_clients.Count)];
-        if (client.Recent(Now - Options.RetryWindow) is { Count: > 0 } recent && _random.NextDouble() < 0.3)
+        if (client.Retryable() is { Count: > 0 } retryable && _random.NextDouble() < 0.3)
         {
-            var (sequence, command) = recent[_random.Next(recent.Count)];
-            _retries++;
-            return node.Propose(new ProposalHeader(new ProposalId(client.Id, sequence), client.AckedUpTo), command, Now);
+            var (id, command) = retryable[_random.Next(retryable.Count)];
+            if (client.Retry(id) is { } header)
+            {
+                _retries++;
+                return node.Propose(header, command, Now);
+            }
         }
 
         var payload = Encoding.UTF8.GetBytes($"command {_proposals + 1} via {node.Id}");
         _proposals++;
-        return node.Propose(client.Next(payload, Now), payload, Now);
+        return node.Propose(client.Next(payload), payload, Now);
     }
 
     private void AddClient()
     {
-        var client = new SimClient(new Guid(_random.NextInt64().ToString("x16", CultureInfo.InvariantCulture) + _random.NextInt64().ToString("x16", CultureInfo.InvariantCulture)));
+        var id = new Guid(_random.NextInt64().ToString("x16", CultureInfo.InvariantCulture) + _random.NextInt64().ToString("x16", CultureInfo.InvariantCulture));
+        var client = new SimClient(id, Options.Timing.ProposalRetryWindow, _time);
         _clients.Add(client);
         _allClients.Add(client.Id, client);
     }
