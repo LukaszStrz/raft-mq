@@ -60,7 +60,11 @@ internal sealed class SimNode : IDisposable
         Id = id;
     }
 
-    public NodeId Id { get; }
+    /// <summary>
+    /// Gets the node's id. A node that was removed from the cluster wipes its disk and starts again
+    /// under a new id.
+    /// </summary>
+    public NodeId Id { get; private set; }
 
     public RaftStateMachine? Machine { get; private set; }
 
@@ -185,6 +189,28 @@ internal sealed class SimNode : IDisposable
         {
             Handle(Machine.Step(Tick.Instance, now), now);
         }
+
+        if (Machine.IsRemoved)
+        {
+            Rejoin(now);
+        }
+    }
+
+    /// <summary>
+    /// After the node learned of its removal: wipes its disk, as <see cref="RaftNode"/> does, and
+    /// starts again at once as a new node that is not a member, under a new id.
+    /// </summary>
+    private void Rejoin(DateTimeOffset now)
+    {
+        var old = Id;
+        Crash();
+        Sync(_disk.WipeAsync());
+        _durableTerms.Clear();
+        _diskSnapshot = null;
+        Id = _simulation.NewNodeId();
+        _simulation.Trace($"{old} was removed: it wiped its disk and starts again as {Id}");
+        _simulation.Checker.OnWiped();
+        Start(now, _simulation.NewRandom());
     }
 
     /// <summary>
@@ -256,7 +282,7 @@ internal sealed class SimNode : IDisposable
     {
         var envelope = JsonMessageSerializer.Default.Deserialize(message.Payload);
         if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or TimeoutNow or ReadIndex or ReadIndexResult
-            or InstallSnapshot or InstallSnapshotResult)
+            or InstallSnapshot or InstallSnapshotResult or Removed)
         {
             _inbox.Enqueue(envelope);
         }
@@ -272,6 +298,7 @@ internal sealed class SimNode : IDisposable
         }
 
         var machine = Machine!;
+        _simulation.Checker.OnStep(this, result);
         if (result.Log is { } log)
         {
             _simulation.Checker.OnAppended(this, log);

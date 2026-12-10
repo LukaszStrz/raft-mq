@@ -67,7 +67,7 @@ public sealed class RaftStateMachineMembershipTests
 
         node.Step(new ChangeMembership(C, MembershipAction.Remove), now);
         node.LastMembershipOutcome.Should().Be(MembershipOutcome.Accepted);
-        node.Configuration.Should().Be(new ClusterConfiguration([A, B], [D], []));
+        node.Configuration.Should().Be(new ClusterConfiguration([A, B], [D], [C]));
     }
 
     [Fact]
@@ -176,7 +176,7 @@ public sealed class RaftStateMachineMembershipTests
 
         node.Step(new ChangeMembership(C, MembershipAction.Remove), now);
 
-        node.Configuration.Should().Be(new ClusterConfiguration([A, B], [], []));
+        node.Configuration.Should().Be(new ClusterConfiguration([A, B], [], [C]));
         node.ProgressOf(C).Should().BeNull();
         node.Step(new LogPersisted(node.Log.LastIndex, node.Log.LastTerm), now);
         node.Step(Ack(C, 1, node.Log.LastIndex), now);
@@ -203,9 +203,10 @@ public sealed class RaftStateMachineMembershipTests
         node.Role.Should().Be(RaftRole.Follower);
         result.StatusChanged.Should().NotBeNull();
 
-        // Not a voter: its election timer starts nothing.
-        node.Step(Tick.Instance, node.NextDeadline).Messages.Should().BeEmpty();
-        node.Role.Should().Be(RaftRole.Follower);
+        // Its removal committed: it is removed for good, and its election timer never fires.
+        node.IsRemoved.Should().BeTrue();
+        result.Removed.Should().BeTrue();
+        node.NextDeadline.Should().Be(DateTimeOffset.MaxValue);
     }
 
     [Fact]
@@ -213,7 +214,7 @@ public sealed class RaftStateMachineMembershipTests
     {
         // A, leader of A and B, removed itself and stepped down before B got the entry. B cannot
         // win without A's vote, which A's longer log refuses, so A must campaign among B.
-        var onlyB = new ClusterConfiguration([B], [], []);
+        var onlyB = new ClusterConfiguration([B], [], [A]);
         var node = Create(A, new ClusterConfiguration([A, B], [], []), State(1, lastLogIndex: 2, lastLogTerm: 1), log: [Entry(1, 1), ConfigurationEntry(2, 1, onlyB)]);
         node.Configuration.Should().Be(onlyB);
         node.Role.Should().Be(RaftRole.Follower);
@@ -231,7 +232,7 @@ public sealed class RaftStateMachineMembershipTests
         node.Step(Ack(B, 2, node.Log.LastIndex), now);
         node.CommitIndex.Should().Be(node.Log.LastIndex);
         node.Role.Should().Be(RaftRole.Follower);
-        node.Step(Tick.Instance, node.NextDeadline).Messages.Should().BeEmpty();
+        node.IsRemoved.Should().BeTrue();
     }
 
     [Fact]
@@ -312,26 +313,4 @@ public sealed class RaftStateMachineMembershipTests
         node.Configuration.Should().Be(later);
         node.CommittedConfiguration.Should().Be(later);
     }
-
-    private static (RaftStateMachine Node, DateTimeOffset Now) CommittedLeader()
-    {
-        var (node, now) = Leader();
-        Commit(node, now);
-        node.CommitIndex.Should().Be(1);
-        return (node, now);
-    }
-
-    /// <summary>
-    /// Makes the leader's log durable and has B acknowledge all of it, which commits it in any
-    /// configuration where A and B are a majority.
-    /// </summary>
-    private static void Commit(RaftStateMachine node, DateTimeOffset now)
-    {
-        node.Step(new LogPersisted(node.Log.LastIndex, node.Log.LastTerm), now);
-        node.Step(Ack(B, node.CurrentTerm, node.Log.LastIndex), now);
-        node.CommitIndex.Should().Be(node.Log.LastIndex);
-    }
-
-    private static LogEntry ConfigurationEntry(long index, long term, ClusterConfiguration configuration) =>
-        new(index, term, LogEntryKind.Configuration, T0, ConfigurationPayload.Encode(configuration));
 }

@@ -167,6 +167,7 @@ internal sealed partial class RaftNode : IRaftNode
             error => Enqueue(new ApplierFailed(error)));
         _dispatcher = new EventDispatcher(settings.LoggerFactory.CreateLogger<EventDispatcher>());
         _writer = new StorageWriter(settings.Storage, OnWriteCompleted, _snapshots);
+        _tombstones = machine.CommittedConfiguration.Tombstones;
         _timer = _time.CreateTimer(static state => ((RaftNode)state!).Post(Tick.Instance), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _discovery = new DiscoveryTable(_time, settings.LoggerFactory.CreateLogger("RaftMq.Discovery"));
         _discoveryInterval = settings.Timing.DiscoveryHeartbeatInterval;
@@ -298,6 +299,11 @@ internal sealed partial class RaftNode : IRaftNode
         if (cancellationToken.IsCancellationRequested)
         {
             return Task.FromCanceled<ReadOnlyMemory<byte>>(cancellationToken);
+        }
+
+        if (IsRemoved)
+        {
+            return Task.FromException<ReadOnlyMemory<byte>>(Stopped());
         }
 
         if (Volatile.Read(ref _status).Status is { Role: not RaftRole.Leader } status
@@ -594,6 +600,7 @@ internal sealed partial class RaftNode : IRaftNode
             if (envelope.IsBroadcast)
             {
                 ObserveDiscovery(envelope);
+                AnswerIfTombstoned(envelope);
             }
 
             return default;
@@ -601,7 +608,8 @@ internal sealed partial class RaftNode : IRaftNode
 
         if (envelope.Body is not (RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult
             or TimeoutNow or ForwardProposal or ForwardProposalResult or ReadIndex or ReadIndexResult
-            or InstallSnapshot or InstallSnapshotResult))
+            or InstallSnapshot or InstallSnapshotResult or Removed)
+            || (envelope.Body is Removed && envelope.IsBroadcast))
         {
             return default;
         }
@@ -643,10 +651,10 @@ internal sealed partial class RaftNode : IRaftNode
         try
         {
             ScheduleTick();
-            while (await reader.WaitToReadAsync(ct).ConfigureAwait(false))
+            while (!_machine.IsRemoved && await reader.WaitToReadAsync(ct).ConfigureAwait(false))
             {
                 Volatile.Write(ref _busy, 1);
-                while (reader.TryRead(out var item))
+                while (!_machine.IsRemoved && reader.TryRead(out var item))
                 {
                     Interlocked.Decrement(ref _pendingEvents);
                     await HandleAsync(item, ct).ConfigureAwait(false);
@@ -654,6 +662,11 @@ internal sealed partial class RaftNode : IRaftNode
 
                 ScheduleTick();
                 Volatile.Write(ref _busy, 0);
+            }
+
+            if (_machine.IsRemoved)
+            {
+                await StopRemovedAsync().ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -711,6 +724,9 @@ internal sealed partial class RaftNode : IRaftNode
                 break;
             case ForwardExpired expired:
                 ExpireForward(expired.Id);
+                break;
+            case AnswerRemoved answer:
+                await AnswerRemovedAsync(answer.Node, ct).ConfigureAwait(false);
                 break;
             case WriteCompleted { Error: { } error }:
                 throw new InvalidOperationException("A storage write failed, so the node stopped.", error);
@@ -900,6 +916,11 @@ internal sealed partial class RaftNode : IRaftNode
                     completion.TrySetException(NotLeader(_machine.Leader));
                 }
             }
+        }
+
+        if (result.CommitIndex is not null || result.InstallSnapshot is not null)
+        {
+            Volatile.Write(ref _tombstones, _machine.CommittedConfiguration.Tombstones);
         }
 
         if (result.CommitIndex is { } commit)
@@ -1129,10 +1150,17 @@ internal sealed partial class RaftNode : IRaftNode
 
     private Exception Stopped() => Volatile.Read(ref _disposed) != 0
         ? new ObjectDisposedException(nameof(RaftNode))
-        : new InvalidOperationException("The node stopped after a failure.");
+        : Volatile.Read(ref _removed) != 0
+            ? new InvalidOperationException(RemovedMessage)
+            : new InvalidOperationException("The node stopped after a failure.");
 
     private void ScheduleTick()
     {
+        if (_machine.IsRemoved)
+        {
+            return;
+        }
+
         var due = _machine.NextDeadline - _time.GetUtcNow();
         if (due <= TimeSpan.Zero)
         {

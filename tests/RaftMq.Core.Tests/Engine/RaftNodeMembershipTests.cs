@@ -121,7 +121,7 @@ public sealed class RaftNodeMembershipTests
         await remove.Invoking(t => t).Should().ThrowAsync<NotLeaderException>();
     }
 
-    private static async Task<(RaftNode Leader, Dictionary<NodeId, GatedStorage> Storages)> StartClusterAsync(NodeTestKit kit, int seed)
+    internal static async Task<(RaftNode Leader, Dictionary<NodeId, GatedStorage> Storages)> StartClusterAsync(NodeTestKit kit, int seed)
     {
         var storages = new Dictionary<NodeId, GatedStorage>();
         foreach (var (id, i) in new[] { A, B, C }.Select((id, i) => (id, i)))

@@ -206,7 +206,9 @@ public interface IRaftNode : IAsyncDisposable
     /// <remarks>
     /// The call is idempotent, so it is safe to call again after any failure. The leader may
     /// remove itself: it keeps leading until the change commits, then steps down so that the
-    /// remaining voters elect a new leader.
+    /// remaining voters elect a new leader. The removed id is tombstoned and can never be added
+    /// back. Once the change commits, the removed node is told: it wipes its storage and stops, and
+    /// rejoins only as a new node with a new id.
     /// </remarks>
     /// <param name="node">The node to remove.</param>
     /// <param name="cancellationToken">Stops waiting. The change goes on.</param>

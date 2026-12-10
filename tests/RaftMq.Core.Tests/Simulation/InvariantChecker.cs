@@ -22,6 +22,7 @@ internal sealed class InvariantChecker(Simulation simulation)
     public const string SnapshotSafety = "Snapshots hold committed entries";
     public const string ChunkSize = "Chunks within SnapshotChunkBytes";
     public const string OneChangeAtATime = "One membership change at a time";
+    public const string RemovedStayOut = "Removed nodes stay out";
 
     private readonly Dictionary<long, NodeId> _leaders = [];
     private readonly Dictionary<(long Index, long Term), (long PreviousTerm, LogEntry Entry)> _entries = [];
@@ -60,6 +61,8 @@ internal sealed class InvariantChecker(Simulation simulation)
     public int ChunksSent { get; private set; }
 
     public int CommittedCount => _committed.Count;
+
+    public int Wipes { get; private set; }
 
     public long? CommittedTermAt(long index) => _committed.TryGetValue(index, out var c) ? c.Term : null;
 
@@ -217,6 +220,29 @@ internal sealed class InvariantChecker(Simulation simulation)
     }
 
     /// <summary>
+    /// A removed node can never disrupt the cluster again (dissertation §4.2.3): no node votes for
+    /// an id that its committed configuration tombstones, or takes one as a new leader.
+    /// </summary>
+    public void OnStep(SimNode node, StepResult result)
+    {
+        var committed = node.Machine!.CommittedConfiguration;
+        if (result.Persist is { VotedFor: { } vote } && vote != node.Id && committed.IsTombstoned(vote))
+        {
+            simulation.Fail(RemovedStayOut, $"{node.Id} voted in term {result.Persist.Value.Term} for {vote}, whose removal it knows to be committed.");
+        }
+
+        if (result.StatusChanged is { Leader: { } leader } && leader != node.Id && committed.IsTombstoned(leader))
+        {
+            simulation.Fail(RemovedStayOut, $"{node.Id} follows {leader} in term {result.StatusChanged.Value.Term}, whose removal it knows to be committed.");
+        }
+    }
+
+    /// <summary>
+    /// A removed node wiped its disk to start again under a new id.
+    /// </summary>
+    public void OnWiped() => Wipes++;
+
+    /// <summary>
     /// A follower installs a snapshot from the leader: it must end at a committed entry.
     /// </summary>
     public void OnSnapshotInstalled(SimNode node, RaftMq.Storage.SnapshotMetadata snapshot)
@@ -357,15 +383,24 @@ internal sealed class InvariantChecker(Simulation simulation)
         }
     }
 
+    /// <summary>
+    /// Checks that a majority of the voters that committed the entry store it durably, or else a
+    /// majority of the voters that committed the latest committed entry: a removed node wipes its
+    /// disk, and then only the later majorities still hold the earlier entries.
+    /// </summary>
     private void CheckStoredByMajority(long index, long term, string when)
     {
         var voters = _committedBy[index];
-        var holders = simulation.Nodes.Count(n => voters.Contains(n.Id) && n.DurableTermAt(index) == term);
-        if (holders < (voters.Count / 2) + 1)
+        var holders = HoldersAmong(voters, index, term);
+        if (holders < (voters.Count / 2) + 1
+            && HoldersAmong(_committedBy[_highestCommitted], index, term) < (_committedBy[_highestCommitted].Count / 2) + 1)
         {
             simulation.Fail(
                 CommittedNeverLost,
                 $"Entry {index} of term {term} is committed, but only {holders} of the {voters.Count} voters that committed it store it durably ({when}).");
         }
     }
+
+    private int HoldersAmong(IReadOnlyCollection<NodeId> voters, long index, long term) =>
+        simulation.Nodes.Count(n => voters.Contains(n.Id) && n.DurableTermAt(index) == term);
 }

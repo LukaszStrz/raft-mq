@@ -12,7 +12,8 @@ namespace RaftMq.Tests.Simulation;
 /// message loss, delay, duplication and reordering, partitions, slow disks, crashes, restarts and
 /// read barriers on random nodes, with snapshots, log compaction and snapshot transfers. Leaders
 /// add nodes that are not members (as learners, promoted once caught up) and remove members, the
-/// leader itself included, one change at a time. Simulated clients retry proposals with the same id, possibly through another
+/// leader itself included, one change at a time; a removed node, often down when its removal
+/// commits, learns of it when it comes back, wipes its disk and starts again under a new id. Simulated clients retry proposals with the same id, possibly through another
 /// leader, as a duplicated or reordered forward or a caller's retry would, give up on some, and
 /// come and go so their sessions expire. The
 /// <see cref="InvariantChecker"/> checks the Raft safety properties after every step, and the run
@@ -42,6 +43,7 @@ internal sealed class Simulation : IDisposable
     private int _reads;
     private int _retries;
     private int _membershipChanges;
+    private int _lastNodeId;
     private readonly List<SimClient> _clients = [];
     private readonly Dictionary<Guid, SimClient> _allClients = [];
 
@@ -52,7 +54,7 @@ internal sealed class Simulation : IDisposable
         Hub = new InMemoryTransportHub(InMemoryTransportHub.DefaultMaxMessageSize, InMemoryTransportHub.DefaultInboxCapacity, _time, new Random(_random.Next()));
         var count = options.NodeCount ?? _random.Next(3, 8);
         var spares = options.SpareNodes ?? _random.Next(1, 3);
-        Nodes = [.. Enumerable.Range(1, count + spares).Select(i => new SimNode(this, NodeId.Parse(i.ToString("x32", CultureInfo.InvariantCulture))))];
+        Nodes = [.. Enumerable.Range(1, count + spares).Select(_ => new SimNode(this, NewNodeId()))];
         Configuration = new ClusterConfiguration(Nodes.Take(count).Select(n => n.Id), [], []);
         _maxDiskLatency = TimeSpan.FromMilliseconds(_random.Next(1, 21));
         Checker = new InvariantChecker(this);
@@ -90,7 +92,7 @@ internal sealed class Simulation : IDisposable
         Trace($"{Configuration.Voters.Count} voters and {Nodes.Count - Configuration.Voters.Count} spare nodes, disk latency up to {_maxDiskLatency.TotalMilliseconds} ms, broken rule {Options.BrokenRule}");
         foreach (var node in Nodes)
         {
-            node.Start(Now, new Random(_random.Next()));
+            node.Start(Now, NewRandom());
         }
 
         ChangeFaults();
@@ -102,12 +104,22 @@ internal sealed class Simulation : IDisposable
         }
 
         Recover();
-        return $"seed {Options.Seed}: {Configuration.Voters.Count} voters and {Nodes.Count - Configuration.Voters.Count} spares, {_membershipChanges} membership changes, {Checker.LeadersElected} terms with a leader, "
+        return $"seed {Options.Seed}: {Configuration.Voters.Count} voters and {Nodes.Count - Configuration.Voters.Count} spares, {_membershipChanges} membership changes, {Checker.Wipes} removed nodes wiped, {Checker.LeadersElected} terms with a leader, "
             + $"{Checker.CommittedCount} entries committed of {_proposals} proposed ({_retries} retries, {Checker.Duplicates} skipped, "
             + $"{Checker.Expirations} sessions expired), "
             + $"{Checker.ReadsDone} reads passed and {Checker.ReadsFailed} failed of {_reads}, {_crashes} crashes, {_partitions} partitions, {_transfers} leadership transfers, "
             + $"{Checker.SnapshotsTaken} snapshots taken, {Checker.SnapshotsInstalled} installed from {Checker.ChunksSent} chunks";
     }
+
+    /// <summary>
+    /// Gets an id no node had before: ids come from a counter, so that a seed replays the same run.
+    /// </summary>
+    public NodeId NewNodeId() => NodeId.Parse((++_lastNodeId).ToString("x32", CultureInfo.InvariantCulture));
+
+    /// <summary>
+    /// Gets a source of election timeout jitter for a node that starts.
+    /// </summary>
+    public Random NewRandom() => new(_random.Next());
 
     public TimeSpan DrawDiskLatency() => TimeSpan.FromTicks((long)(_random.NextDouble() * _maxDiskLatency.Ticks));
 
@@ -166,7 +178,7 @@ internal sealed class Simulation : IDisposable
             {
                 Trace($"{node.Id} restarts");
                 node.RestartAt = null;
-                node.Start(Now, new Random(_random.Next()));
+                node.Start(Now, NewRandom());
             }
 
             // A node's own sends may be delivered at once, so wait before each node, not once per step.
@@ -285,7 +297,7 @@ internal sealed class Simulation : IDisposable
     private void ChangeMembership(SimNode leader)
     {
         var configuration = leader.Machine!.Configuration;
-        var outsiders = Nodes.Where(n => !configuration.IsMember(n.Id)).ToList();
+        var outsiders = Nodes.Where(n => !configuration.IsMember(n.Id) && !configuration.IsTombstoned(n.Id)).ToList();
         var members = Nodes.Where(n => configuration.IsMember(n.Id)).ToList();
         var add = outsiders.Count > 0 && (_random.NextDouble() < 0.5 || members.Count <= 1);
         var node = add ? outsiders[_random.Next(outsiders.Count)] : members[_random.Next(members.Count)];
@@ -297,6 +309,17 @@ internal sealed class Simulation : IDisposable
         }
 
         Trace($"{leader.Id} is asked to {(add ? "add" : "remove")} {node.Id}: {outcome}, configuration now {leader.Machine?.Configuration}");
+
+        // Half the removed nodes are down when their removal commits, so they come back later with
+        // their old disk and must be told then.
+        if (!add && outcome == MembershipOutcome.Accepted && node != leader && node.IsUp && _random.NextDouble() < 0.5)
+        {
+            var downtime = TimeSpan.FromMilliseconds(_random.Next(10, (int)Options.MaxDowntime.TotalMilliseconds + 1));
+            Trace($"{node.Id} crashes for {downtime.TotalMilliseconds} ms as it is removed");
+            node.Crash();
+            node.RestartAt = Now + downtime;
+            _crashes++;
+        }
     }
 
     private void AddClient()
