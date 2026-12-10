@@ -228,7 +228,10 @@ from Ongaro's dissertation (§4). V1 features:
     expire after `ClientSessionTimeout` (default 1 h) of `clusterTime`, so every node expires the
     same sessions at the same log position. Session state is part of snapshots. Startup fails
     unless `ProposalRetryWindow < ClientSessionTimeout`, so a retry within the window always finds
-    its session.
+    its session. This assumes no leader's clock runs ahead of real time by more than
+    `ClientSessionTimeout − ProposalRetryWindow`: a stamp that far ahead moves `clusterTime` on
+    for good (it never goes back), expires sessions early on every node alike, and a retry after
+    it may apply a second time. With the 1 h default only a gross clock error matters.
   - `ProposeAsync` that times out or is cancelled throws `ProposalOutcomeUnknownException`: the
     command may or may not be applied. Retrying with the same id (`ProposeAsync(command,
     proposalId)`) within `ProposalRetryWindow` is safe.

@@ -18,7 +18,9 @@ namespace RaftMq.Engine;
 /// Time is the log's: <see cref="ClusterTime"/> is the highest leader stamp applied so far, and a
 /// session expires once it has been idle for longer than the session timeout of that time. Stamps
 /// never go backwards along the log, so expiry happens at the same entry on every node, whatever
-/// its own clock says.
+/// its own clock says. A leader whose clock runs far ahead moves the cluster time on for good and
+/// expires sessions early (alike on every node); exactly-once apply assumes leader clocks are
+/// never ahead by more than the session timeout less the retry window (spec, Exactly-once apply).
 /// </para>
 /// </remarks>
 internal sealed class ClientSessions
