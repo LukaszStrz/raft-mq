@@ -4,9 +4,9 @@ namespace RaftMq.Engine;
 /// Estimates how many bytes a log entry takes on the wire, for the <c>MaxBatchBytes</c> limit.
 /// </summary>
 /// <remarks>
-/// The estimate is an upper bound for the default JSON serializer: the payload as base64 with
-/// every <c>+</c> escaped as <c>+</c> (six bytes), plus a fixed allowance for the entry's
-/// index, term, kind, timestamp, property names and punctuation at their longest. Tests check the
+/// The estimate is an upper bound for the default JSON serializer: the payload as base64 (which
+/// the serializer writes unescaped, <c>+</c> and <c>/</c> included), plus a fixed allowance for the
+/// entry's index, term, kind, timestamp, property names and punctuation at their longest. Tests check the
 /// bound against the real serializer.
 /// </remarks>
 internal static class LogEntrySize

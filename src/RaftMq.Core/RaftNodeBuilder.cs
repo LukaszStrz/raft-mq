@@ -1,0 +1,221 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using RaftMq.Engine;
+using RaftMq.Serialization;
+using RaftMq.Storage;
+using RaftMq.Transport;
+
+namespace RaftMq;
+
+/// <summary>
+/// Configures and starts a Raft node without dependency injection, for console tools and tests.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The started node owns the transport and storage it was given: it disposes them when it is
+/// disposed, or when it fails to start. A builder starts at most one node.
+/// </para>
+/// <para>
+/// Storage that is not durable, such as <see cref="InMemoryStorage"/>, forgets the node's term,
+/// vote and log when the process stops. Restarting such a node under the same
+/// <see cref="NodeId"/> can break Raft safety: it may vote twice in one term or lose entries it
+/// acknowledged. Leave <see cref="WithNodeId"/> unset with such storage, so the node gets a new id
+/// on every start, unless the storage outlives the node (as in tests).
+/// </para>
+/// </remarks>
+public sealed class RaftNodeBuilder
+{
+    private readonly string _clusterName;
+    private NodeId? _nodeId;
+    private BootstrapMode? _bootstrap;
+    private ITransport? _transport;
+    private IRaftStorage? _storage;
+    private TimeProvider _timeProvider = TimeProvider.System;
+    private ILoggerFactory _loggerFactory = NullLoggerFactory.Instance;
+    private ClusterConfiguration? _staticConfiguration;
+    private RaftTimingOptions _timing = RaftTimingOptions.Default;
+    private RaftReplicationOptions _replication = RaftReplicationOptions.Default;
+    private Random? _random;
+    private bool _started;
+
+    /// <summary>
+    /// Creates a builder for a node of the cluster <paramref name="clusterName"/>.
+    /// </summary>
+    /// <param name="clusterName">The cluster's name. Nodes with the same name on the same broker form one cluster.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="clusterName"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="clusterName"/> is empty.</exception>
+    public RaftNodeBuilder(string clusterName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(clusterName);
+        _clusterName = clusterName;
+    }
+
+    /// <summary>
+    /// Sets the node's id. Without it, the node uses a new id, which is right only for a node
+    /// whose storage holds nothing yet.
+    /// </summary>
+    /// <param name="nodeId">The node's id.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentException"><paramref name="nodeId"/> is the all-zero id.</exception>
+    public RaftNodeBuilder WithNodeId(NodeId nodeId)
+    {
+        if (nodeId == default)
+        {
+            throw new ArgumentException("The node id must be valid.", nameof(nodeId));
+        }
+
+        _nodeId = nodeId;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets how the node forms the cluster's first configuration when its storage holds none.
+    /// </summary>
+    /// <param name="mode">The bootstrap mode.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="mode"/> is <see langword="null"/>.</exception>
+    public RaftNodeBuilder WithBootstrap(BootstrapMode mode)
+    {
+        ArgumentNullException.ThrowIfNull(mode);
+        _bootstrap = mode;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the transport the node talks to the cluster through. It is required.
+    /// </summary>
+    /// <param name="transport">A transport that has not been started.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transport"/> is <see langword="null"/>.</exception>
+    public RaftNodeBuilder UseTransport(ITransport transport)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        _transport = transport;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the storage for the node's term, vote and log. The default is a new <see cref="InMemoryStorage"/>.
+    /// </summary>
+    /// <param name="storage">The storage.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="storage"/> is <see langword="null"/>.</exception>
+    public RaftNodeBuilder UseStorage(IRaftStorage storage)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        _storage = storage;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the clock for the node's timers. The default is <see cref="TimeProvider.System"/>.
+    /// </summary>
+    /// <param name="timeProvider">The clock.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="timeProvider"/> is <see langword="null"/>.</exception>
+    public RaftNodeBuilder UseTimeProvider(TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        _timeProvider = timeProvider;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets where the node logs. The default logs nothing.
+    /// </summary>
+    /// <param name="loggerFactory">The logger factory.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="loggerFactory"/> is <see langword="null"/>.</exception>
+    public RaftNodeBuilder UseLoggerFactory(ILoggerFactory loggerFactory)
+    {
+        ArgumentNullException.ThrowIfNull(loggerFactory);
+        _loggerFactory = loggerFactory;
+        return this;
+    }
+
+    /// <summary>
+    /// Starts the node: loads its storage, joins the transport and starts its event loop.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the start.</param>
+    /// <returns>The running node.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// No transport or bootstrap mode is set, this builder already started a node, or the storage
+    /// holds a node's state but no node id is set.
+    /// </exception>
+    public async Task<IRaftNode> StartAsync(CancellationToken cancellationToken = default)
+    {
+        if (_started)
+        {
+            throw new InvalidOperationException("This builder already started a node. Use a new builder, transport and storage for another one.");
+        }
+
+        if (_transport is null)
+        {
+            throw new InvalidOperationException("No transport is set. Call UseTransport first.");
+        }
+
+        if (_bootstrap is null && _staticConfiguration is null)
+        {
+            throw new InvalidOperationException("No bootstrap mode is set. Call WithBootstrap first.");
+        }
+
+        _started = true;
+        var settings = new RaftNodeSettings(
+            _clusterName,
+            _nodeId,
+            _bootstrap,
+            _staticConfiguration,
+            _transport,
+            _storage ?? new InMemoryStorage(),
+            _timeProvider,
+            _loggerFactory,
+            _timing,
+            _replication,
+            _random ?? new Random(),
+            JsonMessageSerializer.Default);
+        return await RaftNode.StartAsync(settings, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Test hook: forms the cluster from a fixed configuration instead of a bootstrap mode. Tests
+    /// use it until the bootstrap handshake exists, and to run static clusters after that.
+    /// </summary>
+    internal RaftNodeBuilder WithStaticConfiguration(ClusterConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        _staticConfiguration = configuration;
+        return this;
+    }
+
+    /// <summary>
+    /// Test hook: sets the engine's timers.
+    /// </summary>
+    internal RaftNodeBuilder WithTiming(RaftTimingOptions timing)
+    {
+        ArgumentNullException.ThrowIfNull(timing);
+        timing.Validate();
+        _timing = timing;
+        return this;
+    }
+
+    /// <summary>
+    /// Test hook: sets the batching and pipelining limits.
+    /// </summary>
+    internal RaftNodeBuilder WithReplication(RaftReplicationOptions replication)
+    {
+        ArgumentNullException.ThrowIfNull(replication);
+        replication.Validate();
+        _replication = replication;
+        return this;
+    }
+
+    /// <summary>
+    /// Test hook: sets the source of election timeout jitter, for reproducible runs.
+    /// </summary>
+    internal RaftNodeBuilder WithRandom(Random random)
+    {
+        ArgumentNullException.ThrowIfNull(random);
+        _random = random;
+        return this;
+    }
+}

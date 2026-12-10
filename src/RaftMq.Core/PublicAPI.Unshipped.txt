@@ -612,3 +612,21 @@ static RaftMq.Storage.RaftStorageState.operator !=(RaftMq.Storage.RaftStorageSta
 static RaftMq.Storage.RaftStorageState.operator ==(RaftMq.Storage.RaftStorageState? left, RaftMq.Storage.RaftStorageState? right) -> bool
 static RaftMq.Storage.SnapshotMetadata.operator !=(RaftMq.Storage.SnapshotMetadata? left, RaftMq.Storage.SnapshotMetadata? right) -> bool
 static RaftMq.Storage.SnapshotMetadata.operator ==(RaftMq.Storage.SnapshotMetadata? left, RaftMq.Storage.SnapshotMetadata? right) -> bool
+RaftMq.BootstrapMode
+RaftMq.IRaftNode
+RaftMq.IRaftNode.Configuration.get -> RaftMq.ClusterConfiguration!
+RaftMq.IRaftNode.Id.get -> RaftMq.NodeId
+RaftMq.IRaftNode.IsLeader.get -> bool
+RaftMq.IRaftNode.LeaderId.get -> RaftMq.NodeId?
+RaftMq.IRaftNode.Role.get -> RaftMq.RaftRole
+RaftMq.IRaftNode.Term.get -> long
+RaftMq.RaftNodeBuilder
+RaftMq.RaftNodeBuilder.RaftNodeBuilder(string! clusterName) -> void
+RaftMq.RaftNodeBuilder.StartAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<RaftMq.IRaftNode!>!
+RaftMq.RaftNodeBuilder.UseLoggerFactory(Microsoft.Extensions.Logging.ILoggerFactory! loggerFactory) -> RaftMq.RaftNodeBuilder!
+RaftMq.RaftNodeBuilder.UseStorage(RaftMq.Storage.IRaftStorage! storage) -> RaftMq.RaftNodeBuilder!
+RaftMq.RaftNodeBuilder.UseTimeProvider(System.TimeProvider! timeProvider) -> RaftMq.RaftNodeBuilder!
+RaftMq.RaftNodeBuilder.UseTransport(RaftMq.Transport.ITransport! transport) -> RaftMq.RaftNodeBuilder!
+RaftMq.RaftNodeBuilder.WithBootstrap(RaftMq.BootstrapMode! mode) -> RaftMq.RaftNodeBuilder!
+RaftMq.RaftNodeBuilder.WithNodeId(RaftMq.NodeId nodeId) -> RaftMq.RaftNodeBuilder!
+static RaftMq.BootstrapMode.Single.get -> RaftMq.BootstrapMode!

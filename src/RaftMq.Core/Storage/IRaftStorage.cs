@@ -26,8 +26,9 @@ namespace RaftMq.Storage;
 public interface IRaftStorage : IAsyncDisposable
 {
     /// <summary>
-    /// Gets whether the stored state survives a process restart. The engine gives a node a new id on
-    /// every start when it is <see langword="false"/>, because the node forgot its vote.
+    /// Gets whether the stored state survives a process restart. When it is <see langword="false"/>,
+    /// a node restarted under the same id may vote twice in one term or lose entries it
+    /// acknowledged, which can break Raft safety; give such a node a new id on every start.
     /// </summary>
     bool IsDurable { get; }
 
