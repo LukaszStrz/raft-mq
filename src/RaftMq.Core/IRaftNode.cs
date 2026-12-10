@@ -162,4 +162,64 @@ public interface IRaftNode : IAsyncDisposable
     /// Raised when this node's role changes.
     /// </summary>
     event EventHandler<RoleChangedEventArgs>? RoleChanged;
+
+    /// <summary>
+    /// Raised when the configuration in effect on this node (<see cref="Configuration"/>) changes.
+    /// </summary>
+    /// <remarks>
+    /// A configuration entry takes effect on a node as soon as the node appends it, before it
+    /// commits. If a new leader replaces the entry, the node goes back to the configuration before
+    /// it, and the event is raised again.
+    /// </remarks>
+    event EventHandler<MembershipChangedEventArgs>? MembershipChanged;
+
+    /// <summary>
+    /// Makes a node a voter: the leader adds it as a learner, which receives the log without
+    /// voting, and promotes it to voter once it has caught up. Completes when the configuration
+    /// that makes the node a voter is committed, or at once if it already is.
+    /// </summary>
+    /// <remarks>
+    /// The call is idempotent, so it is safe to call again after any failure: on a learner it
+    /// only promotes, and on a voter it does nothing. The node must be running and reachable
+    /// through the transport, and must not have been removed before (removed ids never return).
+    /// Every membership change goes through the leader, one at a time.
+    /// </remarks>
+    /// <param name="node">The node to add.</param>
+    /// <param name="cancellationToken">Stops waiting. The change goes on.</param>
+    /// <returns>A task that completes when the node is a voter of the committed configuration.</returns>
+    /// <exception cref="ArgumentException"><paramref name="node"/> is the all-zero id.</exception>
+    /// <exception cref="NotLeaderException">
+    /// This node is not the leader, or stopped leading before the change committed. In the latter
+    /// case the change may or may not take effect; call again on the new leader.
+    /// </exception>
+    /// <exception cref="MembershipChangeInProgressException">
+    /// The leader is still committing another membership change, or the first entry of its term,
+    /// or handing over leadership. Call again once that is done.
+    /// </exception>
+    /// <exception cref="InvalidOperationException"><paramref name="node"/> was removed from the cluster before.</exception>
+    Task AddMemberAsync(NodeId node, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes a voter or a learner from the cluster. Completes when the configuration without the
+    /// node is committed, or at once if the node is not a member.
+    /// </summary>
+    /// <remarks>
+    /// The call is idempotent, so it is safe to call again after any failure. The leader may
+    /// remove itself: it keeps leading until the change commits, then steps down so that the
+    /// remaining voters elect a new leader.
+    /// </remarks>
+    /// <param name="node">The node to remove.</param>
+    /// <param name="cancellationToken">Stops waiting. The change goes on.</param>
+    /// <returns>A task that completes when the node is not a member of the committed configuration.</returns>
+    /// <exception cref="ArgumentException"><paramref name="node"/> is the all-zero id.</exception>
+    /// <exception cref="NotLeaderException">
+    /// This node is not the leader, or stopped leading before the change committed. In the latter
+    /// case the change may or may not take effect; call again on the new leader.
+    /// </exception>
+    /// <exception cref="MembershipChangeInProgressException">
+    /// The leader is still committing another membership change, or the first entry of its term,
+    /// or handing over leadership. Call again once that is done.
+    /// </exception>
+    /// <exception cref="InvalidOperationException"><paramref name="node"/> is the only voter.</exception>
+    Task RemoveMemberAsync(NodeId node, CancellationToken cancellationToken = default);
 }

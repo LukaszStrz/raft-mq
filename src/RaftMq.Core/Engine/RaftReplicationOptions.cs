@@ -1,8 +1,8 @@
 namespace RaftMq.Engine;
 
 /// <summary>
-/// How the leader batches and pipelines log entries to each follower, and when and in what pieces
-/// snapshots are taken and sent.
+/// How the leader batches and pipelines log entries to each follower, when and in what pieces
+/// snapshots are taken and sent, and when a learner has caught up.
 /// </summary>
 internal sealed record RaftReplicationOptions
 {
@@ -43,6 +43,12 @@ internal sealed record RaftReplicationOptions
     public long SnapshotThresholdBytes { get; init; } = 64L * 1024 * 1024;
 
     /// <summary>
+    /// Gets how many entries behind the commit index a learner's match index may be for the leader
+    /// to count it as caught up and promote it. The spec's default is 100.
+    /// </summary>
+    public long PromotionLag { get; init; } = 100;
+
+    /// <summary>
     /// Throws if a value cannot work.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">A value is out of range.</exception>
@@ -53,5 +59,6 @@ internal sealed record RaftReplicationOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(SnapshotChunkBytes, 1, nameof(SnapshotChunkBytes));
         ArgumentOutOfRangeException.ThrowIfLessThan(SnapshotThresholdEntries, 1, nameof(SnapshotThresholdEntries));
         ArgumentOutOfRangeException.ThrowIfLessThan(SnapshotThresholdBytes, 1, nameof(SnapshotThresholdBytes));
+        ArgumentOutOfRangeException.ThrowIfNegative(PromotionLag, nameof(PromotionLag));
     }
 }

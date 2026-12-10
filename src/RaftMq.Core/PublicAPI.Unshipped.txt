@@ -728,3 +728,15 @@ RaftMq.IRaftNode.DiscoveredNodes.get -> System.Collections.Generic.IReadOnlyList
 RaftMq.RaftNodeBuilder.WithMetadata(string! key, string! value) -> RaftMq.RaftNodeBuilder!
 static RaftMq.Discovery.DiscoveryObserver.StartAsync(string! clusterName, RaftMq.Transport.ITransport! transport, System.TimeProvider? timeProvider = null, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<RaftMq.Discovery.DiscoveryObserver!>!
 RaftMq.IRaftNode.ProposeAsync(System.ReadOnlyMemory<byte> command, RaftMq.ProposalId proposalId, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<System.ReadOnlyMemory<byte>>!
+RaftMq.IRaftNode.AddMemberAsync(RaftMq.NodeId node, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+RaftMq.IRaftNode.MembershipChanged -> System.EventHandler<RaftMq.MembershipChangedEventArgs!>?
+RaftMq.IRaftNode.RemoveMemberAsync(RaftMq.NodeId node, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+RaftMq.MembershipChangeInProgressException
+RaftMq.MembershipChangeInProgressException.MembershipChangeInProgressException() -> void
+RaftMq.MembershipChangeInProgressException.MembershipChangeInProgressException(string? message) -> void
+RaftMq.MembershipChangeInProgressException.MembershipChangeInProgressException(string? message, System.Exception? innerException) -> void
+RaftMq.MembershipChangedEventArgs
+RaftMq.MembershipChangedEventArgs.Configuration.get -> RaftMq.ClusterConfiguration!
+RaftMq.MembershipChangedEventArgs.MembershipChangedEventArgs(RaftMq.ClusterConfiguration! previousConfiguration, RaftMq.ClusterConfiguration! configuration, long term) -> void
+RaftMq.MembershipChangedEventArgs.PreviousConfiguration.get -> RaftMq.ClusterConfiguration!
+RaftMq.MembershipChangedEventArgs.Term.get -> long

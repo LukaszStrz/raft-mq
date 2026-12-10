@@ -167,3 +167,38 @@ public sealed class RemoteApplyException : Exception
 
     private const string DefaultMessage = "The leader's state machine threw applying the command; the command counts as applied.";
 }
+
+/// <summary>
+/// Thrown when the leader cannot start a membership change yet: another change is not committed,
+/// the leader has not committed the first entry of its term, or it is handing over leadership.
+/// Membership changes are made one at a time; try again once the earlier one is done.
+/// </summary>
+public sealed class MembershipChangeInProgressException : InvalidOperationException
+{
+    /// <summary>
+    /// Creates the exception with a default message.
+    /// </summary>
+    public MembershipChangeInProgressException()
+        : base("Another membership change is in progress. Try again once it is committed.")
+    {
+    }
+
+    /// <summary>
+    /// Creates the exception with a message.
+    /// </summary>
+    /// <param name="message">The error message.</param>
+    public MembershipChangeInProgressException(string? message)
+        : base(message)
+    {
+    }
+
+    /// <summary>
+    /// Creates the exception with a message and an inner exception.
+    /// </summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this one.</param>
+    public MembershipChangeInProgressException(string? message, Exception? innerException)
+        : base(message, innerException)
+    {
+    }
+}

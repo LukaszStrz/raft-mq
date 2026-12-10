@@ -127,3 +127,56 @@ internal sealed record TransferLeadership(NodeId? Target) : RaftInput;
 /// </summary>
 /// <param name="Snapshot">What the stored snapshot covers. It must be committed.</param>
 internal sealed record CompactLog(SnapshotMetadata Snapshot) : RaftInput;
+
+/// <summary>
+/// A request to the leader to change the membership by one server (dissertation §4.1). The caller
+/// reads <see cref="RaftStateMachine.LastMembershipOutcome"/> right after the step, and waits for
+/// <see cref="RaftStateMachine.CommittedConfiguration"/> to show the change.
+/// </summary>
+/// <param name="Node">The node to add or remove.</param>
+/// <param name="Action">What to do with it.</param>
+internal sealed record ChangeMembership(NodeId Node, MembershipAction Action) : RaftInput;
+
+/// <summary>
+/// A membership change the leader can make.
+/// </summary>
+internal enum MembershipAction
+{
+    /// <summary>
+    /// Makes the node a voter: a node that is not a member is added as a learner first, and a
+    /// learner is promoted once it has caught up.
+    /// </summary>
+    AddVoter,
+
+    /// <summary>
+    /// Removes the node, whether it is a voter or a learner.
+    /// </summary>
+    Remove,
+}
+
+/// <summary>
+/// How the leader answered a <see cref="ChangeMembership"/>.
+/// </summary>
+internal enum MembershipOutcome
+{
+    /// <summary>
+    /// The change is under way or already made: the caller waits for the committed configuration
+    /// to show it.
+    /// </summary>
+    Accepted,
+
+    /// <summary>The node is not the leader.</summary>
+    NotLeader,
+
+    /// <summary>
+    /// Another configuration entry is not committed yet, the leader has not committed an entry of
+    /// its term yet, or it is handing over leadership.
+    /// </summary>
+    ChangeInProgress,
+
+    /// <summary>The node to add was removed before, and removed ids never return.</summary>
+    Tombstoned,
+
+    /// <summary>The node to remove is the only voter.</summary>
+    LastVoter,
+}

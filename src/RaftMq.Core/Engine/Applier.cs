@@ -45,6 +45,7 @@ internal sealed partial class Applier : IAsyncDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly Task _loop;
     private ClientSessions _sessions;
+    private ClusterConfiguration _configuration;
     private long _appliedIndex;
     private long _snapshotIndex;
     private long _bytesSinceSnapshot;
@@ -68,6 +69,7 @@ internal sealed partial class Applier : IAsyncDisposable
         _stateMachine = stateMachine;
         _sessions = sessions;
         _snapshots = snapshots;
+        _configuration = snapshots?.Configuration ?? ClusterConfiguration.Empty;
         _appliedIndex = appliedIndex;
         _snapshotIndex = appliedIndex;
         _logger = logger;
@@ -221,6 +223,12 @@ internal sealed partial class Applier : IAsyncDisposable
     {
         ReadOnlyMemory<byte> result = default;
         Exception? error = null;
+        if (entry.Kind == LogEntryKind.Configuration)
+        {
+            // Snapshots carry the configuration as of their last entry.
+            _configuration = ConfigurationPayload.Decode(entry.Payload.Span);
+        }
+
         var admission = _sessions.Admit(entry);
         switch (admission.Verdict)
         {
@@ -310,7 +318,7 @@ internal sealed partial class Applier : IAsyncDisposable
         }
 
         _sessions = sessions;
-
+        _configuration = snapshot.Metadata.Configuration;
         _snapshotIndex = index;
         _bytesSinceSnapshot = 0;
         Volatile.Write(ref _appliedIndex, index);
@@ -347,7 +355,7 @@ internal sealed partial class Applier : IAsyncDisposable
             return;
         }
 
-        var metadata = new SnapshotMetadata(entry.Index, entry.Term, policy.Configuration());
+        var metadata = new SnapshotMetadata(entry.Index, entry.Term, _configuration);
         try
         {
             using var data = new MemoryStream();
@@ -403,7 +411,7 @@ internal sealed partial class Applier : IAsyncDisposable
 /// <param name="ThresholdEntries">How many entries applied since the last snapshot trigger the next one.</param>
 /// <param name="ThresholdBytes">How many payload bytes applied since the last snapshot trigger the next one.</param>
 /// <param name="SessionTimeout">The client session timeout, for sessions read from a snapshot.</param>
-/// <param name="Configuration">The cluster configuration as of the entry just applied.</param>
+/// <param name="Configuration">The cluster configuration as of the index the applier starts at; the applier follows the configuration entries it applies from there.</param>
 /// <param name="DurableLogIndex">The highest index the node's log has stored durably.</param>
 /// <param name="Stored">Called after a snapshot is stored, from the applier loop.</param>
 internal sealed record SnapshotPolicy(
@@ -411,6 +419,6 @@ internal sealed record SnapshotPolicy(
     long ThresholdEntries,
     long ThresholdBytes,
     TimeSpan SessionTimeout,
-    Func<ClusterConfiguration> Configuration,
+    ClusterConfiguration Configuration,
     Func<long> DurableLogIndex,
     Action<SnapshotMetadata> Stored);

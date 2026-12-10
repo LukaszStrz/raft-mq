@@ -135,6 +135,7 @@ internal sealed partial class RaftNode : IRaftNode
             settings.Serializer,
             settings.LoggerFactory.CreateLogger<InboundEnvelopeFilter>());
         _status = new StatusBox(machine.Status);
+        _configuration = machine.Configuration;
         _commitIndex = machine.CommitIndex;
         _handedToApplier = machine.CommitIndex;
         _lastLogIndex = machine.Log.LastIndex;
@@ -160,7 +161,7 @@ internal sealed partial class RaftNode : IRaftNode
                 settings.Replication.SnapshotThresholdEntries,
                 settings.Replication.SnapshotThresholdBytes,
                 settings.Timing.ClientSessionTimeout,
-                () => _machine.Configuration,
+                machine.CommittedConfiguration,
                 () => Volatile.Read(ref _durableLogIndex),
                 snapshot => Post(new CompactLog(snapshot))),
             error => Enqueue(new ApplierFailed(error)));
@@ -185,9 +186,6 @@ internal sealed partial class RaftNode : IRaftNode
 
     /// <inheritdoc/>
     public long Term => Volatile.Read(ref _status).Status.Term;
-
-    /// <inheritdoc/>
-    public ClusterConfiguration Configuration => _machine.Configuration;
 
     /// <inheritdoc/>
     public bool IsLeader => Role == RaftRole.Leader;
@@ -422,6 +420,7 @@ internal sealed partial class RaftNode : IRaftNode
         FailQueuedProposals();
         FailReads();
         FailForwards(null);
+        FailMembershipWaiters();
         await _applier.DisposeAsync().ConfigureAwait(false);
         _dispatcher.Stop();
 
@@ -669,6 +668,7 @@ internal sealed partial class RaftNode : IRaftNode
             FailQueuedProposals();
             FailReads();
             FailForwards(null);
+            FailMembershipWaiters();
             await DisposeQuietlyAsync(_transport).ConfigureAwait(false);
             await _applier.DisposeAsync().ConfigureAwait(false);
             throw;
@@ -702,6 +702,9 @@ internal sealed partial class RaftNode : IRaftNode
                 break;
             case TransferRequest request:
                 await TransferLeadershipAsync(request, ct).ConfigureAwait(false);
+                break;
+            case MembershipRequest request:
+                await ChangeMembershipAsync(request, ct).ConfigureAwait(false);
                 break;
             case ForwardReply reply:
                 await ReplyAsync(reply, ct).ConfigureAwait(false);
@@ -910,6 +913,8 @@ internal sealed partial class RaftNode : IRaftNode
             _handedToApplier = Math.Max(_handedToApplier, commit);
         }
 
+        TrackConfiguration();
+
         foreach (var message in result.Messages)
         {
             await DispatchAsync(message, ct).ConfigureAwait(false);
@@ -1101,6 +1106,10 @@ internal sealed partial class RaftNode : IRaftNode
             else if (item is TransferRequest transfer)
             {
                 transfer.Completion.TrySetException(Stopped());
+            }
+            else if (item is MembershipRequest membership)
+            {
+                membership.Completion.TrySetException(Stopped());
             }
         }
     }

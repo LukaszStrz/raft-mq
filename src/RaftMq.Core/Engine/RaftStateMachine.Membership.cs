@@ -1,0 +1,338 @@
+namespace RaftMq.Engine;
+
+/// <content>
+/// Single-server membership changes (dissertation §4.1, §4.2.2). A configuration entry takes
+/// effect on every node as soon as it is appended to that node's log, committed or not, and is
+/// undone if the entry is truncated. The leader appends one only when the previous one is
+/// committed and it has committed an entry of its own term (the no-op it appends on election),
+/// and each entry adds or removes one voter or learner. Learners receive the log but do not vote
+/// and do not count toward any majority. A new node joins as a learner and the leader promotes it
+/// once its match index has stayed within <see cref="RaftReplicationOptions.PromotionLag"/> of the
+/// commit index for a whole <see cref="RaftTimingOptions.ElectionTimeoutMax"/>. A leader that
+/// removes or demotes itself keeps leading, without counting itself toward majorities, until that
+/// entry commits, and then steps down.
+/// </content>
+internal sealed partial class RaftStateMachine
+{
+    // The configuration entries the log holds after its base, in index order; the configuration as
+    // of the base (the snapshot's, or the initial one) is kept apart.
+    private readonly List<(long Index, ClusterConfiguration Configuration)> _configurationEntries = [];
+
+    // The learners the leader promotes once they have caught up, with when they were first seen caught up.
+    private readonly Dictionary<NodeId, DateTimeOffset?> _promotions = [];
+    private ClusterConfiguration _baseConfiguration = ClusterConfiguration.Empty;
+
+    /// <summary>
+    /// Gets the configuration in effect: that of the last configuration entry in the log, committed
+    /// or not, or else the snapshot's or the initial one.
+    /// </summary>
+    public ClusterConfiguration Configuration { get; private set; } = ClusterConfiguration.Empty;
+
+    /// <summary>
+    /// Gets the configuration of the last configuration entry at or below the commit index, or
+    /// else the snapshot's or the initial one.
+    /// </summary>
+    public ClusterConfiguration CommittedConfiguration => ConfigurationAt(CommitIndex);
+
+    /// <summary>
+    /// Gets whether the log holds a configuration entry that is not committed yet.
+    /// </summary>
+    public bool HasUncommittedConfiguration => _configurationEntries.Count > 0 && _configurationEntries[^1].Index > CommitIndex;
+
+    /// <summary>
+    /// Gets how the leader answered the last <see cref="ChangeMembership"/> it was stepped with.
+    /// </summary>
+    public MembershipOutcome? LastMembershipOutcome { get; private set; }
+
+    /// <summary>
+    /// Gets the learners the leader will promote once they have caught up.
+    /// </summary>
+    internal IReadOnlyCollection<NodeId> PendingPromotions => _promotions.Keys;
+
+    /// <summary>
+    /// Gets the configuration as of <paramref name="index"/>: that of the last configuration entry
+    /// at or below it, or the base configuration for an index at or below the log's base.
+    /// </summary>
+    public ClusterConfiguration ConfigurationAt(long index)
+    {
+        for (var i = _configurationEntries.Count - 1; i >= 0; i--)
+        {
+            if (_configurationEntries[i].Index <= index)
+            {
+                return _configurationEntries[i].Configuration;
+            }
+        }
+
+        return _baseConfiguration;
+    }
+
+    /// <summary>
+    /// Sets the configurations from the base configuration and the stored log.
+    /// </summary>
+    private void LoadConfigurations(ClusterConfiguration baseConfiguration)
+    {
+        _baseConfiguration = baseConfiguration;
+        for (var index = _log.FirstIndex; index <= _log.LastIndex; index++)
+        {
+            var entry = _log[index];
+            if (entry.Kind == LogEntryKind.Configuration)
+            {
+                _configurationEntries.Add((index, ConfigurationPayload.Decode(entry.Payload.Span)));
+            }
+        }
+
+        Configuration = ConfigurationAt(_log.LastIndex);
+    }
+
+    /// <summary>
+    /// Records an entry just appended to the log: a configuration entry takes effect at once.
+    /// </summary>
+    private void OnEntryAppended(LogEntry entry)
+    {
+        if (entry.Kind == LogEntryKind.Configuration)
+        {
+            _configurationEntries.Add((entry.Index, ConfigurationPayload.Decode(entry.Payload.Span)));
+            SetConfiguration(_configurationEntries[^1].Configuration);
+        }
+    }
+
+    /// <summary>
+    /// Undoes the configuration entries from <paramref name="index"/> on, which the log just dropped.
+    /// </summary>
+    private void OnLogTruncated(long index)
+    {
+        var removed = _configurationEntries.RemoveAll(c => c.Index >= index);
+        if (removed > 0)
+        {
+            SetConfiguration(ConfigurationAt(_log.LastIndex));
+        }
+    }
+
+    /// <summary>
+    /// Moves the base configuration to the new log base, after compaction or a snapshot install.
+    /// </summary>
+    /// <param name="baseConfiguration">The configuration as of the new base.</param>
+    private void OnLogRebased(ClusterConfiguration baseConfiguration)
+    {
+        _baseConfiguration = baseConfiguration;
+        _configurationEntries.RemoveAll(c => c.Index <= _log.BaseIndex);
+        SetConfiguration(ConfigurationAt(_log.LastIndex));
+    }
+
+    private void SetConfiguration(ClusterConfiguration configuration)
+    {
+        if (configuration.Equals(Configuration))
+        {
+            return;
+        }
+
+        Configuration = configuration;
+        if (Role == RaftRole.Leader)
+        {
+            TrackMembers();
+        }
+        else if (Role is RaftRole.Follower or RaftRole.Learner || !CanCampaign)
+        {
+            Role = FollowerRole;
+            _votesGranted.Clear();
+            _preVotesGranted.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Gives the leader a progress for every member it did not track yet, probed from just past its
+    /// log, and drops what it tracked for nodes that are no longer members.
+    /// </summary>
+    private void TrackMembers()
+    {
+        foreach (var member in Configuration.Voters.Union(Configuration.Learners))
+        {
+            if (member != Self && !_progress.ContainsKey(member))
+            {
+                _progress[member] = new FollowerProgress(_log.LastIndex + 1);
+            }
+        }
+
+        foreach (var member in _progress.Keys.Where(m => !Configuration.IsMember(m)).ToList())
+        {
+            _progress.Remove(member);
+            _followerContacts.Remove(member);
+            _readRoundAcks.Remove(member);
+        }
+
+        foreach (var node in _promotions.Keys.Where(n => !Configuration.IsLearner(n)).ToList())
+        {
+            _promotions.Remove(node);
+        }
+    }
+
+    private void HandleChangeMembership(ChangeMembership change, DateTimeOffset now)
+    {
+        LastMembershipOutcome = DecideMembershipChange(change, now);
+        if (LastMembershipOutcome == MembershipOutcome.Accepted)
+        {
+            CheckPromotions(now);
+        }
+    }
+
+    private MembershipOutcome DecideMembershipChange(ChangeMembership change, DateTimeOffset now)
+    {
+        if (Role != RaftRole.Leader)
+        {
+            return MembershipOutcome.NotLeader;
+        }
+
+        var node = change.Node;
+        var current = Configuration;
+        if (change.Action == MembershipAction.AddVoter)
+        {
+            if (current.IsVoter(node))
+            {
+                return MembershipOutcome.Accepted;
+            }
+
+            if (current.IsTombstoned(node))
+            {
+                return MembershipOutcome.Tombstoned;
+            }
+
+            if (current.IsLearner(node))
+            {
+                _promotions.TryAdd(node, null);
+                return MembershipOutcome.Accepted;
+            }
+
+            if (!CanChangeConfiguration)
+            {
+                return MembershipOutcome.ChangeInProgress;
+            }
+
+            _promotions[node] = null;
+            AppendConfiguration(new ClusterConfiguration(current.Voters, current.Learners.Add(node), current.Tombstones), now);
+            return MembershipOutcome.Accepted;
+        }
+
+        if (!current.IsMember(node))
+        {
+            return MembershipOutcome.Accepted;
+        }
+
+        if (current.Voters.Count == 1 && current.IsVoter(node))
+        {
+            return MembershipOutcome.LastVoter;
+        }
+
+        if (!CanChangeConfiguration)
+        {
+            return MembershipOutcome.ChangeInProgress;
+        }
+
+        _promotions.Remove(node);
+        AppendConfiguration(new ClusterConfiguration(current.Voters.Remove(node), current.Learners.Remove(node), current.Tombstones), now);
+        return MembershipOutcome.Accepted;
+    }
+
+    /// <summary>
+    /// Gets whether this node may start elections: it is a voter of the configuration in effect,
+    /// or that configuration's entry is not known to be committed and is the one that removed or
+    /// demoted this node from voter. Without the second case, a leader that removed itself and
+    /// stepped down before its entry reached the other voters would deadlock the cluster: it would
+    /// no longer campaign, and its log, longer than theirs, would refuse them its vote. Votes are
+    /// counted among the voters of the configuration in effect, as always, so this does not affect
+    /// safety.
+    /// </summary>
+    private bool CanCampaign =>
+        Configuration.IsVoter(Self)
+        || (HasUncommittedConfiguration && ConfigurationAt(_configurationEntries[^1].Index - 1).IsVoter(Self));
+
+    /// <summary>
+    /// Gets whether the leader may append a configuration entry now: the previous one is committed,
+    /// an entry of its own term is committed (dissertation §4.1, the fix for the bug in single-server
+    /// changes), and it is not handing over leadership.
+    /// </summary>
+    private bool CanChangeConfiguration =>
+        Role == RaftRole.Leader
+        && _transferTarget is null
+        && !HasUncommittedConfiguration
+        && _log.TermAt(CommitIndex) == CurrentTerm;
+
+    private void AppendConfiguration(ClusterConfiguration next, DateTimeOffset now)
+    {
+        AppendAsLeader(LogEntryKind.Configuration, ConfigurationPayload.Encode(next), now);
+        foreach (var (member, progress) in _progress)
+        {
+            SendAppend(member, progress);
+        }
+    }
+
+    /// <summary>
+    /// Promotes the first learner that has caught up and stayed caught up for a whole
+    /// <see cref="RaftTimingOptions.ElectionTimeoutMax"/>, if the leader may change the
+    /// configuration. A learner is caught up while it answers, its log matches the leader's, and its
+    /// match index is within <see cref="RaftReplicationOptions.PromotionLag"/> of the commit index.
+    /// </summary>
+    private void CheckPromotions(DateTimeOffset now)
+    {
+        if (Role != RaftRole.Leader || _promotions.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var node in _promotions.Keys.ToList())
+        {
+            var progress = _progress[node];
+            var caughtUp = progress is { Probing: false, Snapshot: null }
+                && progress.MatchIndex + _replication.PromotionLag >= CommitIndex
+                && _followerContacts.TryGetValue(node, out var contact)
+                && now - contact < _timing.ElectionTimeoutMin;
+            if (!caughtUp)
+            {
+                _promotions[node] = null;
+                continue;
+            }
+
+            var since = _promotions[node] ?? now;
+            _promotions[node] = since;
+            if (now - since >= _timing.ElectionTimeoutMax && CanChangeConfiguration)
+            {
+                var current = Configuration;
+                _promotions.Remove(node);
+                AppendConfiguration(new ClusterConfiguration(current.Voters.Add(node), current.Learners.Remove(node), current.Tombstones), now);
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// §4.2.2: a leader that is not a voter of its committed configuration steps down. Until then it
+    /// managed the cluster without counting itself toward majorities.
+    /// </summary>
+    private void StepDownIfRemoved(DateTimeOffset now)
+    {
+        if (Role == RaftRole.Leader && !Configuration.IsVoter(Self) && !HasUncommittedConfiguration)
+        {
+            BecomeFollower(CurrentTerm, leader: null, now);
+        }
+    }
+
+    /// <summary>
+    /// Gets the highest value that a majority of the voters hold, given each voter's value. This
+    /// node counts only if it is a voter.
+    /// </summary>
+    private long MajorityValue(Func<NodeId, long> valueOf)
+    {
+        var values = new List<long>(Configuration.Voters.Count);
+        foreach (var voter in Configuration.Voters)
+        {
+            values.Add(valueOf(voter));
+        }
+
+        if (values.Count == 0)
+        {
+            return 0;
+        }
+
+        values.Sort();
+        return values[^Quorum];
+    }
+}

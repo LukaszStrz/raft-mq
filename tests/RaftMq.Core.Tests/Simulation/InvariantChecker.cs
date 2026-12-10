@@ -21,6 +21,7 @@ internal sealed class InvariantChecker(Simulation simulation)
     public const string NoneSkippedWrongly = "No proposal skipped wrongly";
     public const string SnapshotSafety = "Snapshots hold committed entries";
     public const string ChunkSize = "Chunks within SnapshotChunkBytes";
+    public const string OneChangeAtATime = "One membership change at a time";
 
     private readonly Dictionary<long, NodeId> _leaders = [];
     private readonly Dictionary<(long Index, long Term), (long PreviousTerm, LogEntry Entry)> _entries = [];
@@ -28,6 +29,10 @@ internal sealed class InvariantChecker(Simulation simulation)
     // Index -> the committed entry's term, and the lowest term in which a node saw it committed.
     private readonly Dictionary<long, (long Term, long SeenInTerm)> _committed = [];
     private readonly Dictionary<long, long> _applied = [];
+
+    // Index -> the voters whose majority committed it: the configuration in effect on the first
+    // node to see it committed, which is the leader that committed it.
+    private readonly Dictionary<long, IReadOnlyCollection<NodeId>> _committedBy = [];
 
     // Read id -> the highest index committed anywhere when the read started.
     private readonly Dictionary<Guid, long> _reads = [];
@@ -91,6 +96,29 @@ internal sealed class InvariantChecker(Simulation simulation)
     }
 
     /// <summary>
+    /// A node crashed. A leadership it held only in memory, before its vote for itself was durable,
+    /// never existed for the rest of the cluster: the durability barrier held every message that
+    /// revealed it, and the leader counted none of its own entries toward commit, so the entries it
+    /// appended in that term are forgotten too. A single voter
+    /// becomes leader that way at once, and may lead the same term again after the crash.
+    /// </summary>
+    public void OnCrashed(SimNode node, RaftMq.Storage.RaftStorageState disk)
+    {
+        foreach (var (term, leader) in _leaders.Where(l => l.Value == node.Id).ToList())
+        {
+            if (term > disk.CurrentTerm || (term == disk.CurrentTerm && disk.VotedFor != node.Id))
+            {
+                // Nobody else led that term, and nothing the leader appended in it left the node.
+                _leaders.Remove(term);
+                foreach (var key in _entries.Keys.Where(k => k.Term == term).ToList())
+                {
+                    _entries.Remove(key);
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Log matching (§5.3): two entries with the same index and term hold the same command, and the
     /// logs agree on the entry before them. By induction the logs are equal up to that index.
     /// </summary>
@@ -99,6 +127,7 @@ internal sealed class InvariantChecker(Simulation simulation)
         var log = node.Machine!.Log;
         foreach (var entry in write.Entries)
         {
+            CheckConfigurationEntry(node, entry);
             var previousTerm = log.TermAt(entry.Index - 1)
                 ?? throw new InvalidOperationException($"Entry {entry.Index} of {node.Id} has no entry before it.");
             if (!_entries.TryGetValue((entry.Index, entry.Term), out var known))
@@ -143,6 +172,7 @@ internal sealed class InvariantChecker(Simulation simulation)
             }
 
             _committed.Add(index, (entryTerm, term));
+            _committedBy.Add(index, node.Machine.Configuration.Voters);
             _highestCommitted = Math.Max(_highestCommitted, index);
             CheckStoredByMajority(index, entryTerm, $"{node.Id} saw it committed");
         }
@@ -290,14 +320,52 @@ internal sealed class InvariantChecker(Simulation simulation)
         }
     }
 
+    /// <summary>
+    /// Single-server changes (dissertation §4.1): a leader appends a configuration entry only once
+    /// the previous one and an entry of its own term are committed, and the entry changes the
+    /// membership of at most one node.
+    /// </summary>
+    private void CheckConfigurationEntry(SimNode node, LogEntry entry)
+    {
+        var machine = node.Machine!;
+        if (entry.Kind != LogEntryKind.Configuration || machine.Role != RaftRole.Leader || entry.Term != machine.CurrentTerm)
+        {
+            return;
+        }
+
+        var commit = machine.CommitIndex;
+        if (machine.Log.TermAt(commit) != machine.CurrentTerm)
+        {
+            simulation.Fail(OneChangeAtATime, $"{node.Id} appended configuration entry {entry.Index} before committing an entry of term {machine.CurrentTerm}.");
+        }
+
+        for (var index = Math.Max(commit + 1, machine.Log.FirstIndex); index < entry.Index; index++)
+        {
+            if (machine.Log[index].Kind == LogEntryKind.Configuration)
+            {
+                simulation.Fail(OneChangeAtATime, $"{node.Id} appended configuration entry {entry.Index} while entry {index}, a configuration, is not committed.");
+            }
+        }
+
+        var previous = machine.ConfigurationAt(entry.Index - 1);
+        var next = RaftMq.Engine.ConfigurationPayload.Decode(entry.Payload.Span);
+        var changed = previous.Voters.Union(previous.Learners).Union(next.Voters).Union(next.Learners)
+            .Count(id => previous.IsVoter(id) != next.IsVoter(id) || previous.IsLearner(id) != next.IsLearner(id));
+        if (changed > 1)
+        {
+            simulation.Fail(OneChangeAtATime, $"{node.Id} changed {changed} members at once at entry {entry.Index}: from {previous} to {next}.");
+        }
+    }
+
     private void CheckStoredByMajority(long index, long term, string when)
     {
-        var holders = simulation.Nodes.Count(n => n.DurableTermAt(index) == term);
-        if (holders < simulation.Majority)
+        var voters = _committedBy[index];
+        var holders = simulation.Nodes.Count(n => voters.Contains(n.Id) && n.DurableTermAt(index) == term);
+        if (holders < (voters.Count / 2) + 1)
         {
             simulation.Fail(
                 CommittedNeverLost,
-                $"Entry {index} of term {term} is committed, but only {holders} of {simulation.Nodes.Count} voters store it durably ({when}).");
+                $"Entry {index} of term {term} is committed, but only {holders} of the {voters.Count} voters that committed it store it durably ({when}).");
         }
     }
 }
