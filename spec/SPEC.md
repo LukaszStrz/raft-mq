@@ -237,11 +237,17 @@ rules keep slow user code and I/O from delaying heartbeats:
 - **Events raised outside the loop.** `LeaderChanged`, `RoleChanged` and `MembershipChanged` are
   raised asynchronously on the thread pool, never from the engine loop, so a handler that blocks
   or waits on `ProposeAsync` cannot deadlock the node. Handlers may see a state that is already
-  stale.
+  stale. Events are raised one at a time, in the order the changes happened, so a blocking
+  handler delays only later events.
 
 The `CancellationToken` passed to `ApplyAsync` fires only on shutdown. An apply cancelled that way
 is retried from the same entry on the next start, so applies must be deterministic and must
-either finish or have no effect.
+either finish or have no effect. An exception thrown by `ApplyAsync` is the command's outcome: the
+proposing node's `ProposeAsync` throws it, and the entry counts as applied. The state machine
+must throw it on every node alike and leave its state unchanged (for example a
+`FormatException` for a malformed command). `ProposeAsync` reports a proposal
+whose entry was replaced by another leader's, or that was still waiting when the node stopped,
+with `ProposalOutcomeUnknownException`.
 
 ### Public API sketch
 

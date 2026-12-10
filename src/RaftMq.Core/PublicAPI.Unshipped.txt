@@ -630,3 +630,43 @@ RaftMq.RaftNodeBuilder.UseTransport(RaftMq.Transport.ITransport! transport) -> R
 RaftMq.RaftNodeBuilder.WithBootstrap(RaftMq.BootstrapMode! mode) -> RaftMq.RaftNodeBuilder!
 RaftMq.RaftNodeBuilder.WithNodeId(RaftMq.NodeId nodeId) -> RaftMq.RaftNodeBuilder!
 static RaftMq.BootstrapMode.Single.get -> RaftMq.BootstrapMode!
+RaftMq.IRaftNode.GetStatus() -> RaftMq.RaftNodeStatus!
+RaftMq.IRaftNode.LeaderChanged -> System.EventHandler<RaftMq.LeaderChangedEventArgs!>?
+RaftMq.IRaftNode.ProposeAsync(System.ReadOnlyMemory<byte> command, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.ReadOnlyMemory<byte>>!
+RaftMq.IRaftNode.RoleChanged -> System.EventHandler<RaftMq.RoleChangedEventArgs!>?
+RaftMq.IStateMachine
+RaftMq.IStateMachine.ApplyAsync(RaftMq.LogEntry! entry, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
+RaftMq.IStateMachine.CreateSnapshotAsync(System.IO.Stream! destination, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+RaftMq.IStateMachine.RestoreSnapshotAsync(System.IO.Stream! source, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+RaftMq.KeyValueStateMachine
+RaftMq.KeyValueStateMachine.ApplyAsync(RaftMq.LogEntry! entry, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<byte>>
+RaftMq.KeyValueStateMachine.Count.get -> int
+RaftMq.KeyValueStateMachine.CreateSnapshotAsync(System.IO.Stream! destination, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+RaftMq.KeyValueStateMachine.Items.get -> System.Collections.Immutable.ImmutableSortedDictionary<string!, System.ReadOnlyMemory<byte>>!
+RaftMq.KeyValueStateMachine.KeyValueStateMachine() -> void
+RaftMq.KeyValueStateMachine.RestoreSnapshotAsync(System.IO.Stream! source, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask
+RaftMq.KeyValueStateMachine.TryGetValue(string! key, out System.ReadOnlyMemory<byte> value) -> bool
+RaftMq.LeaderChangedEventArgs
+RaftMq.LeaderChangedEventArgs.Leader.get -> RaftMq.NodeId?
+RaftMq.LeaderChangedEventArgs.LeaderChangedEventArgs(RaftMq.NodeId? previousLeader, RaftMq.NodeId? leader, long term) -> void
+RaftMq.LeaderChangedEventArgs.PreviousLeader.get -> RaftMq.NodeId?
+RaftMq.LeaderChangedEventArgs.Term.get -> long
+RaftMq.RaftNodeBuilder.UseStateMachine(RaftMq.IStateMachine! stateMachine) -> RaftMq.RaftNodeBuilder!
+RaftMq.RaftNodeStatus
+RaftMq.RaftNodeStatus.AppliedIndex.get -> long
+RaftMq.RaftNodeStatus.CommitIndex.get -> long
+RaftMq.RaftNodeStatus.Configuration.get -> RaftMq.ClusterConfiguration!
+RaftMq.RaftNodeStatus.Id.get -> RaftMq.NodeId
+RaftMq.RaftNodeStatus.LastLogIndex.get -> long
+RaftMq.RaftNodeStatus.LeaderId.get -> RaftMq.NodeId?
+RaftMq.RaftNodeStatus.RaftNodeStatus(RaftMq.NodeId id, RaftMq.RaftRole role, long term, RaftMq.NodeId? leaderId, RaftMq.ClusterConfiguration! configuration, long lastLogIndex, long commitIndex, long appliedIndex) -> void
+RaftMq.RaftNodeStatus.Role.get -> RaftMq.RaftRole
+RaftMq.RaftNodeStatus.Term.get -> long
+RaftMq.RoleChangedEventArgs
+RaftMq.RoleChangedEventArgs.PreviousRole.get -> RaftMq.RaftRole
+RaftMq.RoleChangedEventArgs.Role.get -> RaftMq.RaftRole
+RaftMq.RoleChangedEventArgs.RoleChangedEventArgs(RaftMq.RaftRole previousRole, RaftMq.RaftRole role, long term) -> void
+RaftMq.RoleChangedEventArgs.Term.get -> long
+override RaftMq.RaftNodeStatus.ToString() -> string!
+static RaftMq.KeyValueStateMachine.DeleteCommand(string! key) -> byte[]!
+static RaftMq.KeyValueStateMachine.SetCommand(string! key, System.ReadOnlySpan<byte> value) -> byte[]!

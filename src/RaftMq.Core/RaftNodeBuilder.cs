@@ -30,6 +30,7 @@ public sealed class RaftNodeBuilder
     private BootstrapMode? _bootstrap;
     private ITransport? _transport;
     private IRaftStorage? _storage;
+    private IStateMachine? _stateMachine;
     private TimeProvider _timeProvider = TimeProvider.System;
     private ILoggerFactory _loggerFactory = NullLoggerFactory.Instance;
     private ClusterConfiguration? _staticConfiguration;
@@ -108,6 +109,19 @@ public sealed class RaftNodeBuilder
     }
 
     /// <summary>
+    /// Sets the state machine the node applies committed commands to. It is required.
+    /// </summary>
+    /// <param name="stateMachine">The state machine. The node does not dispose it.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="stateMachine"/> is <see langword="null"/>.</exception>
+    public RaftNodeBuilder UseStateMachine(IStateMachine stateMachine)
+    {
+        ArgumentNullException.ThrowIfNull(stateMachine);
+        _stateMachine = stateMachine;
+        return this;
+    }
+
+    /// <summary>
     /// Sets the clock for the node's timers. The default is <see cref="TimeProvider.System"/>.
     /// </summary>
     /// <param name="timeProvider">The clock.</param>
@@ -139,7 +153,7 @@ public sealed class RaftNodeBuilder
     /// <param name="cancellationToken">Cancels the start.</param>
     /// <returns>The running node.</returns>
     /// <exception cref="InvalidOperationException">
-    /// No transport or bootstrap mode is set, this builder already started a node, or the storage
+    /// No transport, state machine or bootstrap mode is set, this builder already started a node, or the storage
     /// holds a node's state but no node id is set.
     /// </exception>
     public async Task<IRaftNode> StartAsync(CancellationToken cancellationToken = default)
@@ -152,6 +166,11 @@ public sealed class RaftNodeBuilder
         if (_transport is null)
         {
             throw new InvalidOperationException("No transport is set. Call UseTransport first.");
+        }
+
+        if (_stateMachine is null)
+        {
+            throw new InvalidOperationException("No state machine is set. Call UseStateMachine first.");
         }
 
         if (_bootstrap is null && _staticConfiguration is null)
@@ -172,7 +191,8 @@ public sealed class RaftNodeBuilder
             _timing,
             _replication,
             _random ?? new Random(),
-            JsonMessageSerializer.Default);
+            JsonMessageSerializer.Default,
+            _stateMachine);
         return await RaftNode.StartAsync(settings, cancellationToken).ConfigureAwait(false);
     }
 
