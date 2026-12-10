@@ -34,7 +34,9 @@ internal sealed record RaftNodeSettings(
 /// <remarks>
 /// <para>
 /// The loop never waits for storage. It applies the durability barrier itself: a message waits
-/// until the storage writes it depends on are complete, and then leaves in the order it was made.
+/// until the storage writes it depends on are complete. Held messages leave in the order they were
+/// made, but a later message that depends on nothing pending may overtake them; the transport may
+/// reorder messages anyway, and no durability promise depends on the order.
 /// Every message reveals the node's term and vote, so it waits for the latest term-and-vote write.
 /// An <see cref="AppendEntriesResult"/> also acknowledges log entries, so it waits for the latest
 /// log write too. A leader's <see cref="AppendEntries"/> does not wait for its own log write
@@ -42,8 +44,9 @@ internal sealed record RaftNodeSettings(
 /// (<see cref="LogPersisted"/>), so heartbeats and replication keep flowing while its disk is slow.
 /// </para>
 /// <para>
-/// A storage write that fails stops the node: it can no longer keep the promises its messages
-/// made. It then sends nothing more, as if it had crashed.
+/// A storage write that fails, or any other error in the loop, stops the node: it can no longer
+/// keep the promises its messages made. It disposes its transport, refuses further inputs and
+/// reports itself as a follower with no leader, as if it had crashed.
 /// </para>
 /// </remarks>
 internal sealed partial class RaftNode : IRaftNode
@@ -272,25 +275,14 @@ internal sealed partial class RaftNode : IRaftNode
 
     private static NodeId ChooseId(RaftNodeSettings settings, RaftStorageState state)
     {
-        if (settings.StaticConfiguration is not null)
-        {
-            return settings.NodeId ?? throw new InvalidOperationException("A static configuration needs the node's id.");
-        }
-
-        if (!settings.Storage.IsDurable)
-        {
-            var id = NodeId.New();
-            if (settings.NodeId is { } ignored)
-            {
-                LogFreshIdForVolatileStorage(settings.LoggerFactory.CreateLogger<RaftNode>(), ignored, id);
-            }
-
-            return id;
-        }
-
         if (settings.NodeId is { } configured)
         {
             return configured;
+        }
+
+        if (settings.StaticConfiguration is not null)
+        {
+            throw new InvalidOperationException("A static configuration needs the node's id.");
         }
 
         if (state.CurrentTerm > 0 || state.LastLogIndex > 0 || state.Configuration is not null || state.Snapshot is not null)
@@ -390,6 +382,9 @@ internal sealed partial class RaftNode : IRaftNode
         catch (Exception ex)
         {
             LogLoopFailed(_logger, ex, Id);
+            _events.Writer.TryComplete();
+            Volatile.Write(ref _status, new StatusBox(new RaftStatus(RaftRole.Follower, _machine.CurrentTerm, null)));
+            await DisposeQuietlyAsync(_transport).ConfigureAwait(false);
             throw;
         }
     }
@@ -528,9 +523,6 @@ internal sealed partial class RaftNode : IRaftNode
 
     [LoggerMessage(EventId = 2003, Level = LogLevel.Debug, Message = "Sending {Type} to {Recipient} failed.")]
     private static partial void LogSendFailed(ILogger logger, Exception exception, MessageType type, NodeId recipient);
-
-    [LoggerMessage(EventId = 2004, Level = LogLevel.Warning, Message = "Ignoring node id {Configured}: the storage is not durable, so the node starts as the new node {Fresh}.")]
-    private static partial void LogFreshIdForVolatileStorage(ILogger logger, NodeId configured, NodeId fresh);
 
     private sealed record StatusBox(RaftStatus Status);
 

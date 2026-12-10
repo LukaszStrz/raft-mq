@@ -1,5 +1,6 @@
 using RaftMq.Engine;
 using RaftMq.Messages;
+using RaftMq.Transport;
 using RaftMq.Transport.InMemory;
 using static RaftMq.Tests.Engine.EngineTestKit;
 
@@ -142,10 +143,35 @@ public sealed class RaftNodeTests
         node.Completion.Exception!.InnerException.Should().BeOfType<InvalidOperationException>()
             .Which.InnerException.Should().BeOfType<IOException>();
         candidate.Received.Should().BeEmpty("the vote was never stored");
+        node.Role.Should().Be(RaftRole.Follower);
+        node.LeaderId.Should().BeNull("a stopped node must not report a leader");
+        node.Post(Tick.Instance).Should().BeFalse("a stopped node takes no more inputs");
     }
 
     [Fact]
-    public async Task Single_bootstrap_elects_itself_with_a_fresh_id_on_in_memory_storage()
+    public async Task Leader_whose_write_fails_stops_reporting_leadership_and_leaves_the_transport()
+    {
+        await using var kit = new NodeTestKit();
+        var transport = new InMemoryTransport(kit.Hub);
+        var node = (RaftNode)await new RaftNodeBuilder(NodeTestKit.Cluster)
+            .WithNodeId(A)
+            .WithBootstrap(BootstrapMode.Single)
+            .UseTransport(transport)
+            .UseStorage(new GatedStorage { FailWith = new IOException("disk gone") })
+            .UseTimeProvider(kit.Time)
+            .StartAsync(TestContext.Current.CancellationToken);
+        await using var _ = node;
+        kit.Nodes.Add(node);
+
+        await kit.RunUntilAsync(() => node.Completion.IsCompleted, TimeSpan.FromSeconds(10), "the single voter elects itself, then its term write fails");
+
+        node.IsLeader.Should().BeFalse("a stopped node must not report itself as leader");
+        node.LeaderId.Should().BeNull();
+        transport.State.Should().Be(TransportState.Faulted, "the stopped node leaves the transport");
+    }
+
+    [Fact]
+    public async Task Single_bootstrap_elects_itself()
     {
         await using var kit = new NodeTestKit();
         var node = (RaftNode)await new RaftNodeBuilder(NodeTestKit.Cluster)
@@ -157,7 +183,7 @@ public sealed class RaftNodeTests
         await using var _ = node;
         kit.Nodes.Add(node);
 
-        node.Id.Should().NotBe(A, "in-memory storage forgets the vote, so the node takes a new id");
+        node.Id.Should().Be(A);
         node.Configuration.Voters.Should().Equal(node.Id);
 
         await kit.RunUntilAsync(() => node.IsLeader && node.CommitIndex == 1, TimeSpan.FromSeconds(10), "a single voter elects itself and commits its no-op");

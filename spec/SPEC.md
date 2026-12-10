@@ -303,9 +303,10 @@ It is useful enough to ship rather than keep in the sample.
 `IRaftStorage` persists current term, voted-for, log entries and the latest snapshot. Raft's
 safety depends on these surviving a restart.
 
-- `InMemoryStorage`: for tests and the sample. A node using it must rejoin as a **new** node
-  (new NodeId) after a restart, because it forgot its vote. The engine enforces this: in-memory
-  storage forces a fresh NodeId on every start.
+- `InMemoryStorage`: for tests and the sample. A node using it forgets its term, vote and log on
+  a restart, so it should rejoin as a **new** node (new NodeId). Restarting it under the same NodeId
+  can break Raft safety: it may vote twice in one term or lose entries it acknowledged. This is a
+  documented limitation, not enforced by the engine.
 - `FileStorage`: append-only segment files plus a small metadata file, `fsync` on term/vote change
   and before acknowledging AppendEntries (configurable `FlushMode` for people who accept the risk).
 

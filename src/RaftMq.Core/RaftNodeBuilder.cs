@@ -16,9 +16,11 @@ namespace RaftMq;
 /// disposed, or when it fails to start. A builder starts at most one node.
 /// </para>
 /// <para>
-/// A node with storage that is not durable, such as <see cref="InMemoryStorage"/>, gets a new
-/// <see cref="NodeId"/> on every start and ignores <see cref="WithNodeId"/>: it has forgotten its
-/// vote, so it must not come back under the id it voted with.
+/// Storage that is not durable, such as <see cref="InMemoryStorage"/>, forgets the node's term,
+/// vote and log when the process stops. Restarting such a node under the same
+/// <see cref="NodeId"/> can break Raft safety: it may vote twice in one term or lose entries it
+/// acknowledged. Leave <see cref="WithNodeId"/> unset with such storage, so the node gets a new id
+/// on every start, unless the storage outlives the node (as in tests).
 /// </para>
 /// </remarks>
 public sealed class RaftNodeBuilder
@@ -137,8 +139,8 @@ public sealed class RaftNodeBuilder
     /// <param name="cancellationToken">Cancels the start.</param>
     /// <returns>The running node.</returns>
     /// <exception cref="InvalidOperationException">
-    /// No transport or bootstrap mode is set, this builder already started a node, or durable
-    /// storage holds a node's state but no node id is set.
+    /// No transport or bootstrap mode is set, this builder already started a node, or the storage
+    /// holds a node's state but no node id is set.
     /// </exception>
     public async Task<IRaftNode> StartAsync(CancellationToken cancellationToken = default)
     {
@@ -175,10 +177,8 @@ public sealed class RaftNodeBuilder
     }
 
     /// <summary>
-    /// Test hook: forms the cluster from a fixed configuration instead of a bootstrap mode, and
-    /// keeps the id from <see cref="WithNodeId"/> even with storage that is not durable (a test
-    /// may keep the same storage across restarts). Tests use it until the bootstrap handshake
-    /// exists, and to run static clusters after that.
+    /// Test hook: forms the cluster from a fixed configuration instead of a bootstrap mode. Tests
+    /// use it until the bootstrap handshake exists, and to run static clusters after that.
     /// </summary>
     internal RaftNodeBuilder WithStaticConfiguration(ClusterConfiguration configuration)
     {
