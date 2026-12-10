@@ -354,6 +354,9 @@ removed ─► wipe storage, new NodeId ─► Discovering
    wait for the latest term-and-vote write. A **passive observer** (the dashboard) receives the
    control channel and keeps the same table but never sends, so no node ever sees it or counts it
    as a node; it learns a node's version and metadata only from an `Announce` it receives.
+   Since anyone who can publish on the control channel can invent node ids, the table holds at
+   most 1024 nodes (it drops the one heard longest ago) and ignores an `Announce` with more than
+   64 metadata entries or 8192 characters of metadata; the builder rejects such metadata.
 2. **Join.** A leader that sees an `Announce` or `Heartbeat` from an unknown node, whose id is not
    tombstoned (see below), appends a configuration entry adding it as a **learner** (non-voting). The learner receives log entries
    or a snapshot.

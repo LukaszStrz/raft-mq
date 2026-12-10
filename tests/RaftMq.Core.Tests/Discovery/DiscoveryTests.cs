@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using RaftMq.Discovery;
 using RaftMq.Engine;
 using RaftMq.Messages;
@@ -182,6 +184,69 @@ public sealed class DiscoveryTests
     }
 
     [Fact]
+    public async Task Node_retries_an_announce_the_transport_failed_to_send()
+    {
+        await using var kit = new NodeTestKit();
+        var peer = await kit.StartPeerAsync(B);
+        await kit.StartAsync(A, ThreeVoters, configure: b => b.UseTransport(
+            new CountingTransport(new InMemoryTransport(kit.Hub)) { FailBroadcasts = 1 }));
+
+        await kit.SettleAsync();
+        peer.Discovery.Select(e => e.Type).Should().Equal([MessageType.Heartbeat], "the first Announce failed");
+
+        await kit.RunForAsync(Timing.DiscoveryHeartbeatInterval);
+        peer.Discovery.Count(e => e.Type == MessageType.Announce).Should().Be(1, "the next round sends the Announce again");
+    }
+
+    [Fact]
+    public async Task Table_drops_the_node_heard_longest_ago_when_full()
+    {
+        var time = new FakeTimeProvider(T0);
+        var table = new DiscoveryTable(time, NullLogger.Instance, capacity: 3);
+
+        foreach (var id in new[] { A, B, C })
+        {
+            table.Observe(DiscoveryEnvelope(id, new Heartbeat(IsLeader: false, [], [], [])));
+            time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        table.Observe(DiscoveryEnvelope(A, new Heartbeat(IsLeader: false, [], [], [])));
+        table.Observe(DiscoveryEnvelope(D, new Heartbeat(IsLeader: false, [], [], []))).Should().BeTrue();
+
+        table.Nodes.Select(n => n.Id).Should().Equal([A, C, D], "B was heard longest ago");
+    }
+
+    [Fact]
+    public void Table_ignores_an_announce_over_the_limits()
+    {
+        var table = new DiscoveryTable(new FakeTimeProvider(T0), NullLogger.Instance);
+        var tooMany = Enumerable.Range(0, DiscoveryTable.MaxMetadataEntries + 1).ToImmutableDictionary(i => $"k{i}", _ => "v");
+        var tooLong = ImmutableDictionary<string, string>.Empty.Add("k", new string('v', DiscoveryTable.MaxMetadataLength));
+
+        table.Observe(DiscoveryEnvelope(A, new Announce("1.0", T0, tooMany, []))).Should().BeFalse();
+        table.Observe(DiscoveryEnvelope(B, new Announce("1.0", T0, tooLong, []))).Should().BeFalse();
+        table.Observe(DiscoveryEnvelope(C, new Announce(new string('1', DiscoveryTable.MaxLibraryVersionLength + 1), T0, ImmutableDictionary<string, string>.Empty, []))).Should().BeFalse();
+        table.Nodes.Should().BeEmpty();
+
+        var fits = Enumerable.Range(0, DiscoveryTable.MaxMetadataEntries).ToImmutableDictionary(i => $"k{i}", _ => "v");
+        table.Observe(DiscoveryEnvelope(D, new Announce("1.0", T0, fits, []))).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Builder_rejects_metadata_over_the_limits()
+    {
+        var builder = new RaftNodeBuilder("test");
+        for (var i = 0; i < DiscoveryTable.MaxMetadataEntries; i++)
+        {
+            builder.WithMetadata($"k{i}", "v");
+        }
+
+        builder.Invoking(b => b.WithMetadata("one-more", "v")).Should().Throw<ArgumentException>();
+        builder.Invoking(b => b.WithMetadata("k0", new string('v', DiscoveryTable.MaxMetadataLength))).Should().Throw<ArgumentException>();
+        builder.Invoking(b => b.WithMetadata("k0", "replaced")).Should().NotThrow("replacing a key adds nothing");
+    }
+
+    [Fact]
     public void Builder_rejects_invalid_metadata()
     {
         var builder = new RaftNodeBuilder("test");
@@ -190,6 +255,9 @@ public sealed class DiscoveryTests
         builder.Invoking(b => b.WithMetadata(null!, "v")).Should().Throw<ArgumentNullException>();
         builder.Invoking(b => b.WithMetadata("k", null!)).Should().Throw<ArgumentNullException>();
     }
+
+    private static Envelope DiscoveryEnvelope(NodeId from, MessageBody body) =>
+        new(ProtocolVersion.Current, NodeTestKit.Cluster, from, null, 1, Incarnation, body);
 
     /// <summary>
     /// Counts what a transport sends, and whether it was disposed.
@@ -208,6 +276,11 @@ public sealed class DiscoveryTests
 
         public bool Disposed { get; private set; }
 
+        /// <summary>
+        /// Gets or sets how many of the next broadcasts throw. Used from the node's loop only.
+        /// </summary>
+        public int FailBroadcasts { get; set; }
+
         public int MaxMessageSize => inner.MaxMessageSize;
 
         public TransportState State => inner.State;
@@ -222,6 +295,12 @@ public sealed class DiscoveryTests
 
         public ValueTask BroadcastAsync(ReadOnlyMemory<byte> payload, CancellationToken ct)
         {
+            if (FailBroadcasts > 0)
+            {
+                FailBroadcasts--;
+                throw new InvalidOperationException("The broker refused the message.");
+            }
+
             Interlocked.Increment(ref _sent);
             return inner.BroadcastAsync(payload, ct);
         }

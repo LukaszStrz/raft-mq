@@ -42,17 +42,16 @@ internal sealed class NodeTestKit : IAsyncDisposable
         IStateMachine? stateMachine = null,
         Action<RaftNodeBuilder>? configure = null)
     {
-        var builder = new RaftNodeBuilder(Cluster);
-        configure?.Invoke(builder);
-        var node = (RaftNode)await builder
+        var builder = new RaftNodeBuilder(Cluster)
             .WithNodeId(id)
             .WithStaticConfiguration(configuration)
             .WithRandom(new Random(seed))
             .UseStateMachine(stateMachine ?? new KeyValueStateMachine())
             .UseTransport(new InMemoryTransport(Hub))
             .UseStorage(storage ?? new GatedStorage())
-            .UseTimeProvider(Time)
-            .StartAsync(TestContext.Current.CancellationToken);
+            .UseTimeProvider(Time);
+        configure?.Invoke(builder);
+        var node = (RaftNode)await builder.StartAsync(TestContext.Current.CancellationToken);
         Nodes.Add(node);
         _owned.Add(node);
         return node;

@@ -69,9 +69,11 @@ internal sealed partial class RaftNode
 
         _discoveryHeld = false;
 
-        if (Interlocked.Exchange(ref _announcePending, 0) == 1)
+        if (Interlocked.Exchange(ref _announcePending, 0) == 1
+            && !await BroadcastAsync(new Announce(LibraryVersion, _startedAt, _metadata, []), ct).ConfigureAwait(false))
         {
-            await BroadcastAsync(new Announce(LibraryVersion, _startedAt, _metadata, []), ct).ConfigureAwait(false);
+            // A heartbeat carries no metadata, so only another Announce repairs this one.
+            Volatile.Write(ref _announcePending, 1);
         }
 
         var heartbeat = new Heartbeat(_machine.Role == RaftRole.Leader, [], [], []);
@@ -84,17 +86,22 @@ internal sealed partial class RaftNode
     private ValueTask SendHeldDiscoveryAsync(CancellationToken ct) =>
         _discoveryHeld ? BroadcastDiscoveryAsync(ct) : default;
 
-    private async ValueTask BroadcastAsync(MessageBody body, CancellationToken ct)
+    /// <summary>
+    /// Broadcasts <paramref name="body"/>, and returns whether the transport accepted it.
+    /// </summary>
+    private async ValueTask<bool> BroadcastAsync(MessageBody body, CancellationToken ct)
     {
         var envelope = new Envelope(ProtocolVersion.Current, _clusterName, Id, null, _machine.CurrentTerm, _incarnation, body);
         try
         {
             await _transport.BroadcastAsync(_serializer.Serialize(envelope), ct).ConfigureAwait(false);
+            return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            // A lost discovery message is repaired by the next heartbeat.
+            // The next round repeats a heartbeat; the caller retries a failed Announce.
             LogBroadcastFailed(_logger, ex, envelope.Type);
+            return false;
         }
     }
 
