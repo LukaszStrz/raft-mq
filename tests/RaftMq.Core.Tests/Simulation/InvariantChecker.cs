@@ -1,0 +1,168 @@
+using RaftMq.Engine;
+
+namespace RaftMq.Tests.Simulation;
+
+/// <summary>
+/// The Raft safety properties (Raft paper, Figure 3) the simulation checks as the nodes step. Each
+/// hook is called right after the step that caused it, so a failure points at the step that broke
+/// the property.
+/// </summary>
+internal sealed class InvariantChecker(Simulation simulation)
+{
+    public const string ElectionSafety = "Election safety";
+    public const string LogMatching = "Log matching";
+    public const string LeaderCompleteness = "Leader completeness";
+    public const string StateMachineSafety = "State machine safety";
+    public const string CommittedNeverLost = "Committed entries never lost";
+    public const string Liveness = "Liveness";
+
+    private readonly Dictionary<long, NodeId> _leaders = [];
+    private readonly Dictionary<(long Index, long Term), (long PreviousTerm, LogEntry Entry)> _entries = [];
+
+    // Index -> the committed entry's term, and the lowest term in which a node saw it committed.
+    private readonly Dictionary<long, (long Term, long SeenInTerm)> _committed = [];
+    private readonly Dictionary<long, long> _applied = [];
+
+    public int LeadersElected => _leaders.Count;
+
+    public int CommittedCount => _committed.Count;
+
+    public long? CommittedTermAt(long index) => _committed.TryGetValue(index, out var c) ? c.Term : null;
+
+    /// <summary>
+    /// At most one leader per term (§5.2). When a node becomes leader, its log also holds every
+    /// entry committed in an earlier term (leader completeness, §5.4).
+    /// </summary>
+    public void OnStatus(SimNode node, RaftStatus status)
+    {
+        if (status.Role != RaftRole.Leader)
+        {
+            return;
+        }
+
+        if (_leaders.TryGetValue(status.Term, out var other) && other != node.Id)
+        {
+            simulation.Fail(ElectionSafety, $"{node.Id} and {other} are both leaders of term {status.Term}.");
+        }
+
+        _leaders[status.Term] = node.Id;
+
+        foreach (var (index, committed) in _committed)
+        {
+            // Only entries committed before this term must be there: a leader of an older term,
+            // elected late with votes granted earlier, may lack entries a newer leader committed.
+            if (committed.SeenInTerm <= status.Term && node.Machine!.Log.TermAt(index) != committed.Term)
+            {
+                simulation.Fail(
+                    LeaderCompleteness,
+                    $"{node.Id} leads term {status.Term} without entry {index} of term {committed.Term}, committed in term {committed.SeenInTerm}.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Log matching (§5.3): two entries with the same index and term hold the same command, and the
+    /// logs agree on the entry before them. By induction the logs are equal up to that index.
+    /// </summary>
+    public void OnAppended(SimNode node, LogWrite write)
+    {
+        var log = node.Machine!.Log;
+        foreach (var entry in write.Entries)
+        {
+            var previousTerm = log.TermAt(entry.Index - 1)
+                ?? throw new InvalidOperationException($"Entry {entry.Index} of {node.Id} has no entry before it.");
+            if (!_entries.TryGetValue((entry.Index, entry.Term), out var known))
+            {
+                _entries.Add((entry.Index, entry.Term), (previousTerm, entry));
+                continue;
+            }
+
+            if (known.PreviousTerm != previousTerm
+                || known.Entry.Kind != entry.Kind
+                || !known.Entry.Payload.Span.SequenceEqual(entry.Payload.Span))
+            {
+                simulation.Fail(
+                    LogMatching,
+                    $"{node.Id} holds {entry} after term {previousTerm}, but another node holds {known.Entry} after term {known.PreviousTerm}.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A committed index never changes its entry, and at the moment a node learns it is committed a
+    /// majority of voters have stored it durably, so no crash can lose it.
+    /// </summary>
+    public void OnCommitted(SimNode node, long fromIndex, long toIndex)
+    {
+        var log = node.Machine!.Log;
+        var term = node.Machine.CurrentTerm;
+        for (var index = fromIndex; index <= toIndex; index++)
+        {
+            var entryTerm = log.TermAt(index)!.Value;
+            if (_committed.TryGetValue(index, out var known))
+            {
+                if (known.Term != entryTerm)
+                {
+                    simulation.Fail(
+                        StateMachineSafety,
+                        $"{node.Id} committed entry {index} of term {entryTerm}, but entry {index} of term {known.Term} was committed before.");
+                }
+
+                _committed[index] = (known.Term, Math.Min(known.SeenInTerm, term));
+                continue;
+            }
+
+            _committed.Add(index, (entryTerm, term));
+            CheckStoredByMajority(index, entryTerm, $"{node.Id} saw it committed");
+        }
+    }
+
+    /// <summary>
+    /// A node's durable log dropped entries from <paramref name="fromIndex"/>: every committed entry
+    /// there must still be stored by a majority of voters.
+    /// </summary>
+    public void OnDurableTruncate(SimNode node, long fromIndex)
+    {
+        foreach (var (index, committed) in _committed)
+        {
+            if (index >= fromIndex)
+            {
+                CheckStoredByMajority(index, committed.Term, $"{node.Id} truncated its log from {fromIndex}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// State machine safety (§5.4.3): every node applies the same entry at each index, in order.
+    /// </summary>
+    public void OnApplied(SimNode node, long index, LogEntry entry)
+    {
+        if (_applied.TryGetValue(index, out var term))
+        {
+            if (term != entry.Term)
+            {
+                simulation.Fail(StateMachineSafety, $"{node.Id} applied {entry}, but another node applied the entry of term {term} at {index}.");
+            }
+        }
+        else
+        {
+            _applied.Add(index, entry.Term);
+        }
+
+        if (!_committed.TryGetValue(index, out var committed) || committed.Term != entry.Term)
+        {
+            simulation.Fail(StateMachineSafety, $"{node.Id} applied {entry}, which is not the committed entry at {index}.");
+        }
+    }
+
+    private void CheckStoredByMajority(long index, long term, string when)
+    {
+        var holders = simulation.Nodes.Count(n => n.DurableTermAt(index) == term);
+        if (holders < simulation.Majority)
+        {
+            simulation.Fail(
+                CommittedNeverLost,
+                $"Entry {index} of term {term} is committed, but only {holders} of {simulation.Nodes.Count} voters store it durably ({when}).");
+        }
+    }
+}

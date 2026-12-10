@@ -1,0 +1,289 @@
+using System.Globalization;
+using System.Text;
+using Microsoft.Extensions.Time.Testing;
+using RaftMq.Engine;
+using RaftMq.Transport.InMemory;
+
+namespace RaftMq.Tests.Simulation;
+
+/// <summary>
+/// A deterministic simulation of a static Raft cluster: 3 to 7 nodes over the fault-injecting
+/// InMemory transport, on a <see cref="FakeTimeProvider"/>, with random proposals, message loss,
+/// delay, duplication and reordering, partitions, slow disks, crashes and restarts. The
+/// <see cref="InvariantChecker"/> checks the Raft safety properties after every step, and the run
+/// ends by healing everything and checking that the cluster commits again.
+/// </summary>
+/// <remarks>
+/// One thread steps every node, in node order, and every random choice comes from the seed, so a
+/// seed replays the same run. The transport delivers on its own threads, so the simulation waits
+/// until every delivered message has reached its node's inbox before it steps the node.
+/// </remarks>
+internal sealed class Simulation : IDisposable
+{
+    public const string ClusterName = "simulation";
+
+    private const int TraceLength = 200;
+    private static readonly DateTimeOffset Start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private readonly Random _random;
+    private readonly FakeTimeProvider _time = new(Start);
+    private readonly Queue<string> _trace = new();
+    private readonly TimeSpan _maxDiskLatency;
+    private DateTimeOffset? _healAt;
+    private int _crashes;
+    private int _partitions;
+    private int _proposals;
+
+    public Simulation(SimulationOptions options)
+    {
+        Options = options;
+        _random = new Random(options.Seed);
+        Hub = new InMemoryTransportHub(InMemoryTransportHub.DefaultMaxMessageSize, InMemoryTransportHub.DefaultInboxCapacity, _time, new Random(_random.Next()));
+        var count = options.NodeCount ?? _random.Next(3, 8);
+        Nodes = [.. Enumerable.Range(1, count).Select(i => new SimNode(this, NodeId.Parse(i.ToString("x32", CultureInfo.InvariantCulture))))];
+        Configuration = new ClusterConfiguration(Nodes.Select(n => n.Id), [], []);
+        Majority = (count / 2) + 1;
+        _maxDiskLatency = TimeSpan.FromMilliseconds(_random.Next(1, 21));
+        Checker = new InvariantChecker(this);
+    }
+
+    public SimulationOptions Options { get; }
+
+    public InMemoryTransportHub Hub { get; }
+
+    public IReadOnlyList<SimNode> Nodes { get; }
+
+    public ClusterConfiguration Configuration { get; }
+
+    public int Majority { get; }
+
+    public InvariantChecker Checker { get; }
+
+    public DateTimeOffset Now => _time.GetUtcNow();
+
+    /// <summary>
+    /// Gets the last events of the run, oldest first.
+    /// </summary>
+    public IReadOnlyCollection<string> RecentEvents => _trace;
+
+    /// <summary>
+    /// Runs the simulation and returns a summary, or throws <see cref="SimulationFailure"/>.
+    /// </summary>
+    public string Run()
+    {
+        Trace($"{Nodes.Count} nodes, disk latency up to {_maxDiskLatency.TotalMilliseconds} ms, broken rule {Options.BrokenRule}");
+        foreach (var node in Nodes)
+        {
+            node.Start(Now, new Random(_random.Next()));
+        }
+
+        ChangeFaults();
+        var chaosEnd = Now + Options.ChaosDuration;
+        while (Now < chaosEnd)
+        {
+            StepAll();
+            Chaos();
+        }
+
+        Recover();
+        return $"seed {Options.Seed}: {Nodes.Count} nodes, {Checker.LeadersElected} terms with a leader, "
+            + $"{Checker.CommittedCount} entries committed of {_proposals} proposed, {_crashes} crashes, {_partitions} partitions";
+    }
+
+    public TimeSpan DrawDiskLatency() => TimeSpan.FromTicks((long)(_random.NextDouble() * _maxDiskLatency.Ticks));
+
+    public void Trace(string message)
+    {
+        if (_trace.Count == TraceLength)
+        {
+            _trace.Dequeue();
+        }
+
+        _trace.Enqueue($"{(Now - Start).TotalMilliseconds,9:F0} ms  {message}");
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    public void Fail(string invariant, string detail)
+    {
+        var text = new StringBuilder()
+            .AppendLine(CultureInfo.InvariantCulture, $"{invariant} violated with seed {Options.Seed} at {(Now - Start).TotalMilliseconds:F0} ms: {detail}")
+            .AppendLine(CultureInfo.InvariantCulture, $"Replay it with RAFTMQ_SEED={Options.Seed}. Last {_trace.Count} events:");
+        foreach (var line in _trace)
+        {
+            text.AppendLine(line);
+        }
+
+        throw new SimulationFailure(invariant, Options.Seed, text.ToString());
+    }
+
+    public void Dispose()
+    {
+        foreach (var node in Nodes)
+        {
+            node.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Moves the clock one step, then steps every node that is up, in node order.
+    /// </summary>
+    private void StepAll()
+    {
+        _time.Advance(Options.Step);
+        foreach (var node in Nodes)
+        {
+            if (!node.IsUp && node.RestartAt <= Now)
+            {
+                Trace($"{node.Id} restarts");
+                node.RestartAt = null;
+                node.Start(Now, new Random(_random.Next()));
+            }
+
+            // A node's own sends may be delivered at once, so wait before each node, not once per step.
+            WaitForDeliveries();
+            node.Step(Now);
+        }
+    }
+
+    private void Chaos()
+    {
+        var up = Nodes.Where(n => n.IsUp).ToList();
+        if (up.Count > 0 && _random.NextDouble() < 0.2)
+        {
+            Propose(up[_random.Next(up.Count)]);
+        }
+
+        if (up.Count > 0 && _random.NextDouble() < Options.CrashesPerSecond * Options.Step.TotalSeconds)
+        {
+            // Half the crashes hit a leader, to force elections.
+            var leaders = up.Where(n => n.Machine!.Role == RaftRole.Leader).ToList();
+            var node = leaders.Count > 0 && _random.NextDouble() < 0.5
+                ? leaders[_random.Next(leaders.Count)]
+                : up[_random.Next(up.Count)];
+            var downtime = TimeSpan.FromMilliseconds(_random.Next(10, (int)Options.MaxDowntime.TotalMilliseconds + 1));
+            Trace($"{node.Id} crashes for {downtime.TotalMilliseconds} ms");
+            node.Crash();
+            node.RestartAt = Now + downtime;
+            _crashes++;
+        }
+
+        if (_healAt is null && _random.NextDouble() < 1.0 / 400)
+        {
+            var side = Nodes.Where(_ => _random.NextDouble() < 0.5).Select(n => n.Id).ToList();
+            if (side.Count > 0 && side.Count < Nodes.Count)
+            {
+                Hub.Partition(side, Nodes.Select(n => n.Id).Except(side));
+                _healAt = Now + TimeSpan.FromMilliseconds(_random.Next(100, 4000));
+                _partitions++;
+                Trace($"partition {string.Join(',', side)} from the rest until {(_healAt.Value - Start).TotalMilliseconds} ms");
+            }
+        }
+        else if (_healAt <= Now)
+        {
+            Hub.HealPartitions();
+            _healAt = null;
+            Trace("partition healed");
+        }
+
+        if (_random.NextDouble() < 1.0 / 1000)
+        {
+            ChangeFaults();
+        }
+    }
+
+    private LogEntry? Propose(SimNode node)
+    {
+        var payload = Encoding.UTF8.GetBytes($"command {_proposals + 1} via {node.Id}");
+        var entry = node.Propose(payload, Now);
+        if (entry is not null)
+        {
+            _proposals++;
+        }
+
+        return entry;
+    }
+
+    private void ChangeFaults()
+    {
+        var maxDelay = TimeSpan.FromMilliseconds(_random.Next(1, 31));
+        Hub.Faults = new FaultPolicy
+        {
+            LossProbability = _random.NextDouble() * 0.2,
+            DuplicateProbability = _random.NextDouble() * 0.1,
+            ReorderProbability = _random.NextDouble() * 0.2,
+            MinDelay = maxDelay / 4,
+            MaxDelay = maxDelay,
+        };
+        Trace($"faults: {Hub.Faults}");
+    }
+
+    /// <summary>
+    /// Heals the network, restarts every node and checks liveness: within
+    /// <see cref="SimulationOptions.RecoveryLimit"/> a leader commits one more command and every
+    /// node applies it.
+    /// </summary>
+    private void Recover()
+    {
+        Trace("recovery: network healed, every node up");
+        Hub.HealPartitions();
+        _healAt = null;
+        Hub.Faults = new FaultPolicy { MinDelay = TimeSpan.FromMilliseconds(1), MaxDelay = TimeSpan.FromMilliseconds(10) };
+        foreach (var node in Nodes.Where(n => !n.IsUp))
+        {
+            node.RestartAt = Now;
+        }
+
+        var limit = Now + Options.RecoveryLimit;
+        LogEntry? marker = null;
+        while (Now < limit)
+        {
+            StepAll();
+            if (marker is not null)
+            {
+                if (Nodes.All(n => n.AppliedIndex >= marker.Index && n.Machine!.Log.TermAt(marker.Index) == marker.Term))
+                {
+                    return;
+                }
+
+                // A new leader may have replaced the command before it committed: propose it again.
+                var replaced = Checker.CommittedTermAt(marker.Index) is { } term && term != marker.Term;
+                if (replaced || Nodes.All(n => n.Machine!.Log.TermAt(marker.Index) != marker.Term))
+                {
+                    marker = null;
+                }
+            }
+
+            if (marker is null && Nodes.Where(n => n.Machine!.Role == RaftRole.Leader).ToList() is [var leader])
+            {
+                marker = Propose(leader);
+            }
+        }
+
+        Fail(InvariantChecker.Liveness, $"the healed cluster did not apply a new command on every node within {Options.RecoveryLimit.TotalSeconds} s.");
+    }
+
+    private void WaitForDeliveries()
+    {
+        var spin = new SpinWait();
+        var started = Environment.TickCount64;
+        while (Hub.UndeliveredCount != 0)
+        {
+            if (Environment.TickCount64 - started > 10_000)
+            {
+                throw new TimeoutException("The transport did not deliver its messages within 10 s.");
+            }
+
+            spin.SpinOnce(sleep1Threshold: -1);
+        }
+    }
+}
+
+/// <summary>
+/// A simulation run broke a Raft invariant. The message names the seed and the last events.
+/// </summary>
+internal sealed class SimulationFailure(string invariant, int seed, string message) : Exception(message)
+{
+    public string Invariant { get; } = invariant;
+
+    public int Seed { get; } = seed;
+}

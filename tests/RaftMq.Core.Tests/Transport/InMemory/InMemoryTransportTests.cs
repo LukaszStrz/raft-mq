@@ -289,6 +289,59 @@ public sealed class InMemoryTransportTests
         transport.State.Should().Be(TransportState.Faulted);
     }
 
+    [Fact]
+    public async Task Hub_counts_messages_until_their_callback_returns()
+    {
+        var hub = new InMemoryTransportHub();
+        var (transport, id, entered, release) = await StartBlockedAsync(hub);
+        await using var _ = transport;
+
+        for (byte i = 0; i < 3; i++)
+        {
+            await transport.SendAsync(id, new[] { i }, Ct);
+        }
+
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        hub.UndeliveredCount.Should().Be(3);
+
+        release.SetResult();
+        await WaitUntilAsync(() => hub.UndeliveredCount == 0);
+    }
+
+    [Fact]
+    public async Task Hub_stops_counting_the_messages_a_disposed_transport_drops()
+    {
+        var hub = new InMemoryTransportHub();
+        var (transport, id, entered, release) = await StartBlockedAsync(hub);
+        for (byte i = 0; i < 3; i++)
+        {
+            await transport.SendAsync(id, new[] { i }, Ct);
+        }
+
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        var disposing = transport.DisposeAsync();
+        release.SetResult();
+        await disposing;
+
+        hub.UndeliveredCount.Should().Be(0);
+    }
+
+    private static async Task<(InMemoryTransport Transport, NodeId Id, TaskCompletionSource Entered, TaskCompletionSource Release)> StartBlockedAsync(InMemoryTransportHub hub)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transport = new InMemoryTransport(hub);
+        var id = NodeId.New();
+        await transport.StartAsync(
+            new TransportContext(NewCluster(), id, async _ =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+            }),
+            Ct);
+        return (transport, id, entered, release);
+    }
+
     private static string NewCluster() => "inmemory-" + Guid.NewGuid().ToString("N");
 
     private static Func<InboundMessage, ValueTask> Record(ConcurrentQueue<byte[]> received) => m =>

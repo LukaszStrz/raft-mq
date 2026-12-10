@@ -1,0 +1,78 @@
+using System.Globalization;
+
+namespace RaftMq.Tests.Simulation;
+
+/// <summary>
+/// Runs the deterministic simulation over a list of seeds, and proves the harness catches broken rules.
+/// </summary>
+/// <remarks>
+/// CI runs seeds 1 to 100. Locally, <c>RAFTMQ_SEED=n</c> replays one seed, and
+/// <c>RAFTMQ_SEEDS=count</c> runs that many random seeds instead; a failure names its seed.
+/// Turn every seed that found a bug into a fixed-seed regression test.
+/// </remarks>
+public sealed class SimulationTests
+{
+    public const int CiSeedCount = 100;
+
+    public static TheoryData<int> Seeds()
+    {
+        if (Environment.GetEnvironmentVariable("RAFTMQ_SEED") is { Length: > 0 } seed)
+        {
+            return [int.Parse(seed, CultureInfo.InvariantCulture)];
+        }
+
+        if (Environment.GetEnvironmentVariable("RAFTMQ_SEEDS") is { Length: > 0 } count)
+        {
+            return [.. Enumerable.Range(0, int.Parse(count, CultureInfo.InvariantCulture)).Select(_ => Random.Shared.Next())];
+        }
+
+        return [.. Enumerable.Range(1, CiSeedCount)];
+    }
+
+    [Theory]
+    [MemberData(nameof(Seeds))]
+    public void Every_invariant_holds(int seed)
+    {
+        using var simulation = new Simulation(new SimulationOptions(seed));
+        var summary = simulation.Run();
+        TestContext.Current.SendDiagnosticMessage(summary);
+    }
+
+    [Fact]
+    public void The_same_seed_replays_the_same_run()
+    {
+        static string[] RunOnce()
+        {
+            using var simulation = new Simulation(new SimulationOptions(7));
+            return [simulation.Run(), .. simulation.RecentEvents];
+        }
+
+        var first = RunOnce();
+        first.Should().HaveCountGreaterThan(50, "the trace holds the elections, crashes and partitions of the run");
+        RunOnce().Should().Equal(first);
+    }
+
+    [Theory]
+    [InlineData(BrokenRule.SkipDurabilityBarrier)]
+    [InlineData(BrokenRule.DiskLostOnRestart)]
+    public void A_broken_rule_is_caught(BrokenRule rule)
+    {
+        SimulationFailure? caught = null;
+        for (var seed = 1; seed <= 20 && caught is null; seed++)
+        {
+            using var simulation = new Simulation(new SimulationOptions(seed) { BrokenRule = rule });
+            try
+            {
+                simulation.Run();
+            }
+            catch (SimulationFailure failure)
+            {
+                caught = failure;
+            }
+        }
+
+        caught.Should().NotBeNull("a broken {0} must fail a run within 20 seeds", rule);
+        caught!.Invariant.Should().NotBe(InvariantChecker.Liveness, "a safety invariant must catch it");
+        caught.Message.Should().Contain($"RAFTMQ_SEED={caught.Seed}");
+    }
+}
