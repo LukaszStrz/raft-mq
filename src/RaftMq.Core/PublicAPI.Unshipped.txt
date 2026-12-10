@@ -709,3 +709,21 @@ RaftMq.RemoteApplyException.RemoteApplyException() -> void
 RaftMq.RemoteApplyException.RemoteApplyException(string! exceptionType, string? message) -> void
 RaftMq.RemoteApplyException.RemoteApplyException(string? message) -> void
 RaftMq.RemoteApplyException.RemoteApplyException(string? message, System.Exception? innerException) -> void
+RaftMq.Discovery.DiscoveredNode
+RaftMq.Discovery.DiscoveredNode.FirstSeen.get -> System.DateTimeOffset
+RaftMq.Discovery.DiscoveredNode.Id.get -> RaftMq.NodeId
+RaftMq.Discovery.DiscoveredNode.Incarnation.get -> string!
+RaftMq.Discovery.DiscoveredNode.IsLeader.get -> bool
+RaftMq.Discovery.DiscoveredNode.LastSeen.get -> System.DateTimeOffset
+RaftMq.Discovery.DiscoveredNode.LibraryVersion.get -> string?
+RaftMq.Discovery.DiscoveredNode.Metadata.get -> System.Collections.Immutable.ImmutableDictionary<string!, string!>!
+RaftMq.Discovery.DiscoveredNode.StartedAt.get -> System.DateTimeOffset?
+RaftMq.Discovery.DiscoveredNode.Term.get -> long
+RaftMq.Discovery.DiscoveryObserver
+RaftMq.Discovery.DiscoveryObserver.ClusterName.get -> string!
+RaftMq.Discovery.DiscoveryObserver.DisposeAsync() -> System.Threading.Tasks.ValueTask
+RaftMq.Discovery.DiscoveryObserver.Id.get -> RaftMq.NodeId
+RaftMq.Discovery.DiscoveryObserver.Nodes.get -> System.Collections.Generic.IReadOnlyList<RaftMq.Discovery.DiscoveredNode!>!
+RaftMq.IRaftNode.DiscoveredNodes.get -> System.Collections.Generic.IReadOnlyList<RaftMq.Discovery.DiscoveredNode!>!
+RaftMq.RaftNodeBuilder.WithMetadata(string! key, string! value) -> RaftMq.RaftNodeBuilder!
+static RaftMq.Discovery.DiscoveryObserver.StartAsync(string! clusterName, RaftMq.Transport.ITransport! transport, System.TimeProvider? timeProvider = null, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<RaftMq.Discovery.DiscoveryObserver!>!

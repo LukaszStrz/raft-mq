@@ -110,3 +110,12 @@ internal sealed record ReadRequest(Guid RequestId) : RaftInput;
 /// <param name="Index">The last durable index.</param>
 /// <param name="Term">The term of the entry at <paramref name="Index"/>, to ignore a report about entries truncated since.</param>
 internal sealed record LogPersisted(long Index, long Term) : RaftInput;
+
+/// <summary>
+/// A request to hand leadership to another voter. A node that is not the leader, or is already
+/// transferring, ignores it; so does a leader with no other voter, or when
+/// <paramref name="Target"/> is not one. The caller reads
+/// <see cref="RaftStateMachine.TransferTarget"/> to see whether a transfer started and when it ends.
+/// </summary>
+/// <param name="Target">The voter to hand leadership to, or <see langword="null"/> for the most up-to-date voter.</param>
+internal sealed record TransferLeadership(NodeId? Target) : RaftInput;

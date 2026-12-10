@@ -177,6 +177,21 @@ internal sealed class SimNode : IDisposable
     }
 
     /// <summary>
+    /// Starts a leadership transfer to the most up-to-date voter if the node leads. Returns whether
+    /// a transfer is in progress.
+    /// </summary>
+    public bool TransferLeadership(DateTimeOffset now)
+    {
+        if (Machine is not { Role: RaftRole.Leader })
+        {
+            return false;
+        }
+
+        Handle(Machine.Step(new TransferLeadership(null), now), now);
+        return Machine.TransferTarget is not null;
+    }
+
+    /// <summary>
     /// Starts a read barrier. With <see cref="BrokenRule.StaleReads"/> the node reads its local
     /// state at once instead.
     /// </summary>
@@ -196,7 +211,7 @@ internal sealed class SimNode : IDisposable
     private ValueTask OnMessage(InboundMessage message)
     {
         var envelope = JsonMessageSerializer.Default.Deserialize(message.Payload);
-        if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or ReadIndex or ReadIndexResult)
+        if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or TimeoutNow or ReadIndex or ReadIndexResult)
         {
             _inbox.Enqueue(envelope);
         }

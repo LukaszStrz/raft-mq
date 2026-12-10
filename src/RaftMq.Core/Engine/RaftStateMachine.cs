@@ -12,9 +12,9 @@ namespace RaftMq.Engine;
 /// <remarks>
 /// <para>
 /// This version implements leader election (Raft paper §5.2 and the election restriction of §5.4.1)
-/// with PreVote and CheckQuorum (dissertation §9.6 and §6.2), and log replication and commit
-/// (§5.3, §5.4.2), and linearizable reads with ReadIndex (dissertation §6.4), over a static
-/// configuration.
+/// with PreVote and CheckQuorum (dissertation §9.6 and §6.2), log replication and commit
+/// (§5.3, §5.4.2), leadership transfer (dissertation §3.10) and linearizable reads with ReadIndex
+/// (dissertation §6.4), over a static configuration.
 /// </para>
 /// <para>
 /// Following the dissertation (§4.2.1), a node answers RequestVote and AppendEntries without
@@ -139,12 +139,13 @@ internal sealed partial class RaftStateMachine
     public RaftStatus Status => new(Role, CurrentTerm, Leader);
 
     /// <summary>
-    /// Gets when the node next needs a <see cref="Tick"/>: for a leader the next heartbeat or the
-    /// moment it would lose its quorum, whichever comes first; otherwise the election deadline or
-    /// the moment to ask the leader again for a read index, whichever comes first.
+    /// Gets when the node next needs a <see cref="Tick"/>: for a leader the next heartbeat, the
+    /// moment it would lose its quorum or the end of a leadership transfer, whichever comes first;
+    /// otherwise the election deadline or the moment to ask the leader again for a read index,
+    /// whichever comes first.
     /// </summary>
     public DateTimeOffset NextDeadline => Role == RaftRole.Leader
-        ? Min(_heartbeatDue, QuorumDeadline())
+        ? Min(Min(_heartbeatDue, QuorumDeadline()), _transferTarget is null ? DateTimeOffset.MaxValue : _transferDeadline)
         : Min(_electionDeadline, ForwardedReadDeadline());
 
     private RaftRole FollowerRole => Configuration.IsLearner(Self) ? RaftRole.Learner : RaftRole.Follower;
@@ -182,6 +183,9 @@ internal sealed partial class RaftStateMachine
             case ReadRequest read:
                 HandleReadRequest(read, now);
                 break;
+            case TransferLeadership transfer:
+                HandleTransferLeadership(transfer, now);
+                break;
         }
 
         FinishReads(now);
@@ -198,6 +202,7 @@ internal sealed partial class RaftStateMachine
                 return;
             }
 
+            CheckTransferDeadline(now);
             if (now >= _heartbeatDue)
             {
                 SendHeartbeats(now);
@@ -261,6 +266,9 @@ internal sealed partial class RaftStateMachine
                 break;
             case ReadIndexResult result:
                 HandleReadIndexResult(message.From, result);
+                break;
+            case TimeoutNow:
+                HandleTimeoutNow(message.From, message.Term, now);
                 break;
         }
     }
@@ -347,7 +355,7 @@ internal sealed partial class RaftStateMachine
         }
     }
 
-    private void StartElection(DateTimeOffset now)
+    private void StartElection(DateTimeOffset now, bool leadershipTransfer = false)
     {
         ResetElectionDeadline(now);
         if (!Configuration.IsVoter(Self))
@@ -378,7 +386,7 @@ internal sealed partial class RaftStateMachine
             return;
         }
 
-        var request = new RequestVote(_log.LastIndex, _log.LastTerm, PreVote: false, LeadershipTransfer: false);
+        var request = new RequestVote(_log.LastIndex, _log.LastTerm, PreVote: false, leadershipTransfer);
         foreach (var voter in Configuration.Voters)
         {
             if (voter != Self)
@@ -422,6 +430,7 @@ internal sealed partial class RaftStateMachine
 
         Role = FollowerRole;
         Leader = leader;
+        EndTransfer();
         _votesGranted.Clear();
         _preVotesGranted.Clear();
         _progress.Clear();

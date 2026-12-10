@@ -49,7 +49,8 @@ internal sealed partial class RaftStateMachine
                 nameof(propose));
         }
 
-        if (Role != RaftRole.Leader)
+        // A leader handing over leadership takes no new work (dissertation §3.10).
+        if (Role != RaftRole.Leader || _transferTarget is not null)
         {
             return;
         }
@@ -167,6 +168,8 @@ internal sealed partial class RaftStateMachine
 
             progress.EndRound();
         }
+
+        ResendTimeoutNow();
     }
 
     private void HandleAppendEntriesResult(NodeId member, long term, AppendEntriesResult result)
@@ -187,6 +190,10 @@ internal sealed partial class RaftStateMachine
 
             progress.Succeeded(result.MatchIndex);
             AdvanceCommit();
+            if (member == _transferTarget)
+            {
+                SendTimeoutNowIfCaughtUp();
+            }
         }
         else
         {

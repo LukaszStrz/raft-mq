@@ -178,7 +178,13 @@ from Ongaro's dissertation (§4). V1 features:
 - Log replication with batching and pipelining limits, commit on majority, apply in order.
 - Snapshots: application-driven via `IStateMachine.CreateSnapshotAsync`, triggered by log size
   (configurable entry count / byte threshold); log compaction after snapshot.
-- Leadership transfer (`TimeoutNow`) used on graceful leader shutdown.
+- Leadership transfer (dissertation §3.10), used on graceful leader shutdown. The leader picks
+  the voter with the highest match index (ties go to the lowest NodeId), stops appending
+  proposals, brings that voter's log up to its own and sends it `TimeoutNow`. The target starts an
+  election at once, skipping PreVote, with `leadershipTransfer` set on its `RequestVote`. Proposals
+  made meanwhile, local or forwarded, wait. Once the leader steps down they are handled as on any
+  follower (forwarded, or `NotLeaderException`); if the transfer has not finished within
+  `ElectionTimeoutMin`, it is abandoned and they go ahead.
 - Proposals on a follower are forwarded to the known leader (`ForwardProposal`), or fail with
   `NotLeaderException` carrying the leader id if forwarding is disabled or the leader is unknown.
   Forwarding is on by default (`ForwardProposals = true`).
@@ -368,6 +374,17 @@ removed ─► wipe storage, new NodeId ─► Discovering
 1. **Announce.** On start a node broadcasts `Announce {nodeId, version, startedAt, metadata}` on
    the control channel and then sends a `Heartbeat` every `DiscoveryHeartbeatInterval`
    (default 1 s). Metadata is free-form key/values from the app (e.g. host, zone).
+   A node that hears a node it did not know yet broadcasts its `Announce` again with its next
+   heartbeat (at most once per interval), so nodes that missed an `Announce` or started later
+   still learn each other's metadata. Each node keeps a table of the nodes it heard (id,
+   incarnation, term, leader flag, version, start time, metadata, first and last seen), whether or
+   not they are members. Discovery messages reveal the sender's term, so like Raft messages they
+   wait for the latest term-and-vote write. A **passive observer** (the dashboard) receives the
+   control channel and keeps the same table but never sends, so no node ever sees it or counts it
+   as a node; it learns a node's version and metadata only from an `Announce` it receives.
+   Since anyone who can publish on the control channel can invent node ids, the table holds at
+   most 1024 nodes (it drops the one heard longest ago) and ignores an `Announce` with more than
+   64 metadata entries or 8192 characters of metadata; the builder rejects such metadata.
 2. **Join.** A leader that sees an `Announce` or `Heartbeat` from an unknown node, whose id is not
    tombstoned (see below), appends a configuration entry adding it as a **learner** (non-voting). The learner receives log entries
    or a snapshot.
