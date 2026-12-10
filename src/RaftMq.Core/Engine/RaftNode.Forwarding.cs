@@ -93,6 +93,15 @@ internal sealed partial class RaftNode
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+
+        // During a leadership transfer it waits like a local proposal: when the transfer ends it is
+        // proposed here, or forwarded to the new leader, or answered NotLeader.
+        if (_machine.TransferTarget is not null)
+        {
+            _pausedProposals.Add(new ProposeRequest(proposal.Command, completion));
+            return;
+        }
+
         await StepAsync(new Propose(LogEntryKind.Command, proposal.Command), ct, completion).ConfigureAwait(false);
     }
 

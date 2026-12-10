@@ -171,10 +171,25 @@ internal sealed class SimNode : IDisposable
         return entry;
     }
 
+    /// <summary>
+    /// Starts a leadership transfer to the most up-to-date voter if the node leads. Returns whether
+    /// a transfer is in progress.
+    /// </summary>
+    public bool TransferLeadership(DateTimeOffset now)
+    {
+        if (Machine is not { Role: RaftRole.Leader })
+        {
+            return false;
+        }
+
+        Handle(Machine.Step(new TransferLeadership(null), now), now);
+        return Machine.TransferTarget is not null;
+    }
+
     private ValueTask OnMessage(InboundMessage message)
     {
         var envelope = JsonMessageSerializer.Default.Deserialize(message.Payload);
-        if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult)
+        if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or TimeoutNow)
         {
             _inbox.Enqueue(envelope);
         }
