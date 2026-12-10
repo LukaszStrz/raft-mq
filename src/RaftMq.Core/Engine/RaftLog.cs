@@ -49,12 +49,12 @@ internal sealed class RaftLog
     /// <summary>
     /// Gets the index of the last entry covered by the snapshot, or 0.
     /// </summary>
-    public long BaseIndex { get; }
+    public long BaseIndex { get; private set; }
 
     /// <summary>
     /// Gets the term of the last entry covered by the snapshot, or 0.
     /// </summary>
-    public long BaseTerm { get; }
+    public long BaseTerm { get; private set; }
 
     /// <summary>
     /// Gets the index of the first entry held in memory. Larger than <see cref="LastIndex"/> when the
@@ -195,6 +195,36 @@ internal sealed class RaftLog
         ArgumentOutOfRangeException.ThrowIfLessThan(index, FirstIndex);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(index, LastIndex);
         _entries.RemoveRange((int)(index - FirstIndex), (int)(LastIndex - index + 1));
+    }
+
+    /// <summary>
+    /// Drops the entries up to <paramref name="index"/>, which a snapshot now covers, and keeps the
+    /// rest. The entry at <paramref name="index"/> becomes the base.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The index is below the base or past the end.</exception>
+    public void CompactTo(long index)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(index, BaseIndex);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(index, LastIndex);
+        var term = TermAt(index)!.Value;
+        _entries.RemoveRange(0, (int)(index - BaseIndex));
+        BaseIndex = index;
+        BaseTerm = term;
+    }
+
+    /// <summary>
+    /// Drops every entry and starts the log after a snapshot that ends at <paramref name="index"/>
+    /// in <paramref name="term"/>, as a follower does when a snapshot replaces a log that does not
+    /// hold that entry.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The index or term is less than 1.</exception>
+    public void ResetTo(long index, long term)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(index, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(term, 1);
+        _entries.Clear();
+        BaseIndex = index;
+        BaseTerm = term;
     }
 
     private bool CanAppend(LogEntry entry) => entry.Index == LastIndex + 1 && entry.Term >= LastTerm;

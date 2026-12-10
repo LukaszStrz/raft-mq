@@ -19,8 +19,11 @@ namespace RaftMq.Tests.Simulation;
 /// write, an <see cref="AppendEntriesResult"/> also for the latest log write; a completed log write
 /// is reported to the machine as <see cref="LogPersisted"/>; committed entries are applied in order,
 /// through the replicated <see cref="ClientSessions"/>; a read completes once its read index is applied.
+/// Snapshots follow the <see cref="Applier"/>: once enough entries are applied and durable, the
+/// node stores a snapshot of its sessions (the simulated state machine has no other state) and
+/// compacts its log; a leader sends it in chunks read from the disk to a follower too far behind.
 /// A crash loses the machine, the writes in flight, the held messages and what was applied; a
-/// restart loads the disk, as <see cref="RaftNode"/> does on start.
+/// restart loads the disk and its snapshot, as <see cref="RaftNode"/> does on start.
 /// </remarks>
 internal sealed class SimNode : IDisposable
 {
@@ -44,6 +47,10 @@ internal sealed class SimNode : IDisposable
     private long _commitIndex;
     private bool _startedBefore;
     private ClientSessions? _sessions;
+    private SnapshotMetadata? _diskSnapshot;
+    private long _snapshotIndex;
+    private long _durableLogIndex;
+    private SnapshotMetadata? _pendingCompaction;
 
     public SimNode(Simulation simulation, NodeId id)
     {
@@ -95,14 +102,25 @@ internal sealed class SimNode : IDisposable
             Id,
             _simulation.Configuration,
             _simulation.Options.Timing,
-            RaftReplicationOptions.Default,
+            _simulation.Options.Replication,
             random,
             state,
             entries,
             now);
         _commitIndex = Machine.CommitIndex;
         AppliedIndex = _commitIndex;
+        _snapshotIndex = _commitIndex;
+        _durableLogIndex = Machine.Log.LastIndex;
+        _diskSnapshot = state.Snapshot;
         _sessions = new ClientSessions(_simulation.Options.Timing.ClientSessionTimeout);
+        if (Sync(_disk.OpenSnapshotAsync()) is { } snapshot)
+        {
+            using (snapshot)
+            {
+                _sessions = SnapshotFormat.ReadHeader(snapshot, _simulation.Options.Timing.ClientSessionTimeout);
+            }
+        }
+
         _simulation.Checker.OnStarted(this);
         _transport = new InMemoryTransport(_simulation.Hub);
         _transport.StartAsync(new TransportContext(Simulation.ClusterName, Id, OnMessage), CancellationToken.None)
@@ -124,6 +142,7 @@ internal sealed class SimNode : IDisposable
         _commitIndex = 0;
         AppliedIndex = 0;
         _sessions = null;
+        _pendingCompaction = null;
     }
 
     public void Dispose()
@@ -215,7 +234,8 @@ internal sealed class SimNode : IDisposable
     private ValueTask OnMessage(InboundMessage message)
     {
         var envelope = JsonMessageSerializer.Default.Deserialize(message.Payload);
-        if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or TimeoutNow or ReadIndex or ReadIndexResult)
+        if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or TimeoutNow or ReadIndex or ReadIndexResult
+            or InstallSnapshot or InstallSnapshotResult)
         {
             _inbox.Enqueue(envelope);
         }
@@ -236,7 +256,7 @@ internal sealed class SimNode : IDisposable
             _simulation.Checker.OnAppended(this, log);
         }
 
-        if (result.Persist is not null || result.Log is not null)
+        if (result.Persist is not null || result.Log is not null || result.InstallSnapshot is not null)
         {
             var sequence = ++_lastWrite;
             if (result.Persist is not null)
@@ -244,7 +264,7 @@ internal sealed class SimNode : IDisposable
                 _lastTermAndVoteWrite = sequence;
             }
 
-            if (result.Log is not null)
+            if (result.Log is not null || result.InstallSnapshot is not null)
             {
                 _lastLogWrite = sequence;
             }
@@ -252,7 +272,22 @@ internal sealed class SimNode : IDisposable
             // Writes complete in order, each after its own disk latency.
             var due = now + _simulation.DrawDiskLatency();
             _lastWriteDue = due > _lastWriteDue ? due : _lastWriteDue;
-            _writes.Enqueue(new PendingWrite(sequence, _lastWriteDue, result.Persist, result.Log));
+            _writes.Enqueue(new PendingWrite(sequence, _lastWriteDue, result.Persist, result.Log, result.InstallSnapshot));
+        }
+
+        if (result.InstallSnapshot is { } install)
+        {
+            // The applier restores the snapshot's sessions; entries it covers are never applied here.
+            var index = install.Metadata.LastIncludedIndex;
+            _simulation.Checker.OnSnapshotInstalled(this, install.Metadata);
+            using (var data = SnapshotFormat.OpenRead(install.Data))
+            {
+                _sessions = SnapshotFormat.ReadHeader(data, _simulation.Options.Timing.ClientSessionTimeout);
+            }
+
+            _commitIndex = Math.Max(_commitIndex, index);
+            AppliedIndex = Math.Max(AppliedIndex, index);
+            _snapshotIndex = Math.Max(_snapshotIndex, index);
         }
 
         if (result.StatusChanged is { } status)
@@ -271,6 +306,7 @@ internal sealed class SimNode : IDisposable
                 _simulation.Checker.OnApplied(this, index, entry);
                 Apply(entry);
                 AppliedIndex = index;
+                SnapshotIfDue(entry);
             }
         }
 
@@ -306,18 +342,87 @@ internal sealed class SimNode : IDisposable
 
         foreach (var message in result.Messages)
         {
-            var required = message.Body is AppendEntriesResult
-                ? Math.Max(_lastTermAndVoteWrite, _lastLogWrite)
-                : _lastTermAndVoteWrite;
-            if (required <= _durableWrite || _simulation.Options.BrokenRule == BrokenRule.SkipDurabilityBarrier)
-            {
-                Send(message);
-            }
-            else
-            {
-                _held.Add((required, message));
-            }
+            Dispatch(message);
         }
+
+        foreach (var request in result.SnapshotChunks)
+        {
+            SendChunk(request);
+        }
+
+        // The applier reports a stored snapshot to the loop later, as a new input.
+        if (_pendingCompaction is { } compaction)
+        {
+            _pendingCompaction = null;
+            Handle(machine.Step(new CompactLog(compaction), now), now);
+        }
+    }
+
+    private void Dispatch(OutboundMessage message)
+    {
+        var required = message.Body is AppendEntriesResult or InstallSnapshotResult
+            ? Math.Max(_lastTermAndVoteWrite, _lastLogWrite)
+            : _lastTermAndVoteWrite;
+        if (required <= _durableWrite || _simulation.Options.BrokenRule == BrokenRule.SkipDurabilityBarrier)
+        {
+            Send(message);
+        }
+        else
+        {
+            _held.Add((required, message));
+        }
+    }
+
+    /// <summary>
+    /// Reads a chunk of the snapshot on the disk and sends it, as <see cref="SnapshotStore"/> does,
+    /// unless the disk holds another snapshot by now.
+    /// </summary>
+    private void SendChunk(SnapshotChunkRequest request)
+    {
+        var snapshot = request.Snapshot;
+        if (_diskSnapshot?.LastIncludedIndex != snapshot.LastIncludedIndex || Sync(_disk.OpenSnapshotAsync()) is not { } stream)
+        {
+            return;
+        }
+
+        using (stream)
+        {
+            var size = _simulation.Options.Replication.SnapshotChunkBytes;
+            stream.Position = Math.Min(request.Offset, stream.Length);
+            var buffer = new byte[size];
+            var read = stream.ReadAtLeast(buffer, size, throwOnEndOfStream: false);
+            _simulation.Checker.OnChunkSent(read, size);
+            var body = new InstallSnapshot(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.Configuration, request.Offset, buffer.AsMemory(0, read), stream.Position >= stream.Length);
+            Dispatch(new OutboundMessage(request.To, request.Term, body));
+        }
+    }
+
+    /// <summary>
+    /// Takes a snapshot once enough entries are applied since the last one and the entry is
+    /// durable, as the applier does, and stores it at once.
+    /// </summary>
+    private void SnapshotIfDue(LogEntry entry)
+    {
+        var threshold = _simulation.Options.Replication.SnapshotThresholdEntries;
+        if (entry.Index - _snapshotIndex < threshold || entry.Index > _durableLogIndex)
+        {
+            return;
+        }
+
+        _snapshotIndex = entry.Index;
+        if (_diskSnapshot?.LastIncludedIndex >= entry.Index)
+        {
+            return;
+        }
+
+        var metadata = new SnapshotMetadata(entry.Index, entry.Term, _simulation.Configuration);
+        using var data = new MemoryStream();
+        SnapshotFormat.WriteHeader(data, _sessions!);
+        data.Position = 0;
+        Sync(_disk.SaveSnapshotAsync(metadata, data));
+        _diskSnapshot = metadata;
+        _pendingCompaction = metadata;
+        _simulation.Checker.OnSnapshotTaken();
     }
 
     /// <summary>
@@ -347,6 +452,38 @@ internal sealed class SimNode : IDisposable
             Sync(_disk.SaveTermAndVoteAsync(termAndVote.Term, termAndVote.VotedFor));
         }
 
+        if (write.Snapshot is { Metadata: var snapshot } install && !(_diskSnapshot?.LastIncludedIndex >= snapshot.LastIncludedIndex))
+        {
+            using (var data = SnapshotFormat.OpenRead(install.Data))
+            {
+                Sync(_disk.SaveSnapshotAsync(snapshot, data));
+            }
+
+            // The disk keeps its log after the snapshot only if it holds the snapshot's last entry;
+            // either way the snapshot holds the committed entries up to it.
+            var index = snapshot.LastIncludedIndex;
+            if (DurableTermAt(index) != snapshot.LastIncludedTerm)
+            {
+                _durableTerms.Clear();
+            }
+
+            for (var at = 1L; at <= index; at++)
+            {
+                var term = _simulation.Checker.CommittedTermAt(at) ?? 0;
+                if (at <= _durableTerms.Count)
+                {
+                    _durableTerms[(int)at - 1] = term;
+                }
+                else
+                {
+                    _durableTerms.Add(term);
+                }
+            }
+
+            _diskSnapshot = snapshot;
+            _durableLogIndex = index;
+        }
+
         if (write.Log is { } log)
         {
             var truncated = false;
@@ -357,10 +494,16 @@ internal sealed class SimNode : IDisposable
                 truncated = true;
             }
 
+            if (log.TruncateFrom is { } truncatedFrom)
+            {
+                _durableLogIndex = Math.Min(_durableLogIndex, truncatedFrom - 1);
+            }
+
             if (!log.Entries.IsEmpty)
             {
                 Sync(_disk.AppendAsync(log.Entries));
                 _durableTerms.AddRange(log.Entries.Select(e => e.Term));
+                _durableLogIndex = log.Entries[^1].Index;
             }
 
             if (truncated)
@@ -403,5 +546,5 @@ internal sealed class SimNode : IDisposable
     private static T Sync<T>(ValueTask<T> task) =>
         task.IsCompletedSuccessfully ? task.Result : task.AsTask().GetAwaiter().GetResult();
 
-    private sealed record PendingWrite(long Sequence, DateTimeOffset Due, TermAndVote? TermAndVote, LogWrite? Log);
+    private sealed record PendingWrite(long Sequence, DateTimeOffset Due, TermAndVote? TermAndVote, LogWrite? Log, SnapshotInstall? Snapshot);
 }

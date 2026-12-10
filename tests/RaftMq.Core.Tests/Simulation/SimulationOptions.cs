@@ -87,6 +87,16 @@ internal sealed record SimulationOptions(int Seed)
     };
 
     /// <summary>
+    /// Gets the replication limits. Snapshots are taken every few entries and sent in small chunks,
+    /// so a run compacts often and a node that was down or cut off catches up by snapshot.
+    /// </summary>
+    public RaftReplicationOptions Replication { get; init; } = new()
+    {
+        SnapshotThresholdEntries = 25,
+        SnapshotChunkBytes = 64,
+    };
+
+    /// <summary>
     /// Gets how long a simulated client keeps retrying a proposal before it gives up on it. It is
     /// shorter than <see cref="RaftTimingOptions.ClientSessionTimeout"/>, as the spec requires, so a
     /// retry always finds its session.

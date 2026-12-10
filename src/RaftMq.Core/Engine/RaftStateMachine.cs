@@ -14,7 +14,7 @@ namespace RaftMq.Engine;
 /// This version implements leader election (Raft paper §5.2 and the election restriction of §5.4.1)
 /// with PreVote and CheckQuorum (dissertation §9.6 and §6.2), log replication and commit
 /// (§5.3, §5.4.2), leadership transfer (dissertation §3.10) and linearizable reads with ReadIndex
-/// (dissertation §6.4), over a static configuration.
+/// (dissertation §6.4), and snapshots with log compaction (§7), over a static configuration.
 /// </para>
 /// <para>
 /// Following the dissertation (§4.2.1), a node answers RequestVote and AppendEntries without
@@ -98,6 +98,7 @@ internal sealed partial class RaftStateMachine
         CurrentTerm = state.CurrentTerm;
         VotedFor = state.VotedFor;
         CommitIndex = _log.BaseIndex;
+        _snapshot = state.Snapshot;
         _persistedIndex = _log.LastIndex;
         Role = FollowerRole;
         ResetElectionDeadline(now);
@@ -186,6 +187,9 @@ internal sealed partial class RaftStateMachine
             case TransferLeadership transfer:
                 HandleTransferLeadership(transfer, now);
                 break;
+            case CompactLog compact:
+                HandleCompactLog(compact);
+                break;
         }
 
         FinishReads(now);
@@ -269,6 +273,13 @@ internal sealed partial class RaftStateMachine
                 break;
             case TimeoutNow:
                 HandleTimeoutNow(message.From, message.Term, now);
+                break;
+            case InstallSnapshot install:
+                HandleInstallSnapshot(message.From, message.Term, install, now);
+                break;
+            case InstallSnapshotResult result:
+                RecordFollowerContact(message.From, message.Term, now);
+                HandleInstallSnapshotResult(message.From, message.Term, result);
                 break;
         }
     }
@@ -456,7 +467,8 @@ internal sealed partial class RaftStateMachine
     {
         var status = Status;
         var log = TakeLogWrite();
-        if (!_persistPending && _outbox.Count == 0 && status == before && log is null && CommitIndex == commitBefore && _readResults.Count == 0)
+        if (!_persistPending && _outbox.Count == 0 && status == before && log is null && CommitIndex == commitBefore && _readResults.Count == 0
+            && _chunkRequests.Count == 0 && _install is null)
         {
             return StepResult.None;
         }
@@ -465,12 +477,18 @@ internal sealed partial class RaftStateMachine
         var messages = _outbox.ToImmutableArray();
         _outbox.Clear();
         _persistPending = false;
+        var chunks = _chunkRequests.ToImmutableArray();
+        _chunkRequests.Clear();
+        var install = _install;
+        _install = null;
         return new StepResult(
             persist,
             messages,
             status == before ? null : status,
             log,
             CommitIndex == commitBefore ? null : CommitIndex,
-            TakeReadResults());
+            TakeReadResults(),
+            chunks,
+            install);
     }
 }

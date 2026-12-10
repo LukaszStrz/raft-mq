@@ -178,6 +178,25 @@ from Ongaro's dissertation (§4). V1 features:
 - Log replication with batching and pipelining limits, commit on majority, apply in order.
 - Snapshots: application-driven via `IStateMachine.CreateSnapshotAsync`, triggered by log size
   (configurable entry count / byte threshold); log compaction after snapshot.
+  - The applier takes a snapshot between two applies once `SnapshotThresholdEntries` entries
+    (default 10,000) or `SnapshotThresholdBytes` payload bytes (default 64 MiB) were applied since
+    the last one, and only at an entry its own log has stored durably. The stored snapshot is the
+    engine's header (format version and the replicated client sessions) followed by the
+    application's bytes, so sessions survive compaction and travel with the snapshot. Once it is
+    stored, the node drops the log entries it covers. A failed snapshot is logged and retried at
+    the next threshold. On start, a node restores the application state and the sessions from
+    its stored snapshot and applies the committed entries after it.
+  - A leader that no longer holds the entries a follower needs sends its stored snapshot in
+    chunks of at most `SnapshotChunkBytes`, one unanswered chunk at a time; the follower answers
+    each with the offset it expects next, and a chunk unanswered for a whole heartbeat round is
+    sent again. The follower assembles the chunks of one leader, term and snapshot only. With
+    the last chunk it stores the snapshot (the answer waits for that write, like an
+    AppendEntries success), keeps its log after the snapshot if it holds the snapshot's last entry
+    and discards it otherwise, and restores the snapshot in its applier. A follower that has
+    already committed the snapshot's last entry reports it done without installing it.
+  - V1 holds a snapshot in memory while it is taken and while a follower assembles it, so a
+    snapshot must fit in memory (and below 2 GiB). Streaming through temporary files can come
+    later without a wire change.
 - Leadership transfer (dissertation §3.10), used on graceful leader shutdown. The leader picks
   the voter with the highest match index (ties go to the lowest NodeId), stops appending
   proposals, brings that voter's log up to its own and sends it `TimeoutNow`. The target starts an

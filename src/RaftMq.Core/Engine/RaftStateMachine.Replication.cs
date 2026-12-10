@@ -111,13 +111,19 @@ internal sealed partial class RaftStateMachine
     /// <returns>Whether anything was sent.</returns>
     private bool SendAppend(NodeId member, FollowerProgress progress)
     {
+        if (progress.Snapshot is not null)
+        {
+            return RequestChunk(member, progress);
+        }
+
         if (progress.Probing)
         {
             return !progress.ProbeSent && SendBatch(member, progress);
         }
 
         var sent = false;
-        while (progress.InflightCount < _replication.MaxInflightAppends
+        while (progress.Snapshot is null
+            && progress.InflightCount < _replication.MaxInflightAppends
             && progress.NextIndex <= _log.LastIndex
             && SendBatch(member, progress))
         {
@@ -129,12 +135,11 @@ internal sealed partial class RaftStateMachine
 
     private bool SendBatch(NodeId member, FollowerProgress progress)
     {
-        // Entries below the log's first index are in the snapshot. Sending it comes with
-        // InstallSnapshot (T18); until then the follower waits.
+        // Entries below the log's first index are in the snapshot: send the snapshot instead.
         var next = progress.NextIndex;
         if (next < _log.FirstIndex)
         {
-            return false;
+            return StartSnapshotTransfer(member, progress);
         }
 
         var prev = next - 1;
@@ -195,9 +200,14 @@ internal sealed partial class RaftStateMachine
                 SendTimeoutNowIfCaughtUp();
             }
         }
-        else
+        else if (progress.Snapshot is null)
         {
             progress.Probe(NextIndexAfterRejection(result));
+        }
+        else
+        {
+            // A heartbeat during a snapshot transfer fails until the snapshot is installed.
+            return;
         }
 
         SendAppend(member, progress);
