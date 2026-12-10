@@ -221,7 +221,18 @@ public readonly struct NodeId : IEquatable<NodeId>, IComparable<NodeId>, ICompar
 
     internal bool IsDefault => _high == 0 && _low == 0;
 
-    private static NodeId FromBigEndian(ReadOnlySpan<byte> bytes) =>
+    /// <summary>Writes the id's 16 bytes, most significant first, as <see cref="FromBigEndian"/> reads them.</summary>
+    /// <param name="destination">At least 16 bytes.</param>
+    internal void WriteBigEndian(Span<byte> destination)
+    {
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(destination, _high);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(destination[8..], _low);
+    }
+
+    /// <summary>Reads an id from 16 bytes, most significant first.</summary>
+    /// <param name="bytes">At least 16 bytes.</param>
+    /// <returns>The id.</returns>
+    internal static NodeId FromBigEndian(ReadOnlySpan<byte> bytes) =>
         new(
             System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(bytes),
             System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(bytes[8..]));

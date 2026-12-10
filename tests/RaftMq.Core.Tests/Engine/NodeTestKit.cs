@@ -3,6 +3,7 @@ using Microsoft.Extensions.Time.Testing;
 using RaftMq.Engine;
 using RaftMq.Messages;
 using RaftMq.Serialization;
+using RaftMq.Storage;
 using RaftMq.Transport;
 using RaftMq.Transport.InMemory;
 using static RaftMq.Tests.Engine.EngineTestKit;
@@ -27,7 +28,7 @@ internal sealed class NodeTestKit : IAsyncDisposable
 
     public IEnumerable<RaftNode> Leaders => Nodes.Where(n => n.IsLeader);
 
-    public async Task<RaftNode> StartAsync(NodeId id, ClusterConfiguration configuration, GatedStorage? storage = null, int seed = 1)
+    public async Task<RaftNode> StartAsync(NodeId id, ClusterConfiguration configuration, IRaftStorage? storage = null, int seed = 1)
     {
         var node = (RaftNode)await new RaftNodeBuilder(Cluster)
             .WithNodeId(id)
@@ -40,6 +41,17 @@ internal sealed class NodeTestKit : IAsyncDisposable
         Nodes.Add(node);
         _owned.Add(node);
         return node;
+    }
+
+    /// <summary>
+    /// Stops a node as a crash would, from the cluster's view: it disposes the node, which closes its
+    /// transport and storage, and leaves the kit's list of nodes.
+    /// </summary>
+    public async Task StopAsync(RaftNode node)
+    {
+        Nodes.Remove(node);
+        _owned.Remove(node);
+        await node.DisposeAsync();
     }
 
     public async Task<ScriptedPeer> StartPeerAsync(NodeId id)

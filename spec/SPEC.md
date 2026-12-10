@@ -309,6 +309,14 @@ safety depends on these surviving a restart.
   documented limitation, not enforced by the engine.
 - `FileStorage`: append-only segment files plus a small metadata file, `fsync` on term/vote change
   and before acknowledging AppendEntries (configurable `FlushMode` for people who accept the risk).
+  `FlushMode.Always` (default) forces every write to disk; `FlushMode.MetadataOnly` still forces
+  term, vote, configuration and snapshots but leaves log writes to the OS cache, so a power loss
+  can lose acknowledged entries. Every log record has a CRC-32C; on open, a torn or damaged record
+  at the end of the last segment is cut off with everything after it, and damage anywhere else
+  fails the open (it would lose acknowledged entries). The metadata file and snapshots are replaced
+  by write-to-temp, `fsync`, rename and directory `fsync`, and a wipe is atomic. One directory
+  belongs to one node (a lock file stops a second open). The node id is not stored there: the
+  application gives the node the same id on every start.
 
 Other backends (SQLite, RocksDB) are out of scope for V1.
 
