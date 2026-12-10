@@ -12,8 +12,8 @@ namespace RaftMq.Engine;
 /// <remarks>
 /// <para>
 /// This version implements leader election (Raft paper §5.2 and the election restriction of §5.4.1)
-/// with PreVote and CheckQuorum (dissertation §9.6 and §6.2) over a static configuration. Log
-/// replication and commit come later.
+/// with PreVote and CheckQuorum (dissertation §9.6 and §6.2), and log replication and commit
+/// (§5.3, §5.4.2), over a static configuration.
 /// </para>
 /// <para>
 /// Following the dissertation (§4.2.1), a node answers RequestVote and AppendEntries without
@@ -29,12 +29,12 @@ namespace RaftMq.Engine;
 internal sealed partial class RaftStateMachine
 {
     private readonly RaftTimingOptions _timing;
+    private readonly RaftReplicationOptions _replication;
     private readonly Random _random;
+    private readonly RaftLog _log;
     private readonly List<OutboundMessage> _outbox = [];
     private readonly HashSet<NodeId> _votesGranted = [];
 
-    private long _lastLogIndex;
-    private long _lastLogTerm;
     private DateTimeOffset _electionDeadline;
     private DateTimeOffset _heartbeatDue;
     private DateTimeOffset _leaderContact;
@@ -46,42 +46,58 @@ internal sealed partial class RaftStateMachine
     /// <param name="self">This node's id.</param>
     /// <param name="configuration">The cluster configuration.</param>
     /// <param name="timing">The engine's timers.</param>
+    /// <param name="replication">The batching and pipelining limits.</param>
     /// <param name="random">The source of election timeout jitter; seed it for reproducible runs.</param>
     /// <param name="state">The state loaded from storage.</param>
+    /// <param name="log">The stored log entries after the snapshot, from <see cref="RaftStorageState.FirstLogIndex"/> to <see cref="RaftStorageState.LastLogIndex"/>.</param>
     /// <param name="now">The current time, which starts the first election timeout.</param>
-    /// <exception cref="ArgumentException"><paramref name="self"/> is the all-zero node id.</exception>
+    /// <exception cref="ArgumentException"><paramref name="self"/> is the all-zero node id, or <paramref name="log"/> does not match <paramref name="state"/>.</exception>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timing"/> is not valid, or <paramref name="state"/> holds a negative term or log position.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timing"/> or <paramref name="replication"/> is not valid, or <paramref name="state"/> holds a negative term or log position.</exception>
     public RaftStateMachine(
         NodeId self,
         ClusterConfiguration configuration,
         RaftTimingOptions timing,
+        RaftReplicationOptions replication,
         Random random,
         RaftStorageState state,
+        IEnumerable<LogEntry> log,
         DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(timing);
+        ArgumentNullException.ThrowIfNull(replication);
         ArgumentNullException.ThrowIfNull(random);
         ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(log);
         if (self == default)
         {
             throw new ArgumentException("The node id must be valid.", nameof(self));
         }
 
         timing.Validate();
+        replication.Validate();
         ArgumentOutOfRangeException.ThrowIfNegative(state.CurrentTerm, nameof(state));
         ArgumentOutOfRangeException.ThrowIfNegative(state.LastLogIndex, nameof(state));
         ArgumentOutOfRangeException.ThrowIfNegative(state.LastLogTerm, nameof(state));
 
+        _log = new RaftLog(state.Snapshot?.LastIncludedIndex ?? 0, state.Snapshot?.LastIncludedTerm ?? 0, log);
+        if (_log.LastIndex != state.LastLogIndex || _log.LastTerm != state.LastLogTerm)
+        {
+            throw new ArgumentException(
+                $"The log ends at index {_log.LastIndex}, term {_log.LastTerm}, but the stored state says index {state.LastLogIndex}, term {state.LastLogTerm}.",
+                nameof(log));
+        }
+
         Self = self;
         Configuration = configuration;
         _timing = timing;
+        _replication = replication;
         _random = random;
         CurrentTerm = state.CurrentTerm;
         VotedFor = state.VotedFor;
-        _lastLogIndex = state.LastLogIndex;
-        _lastLogTerm = state.LastLogTerm;
+        CommitIndex = _log.BaseIndex;
+        _persistedIndex = _log.LastIndex;
         Role = FollowerRole;
         ResetElectionDeadline(now);
     }
@@ -140,11 +156,13 @@ internal sealed partial class RaftStateMachine
     /// <param name="now">The current time.</param>
     /// <returns>What to persist and send, and the new status if it changed.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="input"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="input"/> is a <see cref="Propose"/> of a no-op, or of a payload too large for one batch.</exception>
     public StepResult Step(RaftInput input, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(input);
 
         var before = Status;
+        var commitBefore = CommitIndex;
         switch (input)
         {
             case ReceivedMessage message:
@@ -153,9 +171,15 @@ internal sealed partial class RaftStateMachine
             case Tick:
                 HandleTick(now);
                 break;
+            case Propose propose:
+                HandlePropose(propose, now);
+                break;
+            case LogPersisted persisted:
+                HandleLogPersisted(persisted);
+                break;
         }
 
-        return TakeResult(before);
+        return TakeResult(before, commitBefore);
     }
 
     private void HandleTick(DateTimeOffset now)
@@ -221,8 +245,9 @@ internal sealed partial class RaftStateMachine
             case AppendEntries append:
                 HandleAppendEntries(message.From, message.Term, append, now);
                 break;
-            case AppendEntriesResult:
+            case AppendEntriesResult result:
                 RecordFollowerContact(message.From, message.Term, now);
+                HandleAppendEntriesResult(message.From, message.Term, result);
                 break;
         }
     }
@@ -300,17 +325,12 @@ internal sealed partial class RaftStateMachine
         _leaderContact = now;
         ResetElectionDeadline(now);
 
-        // Answer every accepted AppendEntries: the answer is what the leader's CheckQuorum counts.
-        // Until log replication (T10) brings the real consistency check, this node keeps only its
-        // last log position, so it reports success only when the leader's previous entry is
-        // provably that position (or the start of the log) and there is nothing to append.
-        var matches = request.Entries.IsEmpty
-            && (request.PrevLogIndex == 0 || (request.PrevLogIndex == _lastLogIndex && request.PrevLogTerm == _lastLogTerm));
-        Send(leader, new AppendEntriesResult(
-            Success: matches,
-            MatchIndex: matches ? request.PrevLogIndex : 0,
-            ConflictIndex: 0,
-            ConflictTerm: 0));
+        // Answer every well-formed AppendEntries: the answer is what the leader's CheckQuorum
+        // counts. The durability barrier holds a success back until the appended entries are stored.
+        if (AcceptEntries(term, request) is { } result)
+        {
+            Send(leader, result);
+        }
     }
 
     private void StartElection(DateTimeOffset now)
@@ -344,7 +364,7 @@ internal sealed partial class RaftStateMachine
             return;
         }
 
-        var request = new RequestVote(_lastLogIndex, _lastLogTerm, PreVote: false, LeadershipTransfer: false);
+        var request = new RequestVote(_log.LastIndex, _log.LastTerm, PreVote: false, LeadershipTransfer: false);
         foreach (var voter in Configuration.Voters)
         {
             if (voter != Self)
@@ -360,9 +380,13 @@ internal sealed partial class RaftStateMachine
         Leader = Self;
         ResetFollowerContacts(now);
         _votesGranted.Clear();
+        StartReplication(now);
 
-        // §5.2: announce leadership at once with empty AppendEntries.
+        // §5.2: announce leadership at once. The first round probes each member with the no-op.
         SendHeartbeats(now);
+
+        // A single voter commits alone, as soon as its no-op is durable.
+        AdvanceCommit();
     }
 
     private void BecomeFollower(long term, NodeId? leader, DateTimeOffset now)
@@ -384,23 +408,11 @@ internal sealed partial class RaftStateMachine
         Leader = leader;
         _votesGranted.Clear();
         _preVotesGranted.Clear();
-    }
-
-    private void SendHeartbeats(DateTimeOffset now)
-    {
-        _heartbeatDue = now + _timing.HeartbeatInterval;
-        var heartbeat = new AppendEntries(_lastLogIndex, _lastLogTerm, [], LeaderCommit: 0);
-        foreach (var member in Configuration.Voters.Union(Configuration.Learners))
-        {
-            if (member != Self)
-            {
-                Send(member, heartbeat);
-            }
-        }
+        _progress.Clear();
     }
 
     private bool IsUpToDate(long lastLogIndex, long lastLogTerm) =>
-        lastLogTerm > _lastLogTerm || (lastLogTerm == _lastLogTerm && lastLogIndex >= _lastLogIndex);
+        lastLogTerm > _log.LastTerm || (lastLogTerm == _log.LastTerm && lastLogIndex >= _log.LastIndex);
 
     private void ResetElectionDeadline(DateTimeOffset now)
     {
@@ -415,10 +427,11 @@ internal sealed partial class RaftStateMachine
 
     private static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a < b ? a : b;
 
-    private StepResult TakeResult(RaftStatus before)
+    private StepResult TakeResult(RaftStatus before, long commitBefore)
     {
         var status = Status;
-        if (!_persistPending && _outbox.Count == 0 && status == before)
+        var log = TakeLogWrite();
+        if (!_persistPending && _outbox.Count == 0 && status == before && log is null && CommitIndex == commitBefore)
         {
             return StepResult.None;
         }
@@ -427,6 +440,11 @@ internal sealed partial class RaftStateMachine
         var messages = _outbox.ToImmutableArray();
         _outbox.Clear();
         _persistPending = false;
-        return new StepResult(persist, messages, status == before ? null : status);
+        return new StepResult(
+            persist,
+            messages,
+            status == before ? null : status,
+            log,
+            CommitIndex == commitBefore ? null : CommitIndex);
     }
 }
