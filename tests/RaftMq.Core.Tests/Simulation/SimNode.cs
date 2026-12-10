@@ -50,6 +50,7 @@ internal sealed class SimNode : IDisposable
     private SnapshotMetadata? _diskSnapshot;
     private long _snapshotIndex;
     private long _durableLogIndex;
+    private readonly List<(long Sequence, long Floor)> _pendingReplacements = [];
     private SnapshotMetadata? _pendingCompaction;
 
     public SimNode(Simulation simulation, NodeId id)
@@ -143,6 +144,7 @@ internal sealed class SimNode : IDisposable
         AppliedIndex = 0;
         _sessions = null;
         _pendingCompaction = null;
+        _pendingReplacements.Clear();
     }
 
     public void Dispose()
@@ -273,6 +275,13 @@ internal sealed class SimNode : IDisposable
             var due = now + _simulation.DrawDiskLatency();
             _lastWriteDue = due > _lastWriteDue ? due : _lastWriteDue;
             _writes.Enqueue(new PendingWrite(sequence, _lastWriteDue, result.Persist, result.Log, result.InstallSnapshot));
+            var floor = Math.Min(
+                result.Log?.TruncateFrom ?? long.MaxValue,
+                result.InstallSnapshot is { } replacing ? replacing.Metadata.LastIncludedIndex + 1 : long.MaxValue);
+            if (floor != long.MaxValue)
+            {
+                _pendingReplacements.Add((sequence, floor));
+            }
         }
 
         if (result.InstallSnapshot is { } install)
@@ -404,7 +413,10 @@ internal sealed class SimNode : IDisposable
     private void SnapshotIfDue(LogEntry entry)
     {
         var threshold = _simulation.Options.Replication.SnapshotThresholdEntries;
-        if (entry.Index - _snapshotIndex < threshold || entry.Index > _durableLogIndex)
+        // As the node does: only entries stored durably that no queued write will replace.
+        if (entry.Index - _snapshotIndex < threshold
+            || entry.Index > _durableLogIndex
+            || _pendingReplacements.Any(p => entry.Index >= p.Floor))
         {
             return;
         }
@@ -513,6 +525,7 @@ internal sealed class SimNode : IDisposable
         }
 
         _durableWrite = write.Sequence;
+        _pendingReplacements.RemoveAll(p => p.Sequence <= write.Sequence);
         foreach (var (required, message) in _held)
         {
             if (required <= _durableWrite)

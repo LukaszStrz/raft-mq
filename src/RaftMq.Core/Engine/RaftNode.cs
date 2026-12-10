@@ -100,6 +100,8 @@ internal sealed partial class RaftNode : IRaftNode
     private long _commitIndex;
     private long _lastLogIndex;
     private long _durableLogIndex;
+    private long _storedLogIndex;
+    private readonly List<(long Sequence, long Floor)> _pendingReplacements = [];
     private long _logBaseIndex;
     private long _handedToApplier;
     private int _queuedMessages;
@@ -135,6 +137,7 @@ internal sealed partial class RaftNode : IRaftNode
         _handedToApplier = machine.CommitIndex;
         _lastLogIndex = machine.Log.LastIndex;
         _durableLogIndex = machine.Log.LastIndex;
+        _storedLogIndex = machine.Log.LastIndex;
         _logBaseIndex = machine.Log.BaseIndex;
         _maxBatchBytes = settings.Replication.MaxBatchBytes;
         _forwardProposals = settings.ForwardProposals;
@@ -771,6 +774,17 @@ internal sealed partial class RaftNode : IRaftNode
             }
 
             _writer.Enqueue(new StorageWrite(sequence, result.Persist, result.Log, result.InstallSnapshot));
+
+            // Stored entries from a truncation or a snapshot's end on are about to be replaced: the
+            // applier must not snapshot them, although storage still holds the old ones.
+            var floor = Math.Min(
+                result.Log?.TruncateFrom ?? long.MaxValue,
+                result.InstallSnapshot is { } replacing ? replacing.Metadata.LastIncludedIndex + 1 : long.MaxValue);
+            if (floor != long.MaxValue)
+            {
+                _pendingReplacements.Add((sequence, floor));
+                UpdateDurableLogIndex();
+            }
         }
 
         if (result.InstallSnapshot is { } install)
@@ -873,11 +887,12 @@ internal sealed partial class RaftNode : IRaftNode
     /// <summary>
     /// Tracks how far the stored log reaches, for the applier, which snapshots only entries the
     /// log has stored. After a snapshot from the leader it says the snapshot's last index, which
-    /// may be less than stored: being low only delays the next snapshot.
+    /// may be less than stored: being low only delays the next snapshot. Entries a queued write
+    /// will truncate or replace do not count, since the applier may hold their replacements.
     /// </summary>
     private void TrackDurableLog(StorageWrite write)
     {
-        var durable = Volatile.Read(ref _durableLogIndex);
+        var durable = _storedLogIndex;
         if (write.Snapshot is { } snapshot)
         {
             durable = snapshot.Metadata.LastIncludedIndex;
@@ -894,6 +909,19 @@ internal sealed partial class RaftNode : IRaftNode
             {
                 durable = last.Index;
             }
+        }
+
+        _storedLogIndex = durable;
+        _pendingReplacements.RemoveAll(p => p.Sequence <= write.Sequence);
+        UpdateDurableLogIndex();
+    }
+
+    private void UpdateDurableLogIndex()
+    {
+        var durable = _storedLogIndex;
+        foreach (var (_, floor) in _pendingReplacements)
+        {
+            durable = Math.Min(durable, floor - 1);
         }
 
         Volatile.Write(ref _durableLogIndex, durable);
