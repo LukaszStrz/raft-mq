@@ -171,11 +171,8 @@ Engine tasks in track A all touch `RaftStateMachine`, so they stay sequential to
 
 ## Open questions
 
-None blocking. Two things need the owner when their task comes up:
+None blocking. These need the owner when their task comes up:
 
 - T31 changes the CI workflow, which the spec lists under "Ask first"; D-4 already approves the
   RabbitMQ service container.
-- The spec's Testing Strategy still mentions nightly random-seed and mutation runs. The owner
-  decided against a nightly job (2026-12-09); the next PR that touches `spec/SPEC.md` should say
-  "local, on demand" instead.
 - T37: where to publish benchmark numbers (docs page in the repo is the default).

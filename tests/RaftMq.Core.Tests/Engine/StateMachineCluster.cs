@@ -6,8 +6,8 @@ namespace RaftMq.Tests.Engine;
 /// <summary>
 /// A few state machines wired together in memory with a fixed time step, and nodes that can be cut
 /// off. Messages are delivered at once, in order, and every log write is durable at once. This is
-/// only enough to test election and replication across nodes; the simulation harness of T13
-/// replaces it.
+/// only enough for focused election and replication tests; the simulation in
+/// <c>Simulation/</c> covers faults, crashes and the Raft invariants.
 /// </summary>
 internal sealed class StateMachineCluster
 {

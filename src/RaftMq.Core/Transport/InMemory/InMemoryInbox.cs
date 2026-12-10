@@ -30,12 +30,24 @@ internal sealed class InMemoryInbox
                 SingleReader = true,
                 SingleWriter = false,
             },
-            _ => hub.CountDrop());
+            _ =>
+            {
+                hub.CountUndelivered(-1);
+                hub.CountDrop();
+            });
     }
 
     public void Start() => _pump = Task.Run(PumpAsync);
 
-    public void Post(ReadOnlyMemory<byte> payload) => _channel.Writer.TryWrite(payload);
+    public void Post(ReadOnlyMemory<byte> payload)
+    {
+        // Counted before the write, so the count never dips below the messages still to hand out.
+        _hub.CountUndelivered(1);
+        if (!_channel.Writer.TryWrite(payload))
+        {
+            _hub.CountUndelivered(-1);
+        }
+    }
 
     /// <summary>
     /// Holds delivery after the callback in progress, if any, returns. Messages keep queuing in the
@@ -92,6 +104,7 @@ internal sealed class InMemoryInbox
         _channel.Writer.TryComplete();
         while (_channel.Reader.TryRead(out _))
         {
+            _hub.CountUndelivered(-1);
         }
 
         // A paused pump must wake up to see that it is stopped.
@@ -110,6 +123,7 @@ internal sealed class InMemoryInbox
                 await WhilePausedAsync().ConfigureAwait(false);
                 if (_stopped)
                 {
+                    _hub.CountUndelivered(-1);
                     return;
                 }
 
@@ -122,6 +136,10 @@ internal sealed class InMemoryInbox
 #pragma warning restore CA1031
                 {
                     _hub.CountFailedCallback();
+                }
+                finally
+                {
+                    _hub.CountUndelivered(-1);
                 }
             }
         }

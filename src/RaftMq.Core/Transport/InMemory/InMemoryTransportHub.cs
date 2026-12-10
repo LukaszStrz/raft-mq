@@ -56,6 +56,7 @@ public sealed class InMemoryTransportHub
     private long _droppedMessageCount;
     private long _failedCallbackCount;
     private long _lostMessageCount;
+    private long _undeliveredCount;
 
     /// <summary>
     /// Creates a hub with <see cref="DefaultMaxMessageSize"/> and <see cref="DefaultInboxCapacity"/>.
@@ -344,6 +345,15 @@ public sealed class InMemoryTransportHub
             }
         }
     }
+
+    /// <summary>
+    /// Gets how many messages sit in inboxes, or in a callback that has not returned yet. A paused
+    /// node's messages count until it resumes. A deterministic simulation that delivers messages
+    /// only by advancing a fake clock waits for zero before it reads what its nodes received.
+    /// </summary>
+    internal long UndeliveredCount => Interlocked.Read(ref _undeliveredCount);
+
+    internal void CountUndelivered(int delta) => Interlocked.Add(ref _undeliveredCount, delta);
 
     internal void CountDrop() => Interlocked.Increment(ref _droppedMessageCount);
 
