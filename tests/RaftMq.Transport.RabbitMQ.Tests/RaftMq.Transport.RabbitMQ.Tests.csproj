@@ -2,7 +2,8 @@
 
   <!--
     Unit tests and the transport conformance suite for the RabbitMQ plugin. The broker tests need a
-    RabbitMQ broker at RAFTMQ_RABBITMQ_URI (default amqp://guest:guest@localhost:5672). This project is
+    RabbitMQ broker at RAFTMQ_RABBITMQ_URI (default amqp://guest:guest@localhost:5672), with its management
+    API at RAFTMQ_RABBITMQ_MANAGEMENT_URI (default http://guest:guest@localhost:15672). This project is
     not in RaftMq.CI.slnf: CI runs it in its own step on the Linux leg, against a RabbitMQ service
     container (see .github/workflows/ci.yml and CONTRIBUTING.md).
   -->

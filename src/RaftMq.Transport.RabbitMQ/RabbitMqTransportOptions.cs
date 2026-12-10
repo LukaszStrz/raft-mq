@@ -27,6 +27,16 @@ public sealed class RabbitMqTransportOptions
     public static readonly TimeSpan DefaultMessageTtl = TimeSpan.FromSeconds(4);
 
     /// <summary>
+    /// The default for <see cref="ReconnectInitialDelay"/>: 250 milliseconds.
+    /// </summary>
+    public static readonly TimeSpan DefaultReconnectInitialDelay = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// The default for <see cref="ReconnectMaxDelay"/>: 5 seconds.
+    /// </summary>
+    public static readonly TimeSpan DefaultReconnectMaxDelay = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// Gets or sets the AMQP URI of the broker, such as <c>amqp://user:password@host:5672/vhost</c>.
     /// Use the <c>amqps</c> scheme for TLS.
     /// </summary>
@@ -44,6 +54,20 @@ public sealed class RabbitMqTransportOptions
     /// the broker's <c>max_message_size</c>. Larger outgoing payloads are dropped.
     /// </summary>
     public int MaxMessageSize { get; set; } = DefaultMaxMessageSize;
+
+    /// <summary>
+    /// Gets or sets how long the transport waits before its first attempt to reconnect after it
+    /// loses the broker. Each failed attempt doubles the wait, up to <see cref="ReconnectMaxDelay"/>,
+    /// and every wait is randomized between half and all of that value, so nodes that lost the
+    /// same broker do not reconnect in lockstep.
+    /// </summary>
+    public TimeSpan ReconnectInitialDelay { get; set; } = DefaultReconnectInitialDelay;
+
+    /// <summary>
+    /// Gets or sets the longest wait between two reconnect attempts. The transport keeps trying until
+    /// it is disposed.
+    /// </summary>
+    public TimeSpan ReconnectMaxDelay { get; set; } = DefaultReconnectMaxDelay;
 
     /// <summary>
     /// Checks that the settings are usable.
@@ -72,6 +96,20 @@ public sealed class RabbitMqTransportOptions
             throw new ArgumentException(
                 $"MaxMessageSize must be between 1 and {MaxAllowedMessageSize} bytes, but was {MaxMessageSize}.",
                 nameof(MaxMessageSize));
+        }
+
+        if (ReconnectInitialDelay < TimeSpan.FromMilliseconds(1) || ReconnectInitialDelay.TotalMilliseconds > int.MaxValue)
+        {
+            throw new ArgumentException(
+                $"ReconnectInitialDelay must be between 1 ms and {int.MaxValue} ms, but was {ReconnectInitialDelay}.",
+                nameof(ReconnectInitialDelay));
+        }
+
+        if (ReconnectMaxDelay < ReconnectInitialDelay || ReconnectMaxDelay.TotalMilliseconds > int.MaxValue)
+        {
+            throw new ArgumentException(
+                $"ReconnectMaxDelay must be between ReconnectInitialDelay ({ReconnectInitialDelay}) and {int.MaxValue} ms, but was {ReconnectMaxDelay}.",
+                nameof(ReconnectMaxDelay));
         }
     }
 }

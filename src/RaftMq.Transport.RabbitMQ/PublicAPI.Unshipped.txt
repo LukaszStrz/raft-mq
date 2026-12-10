@@ -22,3 +22,11 @@ const RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultConnectionString
 const RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultMaxMessageSize = 16777216 -> int
 const RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.MaxAllowedMessageSize = 536870912 -> int
 static readonly RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultMessageTtl -> System.TimeSpan
+const RaftMq.Transport.RabbitMQ.RabbitMqTransport.MeterName = "RaftMq.Transport.RabbitMQ" -> string!
+RaftMq.Transport.RabbitMQ.RabbitMqTransport.DroppedMessageCount.get -> long
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.ReconnectInitialDelay.get -> System.TimeSpan
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.ReconnectInitialDelay.set -> void
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.ReconnectMaxDelay.get -> System.TimeSpan
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.ReconnectMaxDelay.set -> void
+static readonly RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultReconnectInitialDelay -> System.TimeSpan
+static readonly RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultReconnectMaxDelay -> System.TimeSpan

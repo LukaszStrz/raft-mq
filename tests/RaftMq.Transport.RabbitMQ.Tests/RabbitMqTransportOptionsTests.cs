@@ -10,6 +10,8 @@ public sealed class RabbitMqTransportOptionsTests
         options.ConnectionString.Should().Be("amqp://guest:guest@localhost:5672");
         options.MaxMessageSize.Should().Be(16 * 1024 * 1024);
         options.MessageTtl.Should().Be(TimeSpan.FromSeconds(4), "the RPC TTL is 2 x the max election timeout of 2 s");
+        options.ReconnectInitialDelay.Should().Be(TimeSpan.FromMilliseconds(250));
+        options.ReconnectMaxDelay.Should().Be(TimeSpan.FromSeconds(5));
         options.Invoking(o => o.Validate()).Should().NotThrow();
     }
 
@@ -58,5 +60,50 @@ public sealed class RabbitMqTransportOptionsTests
             options.Invoking(o => o.Validate()).Should().Throw<ArgumentException>()
                 .WithParameterName(nameof(RabbitMqTransportOptions.MessageTtl));
         }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Validate_rejects_an_out_of_range_reconnect_initial_delay(int milliseconds)
+    {
+        var options = new RabbitMqTransportOptions { ReconnectInitialDelay = TimeSpan.FromMilliseconds(milliseconds) };
+
+        options.Invoking(o => o.Validate()).Should().Throw<ArgumentException>()
+            .WithParameterName(nameof(RabbitMqTransportOptions.ReconnectInitialDelay));
+    }
+
+    [Fact]
+    public void Validate_rejects_a_reconnect_max_delay_below_the_initial_delay()
+    {
+        var options = new RabbitMqTransportOptions
+        {
+            ReconnectInitialDelay = TimeSpan.FromSeconds(2),
+            ReconnectMaxDelay = TimeSpan.FromSeconds(1),
+        };
+
+        options.Invoking(o => o.Validate()).Should().Throw<ArgumentException>()
+            .WithParameterName(nameof(RabbitMqTransportOptions.ReconnectMaxDelay));
+    }
+
+    [Fact]
+    public void Validate_rejects_a_reconnect_delay_too_long_for_a_timer()
+    {
+        var options = new RabbitMqTransportOptions { ReconnectMaxDelay = TimeSpan.FromDays(30) };
+
+        options.Invoking(o => o.Validate()).Should().Throw<ArgumentException>()
+            .WithParameterName(nameof(RabbitMqTransportOptions.ReconnectMaxDelay));
+    }
+
+    [Fact]
+    public void Validate_accepts_equal_reconnect_delays()
+    {
+        var options = new RabbitMqTransportOptions
+        {
+            ReconnectInitialDelay = TimeSpan.FromSeconds(1),
+            ReconnectMaxDelay = TimeSpan.FromSeconds(1),
+        };
+
+        options.Invoking(o => o.Validate()).Should().NotThrow();
     }
 }

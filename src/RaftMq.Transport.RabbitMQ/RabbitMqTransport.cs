@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using RabbitMQ.Client;
@@ -26,30 +27,70 @@ namespace RaftMq.Transport.RabbitMQ;
 /// <see cref="StartAsync"/> throws <see cref="InvalidOperationException"/>.
 /// </para>
 /// <para>
-/// A transport is started once. If the connection is lost, the transport reports
-/// <see cref="TransportState.Faulted"/> and drops further sends. <see cref="DisposeAsync"/> closes the
-/// connection, which deletes the inbox and frees the node id. Do not dispose the transport from
-/// inside <see cref="TransportContext.OnMessage"/>.
+/// A transport is started once. If the connection or one of its channels is lost after
+/// <see cref="StartAsync"/> succeeded, the transport reports <see cref="TransportState.Reconnecting"/>,
+/// closes what is left of the connection and reconnects with exponential backoff and jitter
+/// (<see cref="RabbitMqTransportOptions.ReconnectInitialDelay"/>,
+/// <see cref="RabbitMqTransportOptions.ReconnectMaxDelay"/>) until it succeeds or is disposed. Each
+/// attempt declares the whole topology again, inbox included, and reports
+/// <see cref="TransportState.Connected"/> once the inbox is consumed again. If another connection
+/// still holds the inbox (the broker has not yet noticed the old connection is gone, or another process
+/// took the node id meanwhile), the attempt fails and the transport keeps retrying, so two processes
+/// never both receive one node's traffic. Messages that arrive while the inbox does not exist are lost,
+/// which Raft tolerates.
+/// </para>
+/// <para>
+/// Sends never wait for the broker: while the transport is not connected, or while the broker blocks
+/// publishers (<c>connection.blocked</c>, for example on a memory alarm), a send is dropped and counted
+/// in <see cref="DroppedMessageCount"/> and in the <see cref="MeterName"/> meter.
+/// </para>
+/// <para>
+/// <see cref="DisposeAsync"/> stops reconnecting, closes the connection, which deletes the inbox and
+/// frees the node id, and reports <see cref="TransportState.Faulted"/>. Do not dispose the transport
+/// from inside <see cref="TransportContext.OnMessage"/>.
 /// </para>
 /// </remarks>
 public sealed partial class RabbitMqTransport : ITransport
 {
+    /// <summary>
+    /// The name of the <see cref="Meter"/> the transport reports to. Its counter
+    /// <c>raftmq.transport.rabbitmq.dropped_messages</c> counts outgoing messages the transport dropped,
+    /// with the tag <c>reason</c>: <c>disconnected</c>, <c>blocked</c>, <c>oversized</c> or
+    /// <c>publish_failed</c>.
+    /// </summary>
+    public const string MeterName = "RaftMq.Transport.RabbitMQ";
+
     // AMQP reply code a broker sends when another connection holds an exclusive queue.
     private const ushort ResourceLocked = 405;
+
+    private static readonly Meter s_meter = new(MeterName);
+    private static readonly Counter<long> s_droppedMessages = s_meter.CreateCounter<long>(
+        "raftmq.transport.rabbitmq.dropped_messages",
+        unit: "{message}",
+        description: "Outgoing messages the RabbitMQ transport dropped instead of sending.");
+
+    // Set while the supervisor runs a StateChanged handler, so DisposeAsync called from that handler
+    // does not wait for the supervisor and deadlock.
+    private static readonly AsyncLocal<bool> s_inSupervisor = new();
 
     private readonly RabbitMqTransportOptions _options;
     private readonly ILogger _logger;
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _publishLock = new(1, 1);
+    private readonly SemaphoreSlim _sessionLost = new(0, 1);
+    private readonly CancellationTokenSource _lifetime = new();
     private readonly BasicProperties _publishProperties = new() { DeliveryMode = DeliveryModes.Transient };
+    private TransportContext? _context;
     private string _rpcExchange = string.Empty;
     private string _controlExchange = string.Empty;
-    private IConnection? _connection;
-    private IChannel? _publishChannel;
-    private IChannel? _consumeChannel;
+    private Session? _session;
+    private Session? _lostSession;
+    private string _lostReason = string.Empty;
+    private Task? _supervisor;
     private bool _starting;
     private bool _started;
     private bool _disposed;
+    private long _droppedMessageCount;
     private volatile TransportState _state;
 
     /// <summary>
@@ -78,11 +119,17 @@ public sealed partial class RabbitMqTransport : ITransport
             ConnectionString = options.ConnectionString,
             MessageTtl = options.MessageTtl,
             MaxMessageSize = options.MaxMessageSize,
+            ReconnectInitialDelay = options.ReconnectInitialDelay,
+            ReconnectMaxDelay = options.ReconnectMaxDelay,
         };
         _logger = logger;
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The transport raises the event from a background task, one call at a time, in the order the
+    /// state changes.
+    /// </remarks>
     public event EventHandler<TransportState>? StateChanged;
 
     /// <inheritdoc />
@@ -91,9 +138,23 @@ public sealed partial class RabbitMqTransport : ITransport
     /// <inheritdoc />
     public TransportState State => _state;
 
+    /// <summary>
+    /// Gets how many outgoing messages this transport dropped instead of sending: while it was not
+    /// connected, while the broker blocked publishers, because they were larger than
+    /// <see cref="MaxMessageSize"/>, or because publishing failed.
+    /// </summary>
+    public long DroppedMessageCount => Interlocked.Read(ref _droppedMessageCount);
+
     /// <inheritdoc />
+    /// <remarks>
+    /// If the first connection fails, this method throws and the transport does not retry; it retries
+    /// only connections lost after a successful start.
+    /// </remarks>
     /// <exception cref="ArgumentException">
     /// The cluster name is empty or too long for a RabbitMQ queue name, or the node id is the all-zero value.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The transport is already started, or another connection holds this node's inbox.
     /// </exception>
     /// <exception cref="ObjectDisposedException">The transport was disposed.</exception>
     /// <exception cref="BrokerUnreachableException">The broker cannot be reached.</exception>
@@ -119,109 +180,62 @@ public sealed partial class RabbitMqTransport : ITransport
             }
 
             _starting = true;
+            _context = context;
+            _rpcExchange = RabbitMqTopology.RpcExchange(context.ClusterName);
+            _controlExchange = RabbitMqTopology.ControlExchange(context.ClusterName);
         }
 
-        var cluster = context.ClusterName;
-        var inbox = RabbitMqTopology.Inbox(cluster, context.Self);
-        var factory = new ConnectionFactory
-        {
-            Uri = new Uri(_options.ConnectionString),
-            ClientProvidedName = $"raftmq {cluster} {context.Self}",
-
-            // The client closes the whole connection on a larger inbound message, so this limit is
-            // never tighter than the client default: a peer with a larger MaxMessageSize must not be
-            // able to disconnect this node. The broker's max_message_size bounds what arrives.
-            MaxInboundMessageBodySize = Math.Max((uint)_options.MaxMessageSize, ConnectionFactory.DefaultMaxInboundMessageBodySize),
-
-            // Lost connections are reported as Faulted. Reconnecting with backoff is T32.
-            AutomaticRecoveryEnabled = false,
-            TopologyRecoveryEnabled = false,
-        };
-
-        IConnection? connection = null;
+        Session session;
         try
         {
-            connection = await factory.CreateConnectionAsync(ct).ConfigureAwait(false);
-            var consumeChannel = await connection.CreateChannelAsync(cancellationToken: ct).ConfigureAwait(false);
-            var rpcExchange = RabbitMqTopology.RpcExchange(cluster);
-            var controlExchange = RabbitMqTopology.ControlExchange(cluster);
-
-            // Exchanges are not auto-delete: one node's last unbind must not delete an exchange that
-            // another node is about to bind to.
-            await consumeChannel.ExchangeDeclareAsync(rpcExchange, ExchangeType.Direct, durable: false, autoDelete: false, cancellationToken: ct).ConfigureAwait(false);
-            await consumeChannel.ExchangeDeclareAsync(controlExchange, ExchangeType.Fanout, durable: false, autoDelete: false, cancellationToken: ct).ConfigureAwait(false);
-
-            var arguments = new Dictionary<string, object?>
-            {
-                ["x-message-ttl"] = (int)_options.MessageTtl.TotalMilliseconds,
-            };
-            try
-            {
-                await consumeChannel.QueueDeclareAsync(inbox, durable: false, exclusive: true, autoDelete: true, arguments, cancellationToken: ct).ConfigureAwait(false);
-            }
-            catch (OperationInterruptedException ex) when (ex.ShutdownReason?.ReplyCode == ResourceLocked)
-            {
-                throw new InvalidOperationException(
-                    $"Node {context.Self} is already live in cluster '{cluster}': another connection holds its inbox queue '{inbox}'.",
-                    ex);
-            }
-
-            await consumeChannel.QueueBindAsync(inbox, rpcExchange, RabbitMqTopology.RoutingKey(context.Self), cancellationToken: ct).ConfigureAwait(false);
-            await consumeChannel.QueueBindAsync(inbox, controlExchange, string.Empty, cancellationToken: ct).ConfigureAwait(false);
-
-            var publishChannel = await connection.CreateChannelAsync(cancellationToken: ct).ConfigureAwait(false);
-
-            var consumer = new AsyncEventingBasicConsumer(consumeChannel);
-            var onMessage = context.OnMessage;
-            consumer.ReceivedAsync += (_, args) => DeliverAsync(onMessage, args);
-
-            connection.ConnectionShutdownAsync += OnShutdownAsync;
-            consumeChannel.ChannelShutdownAsync += OnShutdownAsync;
-            publishChannel.ChannelShutdownAsync += OnShutdownAsync;
-
-            lock (_gate)
-            {
-                _rpcExchange = rpcExchange;
-                _controlExchange = controlExchange;
-                _connection = connection;
-                _consumeChannel = consumeChannel;
-                _publishChannel = publishChannel;
-            }
-
-            await consumeChannel.BasicConsumeAsync(inbox, autoAck: true, consumerTag: string.Empty, noLocal: false, exclusive: true, arguments: null, consumer, ct).ConfigureAwait(false);
-
-            bool disposedMeanwhile;
-            lock (_gate)
-            {
-                disposedMeanwhile = _disposed;
-                _starting = false;
-                _started = true;
-                if (!disposedMeanwhile)
-                {
-                    _state = TransportState.Connected;
-                }
-            }
-
-            ObjectDisposedException.ThrowIf(disposedMeanwhile, this);
-            LogStarted(_logger, context.Self, cluster, inbox);
-            RaiseStateChanged(TransportState.Connected);
+            session = await ConnectAsync(context, ct).ConfigureAwait(false);
         }
         catch
         {
             lock (_gate)
             {
                 _starting = false;
-                _connection = null;
-                _consumeChannel = null;
-                _publishChannel = null;
-            }
-
-            if (connection is not null)
-            {
-                await CloseQuietlyAsync(connection).ConfigureAwait(false);
             }
 
             throw;
+        }
+
+        bool disposedMeanwhile;
+        lock (_gate)
+        {
+            disposedMeanwhile = _disposed;
+            _starting = false;
+            _started = true;
+            if (!disposedMeanwhile)
+            {
+                _session = session;
+                _state = TransportState.Connected;
+            }
+        }
+
+        if (disposedMeanwhile)
+        {
+            await CloseQuietlyAsync(session).ConfigureAwait(false);
+            throw new ObjectDisposedException(GetType().FullName);
+        }
+
+        LogStarted(_logger, context.Self, context.ClusterName);
+        RaiseStateChanged(TransportState.Connected);
+
+        // The supervisor raises every later event, so it starts only after this one, keeping them in order.
+        lock (_gate)
+        {
+            if (!_disposed)
+            {
+                _supervisor = Task.Run(() => SuperviseAsync(_lifetime.Token), CancellationToken.None);
+            }
+        }
+
+        // A shutdown between declaring the topology and installing the session was ignored, because
+        // the session was not current yet.
+        if (!session.IsOpen)
+        {
+            OnSessionLost(session, "the connection closed while starting");
         }
     }
 
@@ -238,8 +252,10 @@ public sealed partial class RabbitMqTransport : ITransport
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        IConnection? connection;
-        bool wasStarted;
+        Session? session;
+        Session? lostSession;
+        Task? supervisor;
+        bool raiseFaulted;
         lock (_gate)
         {
             if (_disposed)
@@ -248,30 +264,41 @@ public sealed partial class RabbitMqTransport : ITransport
             }
 
             _disposed = true;
-            wasStarted = _started;
-            connection = _connection;
-            _connection = null;
-            _consumeChannel = null;
-            _publishChannel = null;
-            if (wasStarted && _state != TransportState.Faulted)
+            session = _session;
+            lostSession = _lostSession;
+            supervisor = _supervisor;
+            _session = null;
+            _lostSession = null;
+            raiseFaulted = _started && _state != TransportState.Faulted;
+            if (raiseFaulted)
             {
                 _state = TransportState.Faulted;
             }
-            else
-            {
-                wasStarted = false;
-            }
         }
 
-        if (wasStarted)
+        await _lifetime.CancelAsync().ConfigureAwait(false);
+
+        // The supervisor closes any connection it opened once it sees the cancellation. When this call
+        // comes from a StateChanged handler the supervisor runs, waiting for it would deadlock.
+        if (supervisor is not null && !s_inSupervisor.Value)
         {
-            RaiseStateChanged(TransportState.Faulted);
+            await supervisor.ConfigureAwait(false);
         }
 
         // Closing the connection deletes the exclusive inbox, so the node id is free again.
-        if (connection is not null)
+        if (session is not null)
         {
-            await CloseQuietlyAsync(connection).ConfigureAwait(false);
+            await CloseQuietlyAsync(session).ConfigureAwait(false);
+        }
+
+        if (lostSession is not null)
+        {
+            await CloseQuietlyAsync(lostSession).ConfigureAwait(false);
+        }
+
+        if (raiseFaulted)
+        {
+            RaiseStateChanged(TransportState.Faulted);
         }
     }
 
@@ -279,7 +306,7 @@ public sealed partial class RabbitMqTransport : ITransport
     {
         ct.ThrowIfCancellationRequested();
 
-        IChannel? channel;
+        Session? session;
         string exchange;
         lock (_gate)
         {
@@ -288,19 +315,27 @@ public sealed partial class RabbitMqTransport : ITransport
                 throw new InvalidOperationException("The transport has not been started.");
             }
 
-            channel = _publishChannel;
+            session = _session;
             exchange = isBroadcast ? _controlExchange : _rpcExchange;
         }
 
-        // A send after dispose or after the connection is lost is dropped, like a message the broker
-        // loses, so the engine never sees an exception from its transport.
-        if (channel is null || _state != TransportState.Connected)
+        // A send that cannot go out now is dropped, like a message the broker loses, so the engine
+        // never waits for the broker and never sees an exception from its transport.
+        if (session is null || _state != TransportState.Connected)
         {
+            CountDropped("disconnected");
+            return;
+        }
+
+        if (session.IsBlocked)
+        {
+            CountDropped("blocked");
             return;
         }
 
         if (payload.Length > _options.MaxMessageSize)
         {
+            CountDropped("oversized");
             LogOversizedDropped(_logger, payload.Length, _options.MaxMessageSize);
             return;
         }
@@ -308,7 +343,7 @@ public sealed partial class RabbitMqTransport : ITransport
         await _publishLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await channel.BasicPublishAsync(exchange, routingKey, mandatory: false, _publishProperties, payload, ct).ConfigureAwait(false);
+            await session.PublishChannel.BasicPublishAsync(exchange, routingKey, mandatory: false, _publishProperties, payload, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -316,11 +351,240 @@ public sealed partial class RabbitMqTransport : ITransport
         }
         catch (Exception ex) when (ex is AlreadyClosedException or OperationInterruptedException or ObjectDisposedException or IOException)
         {
+            CountDropped("publish_failed");
             LogPublishFailed(_logger, ex);
         }
         finally
         {
             _publishLock.Release();
+        }
+    }
+
+    private void CountDropped(string reason)
+    {
+        Interlocked.Increment(ref _droppedMessageCount);
+        s_droppedMessages.Add(1, new KeyValuePair<string, object?>("reason", reason));
+    }
+
+    /// <summary>
+    /// Opens a connection, declares the topology and starts consuming the inbox. On failure the
+    /// connection is closed and the exception is rethrown.
+    /// </summary>
+    private async Task<Session> ConnectAsync(TransportContext context, CancellationToken ct)
+    {
+        var cluster = context.ClusterName;
+        var inbox = RabbitMqTopology.Inbox(cluster, context.Self);
+        var factory = new ConnectionFactory
+        {
+            Uri = new Uri(_options.ConnectionString),
+            ClientProvidedName = $"raftmq {cluster} {context.Self}",
+
+            // The client closes the whole connection on a larger inbound message, so this limit is
+            // never tighter than the client default: a peer with a larger MaxMessageSize must not be
+            // able to disconnect this node. The broker's max_message_size bounds what arrives.
+            MaxInboundMessageBodySize = Math.Max((uint)_options.MaxMessageSize, ConnectionFactory.DefaultMaxInboundMessageBodySize),
+
+            // The transport reconnects by itself, with backoff, and declares the exclusive inbox again.
+            // The client's own recovery retries at a fixed interval and gives up on a held inbox.
+            AutomaticRecoveryEnabled = false,
+            TopologyRecoveryEnabled = false,
+        };
+
+        IConnection? connection = null;
+        try
+        {
+            connection = await factory.CreateConnectionAsync(ct).ConfigureAwait(false);
+            var consumeChannel = await connection.CreateChannelAsync(cancellationToken: ct).ConfigureAwait(false);
+
+            // Exchanges are not auto-delete: one node's last unbind must not delete an exchange that
+            // another node is about to bind to.
+            await consumeChannel.ExchangeDeclareAsync(_rpcExchange, ExchangeType.Direct, durable: false, autoDelete: false, cancellationToken: ct).ConfigureAwait(false);
+            await consumeChannel.ExchangeDeclareAsync(_controlExchange, ExchangeType.Fanout, durable: false, autoDelete: false, cancellationToken: ct).ConfigureAwait(false);
+
+            var arguments = new Dictionary<string, object?>
+            {
+                ["x-message-ttl"] = (int)_options.MessageTtl.TotalMilliseconds,
+            };
+            try
+            {
+                await consumeChannel.QueueDeclareAsync(inbox, durable: false, exclusive: true, autoDelete: true, arguments, cancellationToken: ct).ConfigureAwait(false);
+            }
+            catch (OperationInterruptedException ex) when (ex.ShutdownReason?.ReplyCode == ResourceLocked)
+            {
+                throw new InvalidOperationException(
+                    $"Node {context.Self} is already live in cluster '{cluster}': another connection holds its inbox queue '{inbox}'.",
+                    ex);
+            }
+
+            await consumeChannel.QueueBindAsync(inbox, _rpcExchange, RabbitMqTopology.RoutingKey(context.Self), cancellationToken: ct).ConfigureAwait(false);
+            await consumeChannel.QueueBindAsync(inbox, _controlExchange, string.Empty, cancellationToken: ct).ConfigureAwait(false);
+
+            var publishChannel = await connection.CreateChannelAsync(cancellationToken: ct).ConfigureAwait(false);
+            var session = new Session(connection, consumeChannel, publishChannel);
+
+            var consumer = new AsyncEventingBasicConsumer(consumeChannel);
+            var onMessage = context.OnMessage;
+            consumer.ReceivedAsync += (_, args) => DeliverAsync(onMessage, args);
+
+            // Any of these ends the session: a lost connection, a closed channel, or the broker
+            // cancelling the consumer because the inbox was deleted.
+            connection.ConnectionShutdownAsync += (_, args) => OnSessionShutdownAsync(session, args);
+            consumeChannel.ChannelShutdownAsync += (_, args) => OnSessionShutdownAsync(session, args);
+            publishChannel.ChannelShutdownAsync += (_, args) => OnSessionShutdownAsync(session, args);
+            consumer.UnregisteredAsync += (_, _) =>
+            {
+                OnSessionLost(session, "the broker cancelled the inbox consumer");
+                return Task.CompletedTask;
+            };
+            connection.ConnectionBlockedAsync += (_, args) =>
+            {
+                session.IsBlocked = true;
+                LogBlocked(_logger, args.Reason);
+                return Task.CompletedTask;
+            };
+            connection.ConnectionUnblockedAsync += (_, _) =>
+            {
+                session.IsBlocked = false;
+                LogUnblocked(_logger);
+                return Task.CompletedTask;
+            };
+
+            await consumeChannel.BasicConsumeAsync(inbox, autoAck: true, consumerTag: string.Empty, noLocal: false, exclusive: true, arguments: null, consumer, ct).ConfigureAwait(false);
+            return session;
+        }
+        catch
+        {
+            if (connection is not null)
+            {
+                await CloseQuietlyAsync(connection).ConfigureAwait(false);
+            }
+
+            throw;
+        }
+    }
+
+    private Task OnSessionShutdownAsync(Session session, ShutdownEventArgs args)
+    {
+        OnSessionLost(session, $"{args.ReplyCode} {args.ReplyText}");
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Hands a lost session to the supervisor. Only the current session counts, and only once.
+    /// </summary>
+    private void OnSessionLost(Session session, string reason)
+    {
+        lock (_gate)
+        {
+            if (_disposed || !ReferenceEquals(_session, session))
+            {
+                return;
+            }
+
+            _session = null;
+            _lostSession = session;
+            _lostReason = reason;
+            _state = TransportState.Reconnecting;
+        }
+
+        _sessionLost.Release();
+    }
+
+    /// <summary>
+    /// Runs from a successful start until dispose: waits for the session to be lost, then reconnects.
+    /// All Reconnecting and Connected events after the start come from here, so they stay in order.
+    /// </summary>
+    private async Task SuperviseAsync(CancellationToken token)
+    {
+        s_inSupervisor.Value = true;
+        try
+        {
+            while (true)
+            {
+                await _sessionLost.WaitAsync(token).ConfigureAwait(false);
+
+                Session? lost;
+                string reason;
+                lock (_gate)
+                {
+                    lost = _lostSession;
+                    reason = _lostReason;
+                    _lostSession = null;
+                }
+
+                LogConnectionLost(_logger, reason);
+                RaiseStateChanged(TransportState.Reconnecting);
+
+                // A lost channel can leave the connection open, and it still holds the exclusive inbox.
+                if (lost is not null)
+                {
+                    await CloseQuietlyAsync(lost).ConfigureAwait(false);
+                }
+
+                await ReconnectAsync(token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Disposed.
+        }
+    }
+
+    private async Task ReconnectAsync(CancellationToken token)
+    {
+        var context = _context!;
+        for (var attempt = 0; ; attempt++)
+        {
+#pragma warning disable CA5394 // Jitter only spreads reconnects over time; it needs no secure randomness.
+            var delay = RabbitMqReconnectBackoff.Delay(attempt, _options.ReconnectInitialDelay, _options.ReconnectMaxDelay, Random.Shared.NextDouble());
+#pragma warning restore CA5394
+            await Task.Delay(delay, token).ConfigureAwait(false);
+
+            Session session;
+            try
+            {
+                session = await ConnectAsync(context, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+#pragma warning disable CA1031 // Any failure to connect is retried until the transport is disposed.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                LogReconnectFailed(_logger, attempt + 1, ex);
+                continue;
+            }
+
+            bool installed;
+            lock (_gate)
+            {
+                installed = !_disposed;
+                if (installed)
+                {
+                    _session = session;
+                    _state = TransportState.Connected;
+                }
+            }
+
+            if (!installed)
+            {
+                await CloseQuietlyAsync(session).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return;
+            }
+
+            LogReconnected(_logger, attempt + 1);
+            RaiseStateChanged(TransportState.Connected);
+
+            // See StartAsync: a shutdown before the session was installed was ignored.
+            if (!session.IsOpen)
+            {
+                OnSessionLost(session, "the connection closed while reconnecting");
+            }
+
+            return;
         }
     }
 
@@ -341,26 +605,7 @@ public sealed partial class RabbitMqTransport : ITransport
         }
     }
 
-    private Task OnShutdownAsync(object? sender, ShutdownEventArgs args)
-    {
-        bool changed;
-        lock (_gate)
-        {
-            changed = !_disposed && _state == TransportState.Connected;
-            if (changed)
-            {
-                _state = TransportState.Faulted;
-            }
-        }
-
-        if (changed)
-        {
-            LogConnectionLost(_logger, args.ReplyCode, args.ReplyText);
-            RaiseStateChanged(TransportState.Faulted);
-        }
-
-        return Task.CompletedTask;
-    }
+    private Task CloseQuietlyAsync(Session session) => CloseQuietlyAsync(session.Connection);
 
     private async Task CloseQuietlyAsync(IConnection connection)
     {
@@ -401,11 +646,11 @@ public sealed partial class RabbitMqTransport : ITransport
         }
     }
 
-    [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "RabbitMQ transport started for node {NodeId} in cluster '{Cluster}' (inbox '{Inbox}').")]
-    private static partial void LogStarted(ILogger logger, NodeId nodeId, string cluster, string inbox);
+    [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "RabbitMQ transport started for node {NodeId} in cluster '{Cluster}'.")]
+    private static partial void LogStarted(ILogger logger, NodeId nodeId, string cluster);
 
-    [LoggerMessage(EventId = 2, Level = LogLevel.Warning, Message = "RabbitMQ connection lost ({ReplyCode} {ReplyText}); the transport is faulted.")]
-    private static partial void LogConnectionLost(ILogger logger, ushort replyCode, string replyText);
+    [LoggerMessage(EventId = 2, Level = LogLevel.Warning, Message = "RabbitMQ connection lost ({Reason}); reconnecting.")]
+    private static partial void LogConnectionLost(ILogger logger, string reason);
 
     [LoggerMessage(EventId = 3, Level = LogLevel.Warning, Message = "Dropped an outgoing message of {Size} bytes: larger than MaxMessageSize ({MaxMessageSize} bytes).")]
     private static partial void LogOversizedDropped(ILogger logger, int size, int maxMessageSize);
@@ -421,4 +666,38 @@ public sealed partial class RabbitMqTransport : ITransport
 
     [LoggerMessage(EventId = 7, Level = LogLevel.Warning, Message = "A StateChanged handler threw.")]
     private static partial void LogStateHandlerFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 8, Level = LogLevel.Warning, Message = "Reconnect attempt {Attempt} to RabbitMQ failed; retrying with backoff.")]
+    private static partial void LogReconnectFailed(ILogger logger, int attempt, Exception exception);
+
+    [LoggerMessage(EventId = 9, Level = LogLevel.Information, Message = "Reconnected to RabbitMQ after {Attempts} attempt(s).")]
+    private static partial void LogReconnected(ILogger logger, int attempts);
+
+    [LoggerMessage(EventId = 10, Level = LogLevel.Warning, Message = "The RabbitMQ broker blocked publishing ({Reason}); outgoing messages are dropped until it unblocks.")]
+    private static partial void LogBlocked(ILogger logger, string reason);
+
+    [LoggerMessage(EventId = 11, Level = LogLevel.Information, Message = "The RabbitMQ broker unblocked publishing.")]
+    private static partial void LogUnblocked(ILogger logger);
+
+    /// <summary>
+    /// One connection with its two channels, from a successful connect until it is lost or closed.
+    /// </summary>
+    private sealed class Session(IConnection connection, IChannel consumeChannel, IChannel publishChannel)
+    {
+        private volatile bool _isBlocked;
+
+        public IConnection Connection { get; } = connection;
+
+        public IChannel ConsumeChannel { get; } = consumeChannel;
+
+        public IChannel PublishChannel { get; } = publishChannel;
+
+        public bool IsBlocked
+        {
+            get => _isBlocked;
+            set => _isBlocked = value;
+        }
+
+        public bool IsOpen => Connection.IsOpen && ConsumeChannel.IsOpen && PublishChannel.IsOpen;
+    }
 }
