@@ -240,7 +240,13 @@ from Ongaro's dissertation (§4). V1 features:
     1 min) has passed without a retry using that id. The client advances `ackedUpTo` past every
     settled seq, so the floor never stalls on a call the caller gave up on. An abandoned proposal
     that commits later lands at or below the floor and is skipped, which matches the "may or may
-    not be applied" outcome its caller already got.
+    not be applied" outcome its caller already got. Settlement follows what the caller saw: a
+    call that threw `ProposalOutcomeUnknownException` (for example because its wait was
+    cancelled) leaves its seq open even if the entry applies later, and the window counts from
+    the end of the last call that used the id. Any other end of a call settles it at once: a
+    result, the state machine's exception, or a command that was never proposed
+    (`NotLeaderException`, a stopped node). A settled seq is never retried: a retry with its id
+    throws `ProposalOutcomeUnknownException` whose `ProposalId` is null, so a retry loop ends.
   - **Expiry by leader time.** The leader stamps every entry it appends with its clock, clamped
     to at least the previous entry's stamp, so a new leader whose clock is behind never makes
     time go backwards. The applier also keeps `clusterTime = max(previous, stamp)`. Sessions
@@ -252,8 +258,12 @@ from Ongaro's dissertation (§4). V1 features:
     for good (it never goes back), expires sessions early on every node alike, and a retry after
     it may apply a second time. With the 1 h default only a gross clock error matters.
   - `ProposeAsync` that times out or is cancelled throws `ProposalOutcomeUnknownException`: the
-    command may or may not be applied. Retrying with the same id (`ProposeAsync(command,
-    proposalId)`) within `ProposalRetryWindow` is safe.
+    command may or may not be applied. The exception's `ProposalId` names the proposal, and
+    retrying with it (`ProposeAsync(command, proposalId, ct)`) within `ProposalRetryWindow` is
+    safe: a retry of an applied command returns the first apply's result. Only the node that
+    issued an id, in the same run, accepts it (`ArgumentException` otherwise). A retry on a
+    follower whose forward of that id still waits for the leader's answer shares that answer
+    instead of forwarding again.
 - Reads: V1 offers **local reads** of the applied state (possibly stale) plus
   `ReadBarrierAsync()`, which confirms leadership with a quorum heartbeat round and waits until the
   local state has applied up to the leader's commit index at that time (the ReadIndex scheme). A
@@ -542,6 +552,7 @@ Defaults, all configurable, chosen for a broker hop of ~1–10 ms:
 | `DiscoveryHeartbeatInterval` | 1 s |
 | `StaleNodeTimeout` | 30 s |
 | `ClientSessionTimeout` (idle time, in cluster time, before a client session expires) | 1 h |
+| `ProposalRetryWindow` (how long after an unknown outcome a retry with the same id is safe; must be shorter than `ClientSessionTimeout`) | 1 min |
 | RPC message TTL | 2 × max election timeout |
 
 These are starting points; the E2E suite will measure failover time against

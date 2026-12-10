@@ -183,7 +183,7 @@ public sealed class RaftNodeBuilder
 
     /// <summary>
     /// Sets whether a node that is not the leader forwards proposals to the leader it knows. It is
-    /// on by default; with it off, <see cref="IRaftNode.ProposeAsync"/> on such a node throws
+    /// on by default; with it off, <see cref="IRaftNode.ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/> on such a node throws
     /// <see cref="NotLeaderException"/> naming the leader.
     /// </summary>
     /// <param name="enabled">Whether to forward proposals.</param>

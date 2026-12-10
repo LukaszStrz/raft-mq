@@ -24,16 +24,16 @@ public interface IStateMachine
     /// </summary>
     /// <param name="entry">
     /// The entry to apply, of kind <see cref="LogEntryKind.Command"/>. Its payload is the command
-    /// given to <see cref="IRaftNode.ProposeAsync"/>.
+    /// given to <see cref="IRaftNode.ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>.
     /// </param>
     /// <param name="cancellationToken">Fires only when the node is stopping.</param>
     /// <returns>
     /// The result, which the node that proposed the command returns from
-    /// <see cref="IRaftNode.ProposeAsync"/>. Other nodes discard it.
+    /// <see cref="IRaftNode.ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>. Other nodes discard it.
     /// </returns>
     /// <remarks>
     /// An exception other than a cancellation on shutdown is the command's outcome: the node that
-    /// proposed it throws it from <see cref="IRaftNode.ProposeAsync"/>, and the entry counts as
+    /// proposed it throws it from <see cref="IRaftNode.ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>, and the entry counts as
     /// applied. It must leave the state unchanged and be thrown on every node alike, such as a
     /// <see cref="FormatException"/> for a malformed command.
     /// </remarks>

@@ -47,7 +47,7 @@ public sealed class KeyValueStateMachine : IStateMachine
     /// </summary>
     /// <param name="key">The key.</param>
     /// <param name="value">The value.</param>
-    /// <returns>The command, to pass to <see cref="IRaftNode.ProposeAsync"/>.</returns>
+    /// <returns>The command, to pass to <see cref="IRaftNode.ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public static byte[] SetCommand(string key, ReadOnlySpan<byte> value)
     {
@@ -65,7 +65,7 @@ public sealed class KeyValueStateMachine : IStateMachine
     /// Creates a command that removes <paramref name="key"/>.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns>The command, to pass to <see cref="IRaftNode.ProposeAsync"/>.</returns>
+    /// <returns>The command, to pass to <see cref="IRaftNode.ProposeAsync(ReadOnlyMemory{byte}, CancellationToken)"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public static byte[] DeleteCommand(string key)
     {

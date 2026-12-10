@@ -3,60 +3,64 @@ using RaftMq.Engine;
 namespace RaftMq.Tests.Simulation;
 
 /// <summary>
-/// A simulated client process: it numbers its proposals, waits for their results, gives up on a
-/// proposal after the retry window, and sends a floor (<c>ackedUpTo</c>) that only passes
-/// proposals it got the result of or gave up on.
+/// A simulated client process over the engine's own <see cref="ProposalClient"/>. Every attempt
+/// ends at once with an unknown outcome, as if each call timed out, so a proposal stays retryable
+/// for the retry window after its last attempt. The client learns a proposal's outcome when some
+/// node applies it, which settles it.
 /// </summary>
-internal sealed class SimClient(Guid id)
+internal sealed class SimClient(Guid id, TimeSpan retryWindow, TimeProvider time)
 {
-    private readonly SortedDictionary<long, Proposal> _waiting = [];
-    private readonly Dictionary<long, Proposal> _received = [];
-    private long _lastSequence;
+    private readonly ProposalClient _client = new(id, retryWindow, time);
+    private readonly SortedDictionary<long, byte[]> _commands = [];
 
-    public Guid Id { get; } = id;
+    public Guid Id => _client.ClientId;
 
-    public long AckedUpTo => _waiting.Count == 0 ? _lastSequence : _waiting.Keys.First() - 1;
-
-    public ProposalHeader Next(byte[] command, DateTimeOffset now)
+    public ProposalHeader Next(byte[] command)
     {
-        var sequence = ++_lastSequence;
-        _waiting.Add(sequence, new Proposal(command, now));
-        return new ProposalHeader(new ProposalId(Id, sequence), AckedUpTo);
+        var header = _client.Begin();
+        _client.End(header.Id.Sequence, outcomeKnown: false);
+        _commands.Add(header.Id.Sequence, command);
+        return header;
     }
 
     /// <summary>
-    /// Gets the proposals first made after <paramref name="since"/>, waiting or not, which the
-    /// client may still send again.
+    /// Gets the proposals the client may still retry, in sequence order.
     /// </summary>
-    public List<(long Sequence, byte[] Command)> Recent(DateTimeOffset since) =>
-        [.. _waiting.Concat(_received).Where(p => p.Value.First > since).OrderBy(p => p.Key).Select(p => (p.Key, p.Value.Command))];
+    public List<(ProposalId Id, byte[] Command)> Retryable()
+    {
+        foreach (var sequence in _commands.Keys.Where(_client.IsSettled).ToList())
+        {
+            _commands.Remove(sequence);
+        }
 
+        return [.. _commands.Select(c => (new ProposalId(Id, c.Key), c.Value))];
+    }
+
+    /// <summary>
+    /// Starts a retry of <paramref name="proposal"/>, which ends at once; <see langword="null"/>
+    /// if the proposal is settled.
+    /// </summary>
+    public ProposalHeader? Retry(ProposalId proposal)
+    {
+        if (!_client.TryRetry(proposal, out var header))
+        {
+            return null;
+        }
+
+        _client.End(proposal.Sequence, outcomeKnown: false);
+        return header;
+    }
+
+    /// <summary>
+    /// The client got the outcome of the proposal with <paramref name="sequence"/>.
+    /// </summary>
     public void Received(long sequence)
     {
-        if (_waiting.Remove(sequence, out var proposal))
+        if (_client.TryRetry(new ProposalId(Id, sequence), out _))
         {
-            _received[sequence] = proposal;
+            _client.End(sequence, outcomeKnown: true);
         }
     }
 
-    public bool IsSettled(long sequence) => sequence <= _lastSequence && !_waiting.ContainsKey(sequence);
-
-    /// <summary>
-    /// Gives up on the proposals first made at or before <paramref name="before"/>: their outcome
-    /// stays unknown, and the floor may pass them.
-    /// </summary>
-    public void GiveUp(DateTimeOffset before)
-    {
-        foreach (var sequence in _waiting.Where(p => p.Value.First <= before).Select(p => p.Key).ToList())
-        {
-            _waiting.Remove(sequence);
-        }
-
-        foreach (var sequence in _received.Where(p => p.Value.First <= before).Select(p => p.Key).ToList())
-        {
-            _received.Remove(sequence);
-        }
-    }
-
-    private sealed record Proposal(byte[] Command, DateTimeOffset First);
+    public bool IsSettled(long sequence) => _client.IsSettled(sequence);
 }

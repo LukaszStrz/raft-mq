@@ -84,6 +84,7 @@ internal sealed record SimulationOptions(int Seed)
         ElectionTimeoutMax = TimeSpan.FromMilliseconds(600),
         HeartbeatInterval = TimeSpan.FromMilliseconds(50),
         ClientSessionTimeout = TimeSpan.FromSeconds(2),
+        ProposalRetryWindow = TimeSpan.FromSeconds(1),
     };
 
     /// <summary>
@@ -95,13 +96,6 @@ internal sealed record SimulationOptions(int Seed)
         SnapshotThresholdEntries = 25,
         SnapshotChunkBytes = 64,
     };
-
-    /// <summary>
-    /// Gets how long a simulated client keeps retrying a proposal before it gives up on it. It is
-    /// shorter than <see cref="RaftTimingOptions.ClientSessionTimeout"/>, as the spec requires, so a
-    /// retry always finds its session.
-    /// </summary>
-    public TimeSpan RetryWindow { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Gets the rule the run breaks on purpose.

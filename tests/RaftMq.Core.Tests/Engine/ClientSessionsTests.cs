@@ -260,23 +260,6 @@ public sealed class ClientSessionsTests
         ProposalHeader.TryRead(new byte[ProposalHeader.Size], out _, out _).Should().BeFalse("an empty client id");
     }
 
-    [Fact]
-    public async Task Client_floor_passes_only_settled_proposals()
-    {
-        var client = new ProposalClient(Alice);
-        var first = new TaskCompletionSource();
-        var second = new TaskCompletionSource();
-
-        client.Next(first.Task).Should().Be(new ProposalHeader(new ProposalId(Alice, 1), 0));
-        client.Next(second.Task).Should().Be(new ProposalHeader(new ProposalId(Alice, 2), 0));
-        second.SetResult();
-        client.AckedUpTo.Should().Be(0, "1 is not settled yet");
-        first.SetException(new ProposalOutcomeUnknownException());
-        await first.Task.ContinueWith(_ => { }, TestContext.Current.CancellationToken);
-        client.AckedUpTo.Should().Be(2);
-        client.Next(new TaskCompletionSource().Task).Should().Be(new ProposalHeader(new ProposalId(Alice, 3), 2));
-    }
-
     private static void Apply(ClientSessions sessions, LogEntry entry)
     {
         var admission = sessions.Admit(entry);
