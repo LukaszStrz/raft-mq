@@ -178,7 +178,12 @@ from Ongaro's dissertation (§4). V1 features:
 - Log replication with batching and pipelining limits, commit on majority, apply in order.
 - Snapshots: application-driven via `IStateMachine.CreateSnapshotAsync`, triggered by log size
   (configurable entry count / byte threshold); log compaction after snapshot.
-- Leadership transfer (`TimeoutNow`) used on graceful leader shutdown.
+- Leadership transfer (dissertation §3.10), used on graceful leader shutdown. The leader picks
+  the voter with the highest match index (ties go to the lowest NodeId), stops appending
+  proposals, brings that voter's log up to its own and sends it `TimeoutNow`. The target starts an
+  election at once, skipping PreVote, with `leadershipTransfer` set on its `RequestVote`. Proposals
+  made meanwhile wait: they fail with `NotLeaderException` once the leader steps down, or go ahead
+  if the transfer has not finished within `ElectionTimeoutMin`, after which it is abandoned.
 - Proposals on a follower are forwarded to the known leader (`ForwardProposal`), or fail with
   `NotLeaderException` carrying the leader id if forwarding is disabled or the leader is unknown.
 - **Exactly-once apply** (client sessions, after dissertation §6.3, extended for many concurrent
