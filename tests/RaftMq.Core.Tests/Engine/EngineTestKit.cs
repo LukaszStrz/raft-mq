@@ -29,13 +29,54 @@ internal static class EngineTestKit
     public static RaftStorageState State(long term = 0, NodeId? votedFor = null, long lastLogIndex = 0, long lastLogTerm = 0) =>
         new(term, votedFor, 1, lastLogIndex, lastLogTerm, null, null, null);
 
+    /// <summary>
+    /// Creates a node. Without <paramref name="log"/>, the log is made up to match
+    /// <paramref name="state"/>: every entry has the state's last log term.
+    /// </summary>
     public static RaftStateMachine Create(
         NodeId self,
         ClusterConfiguration? configuration = null,
         RaftStorageState? state = null,
         Random? random = null,
-        RaftTimingOptions? timing = null) =>
-        new(self, configuration ?? ThreeVoters, timing ?? Timing, random ?? new Random(1), state ?? State(), T0);
+        RaftTimingOptions? timing = null,
+        IReadOnlyList<LogEntry>? log = null,
+        RaftReplicationOptions? replication = null)
+    {
+        state ??= log is null ? State() : State(lastLogIndex: log.Count, lastLogTerm: log.Count == 0 ? 0 : log[^1].Term);
+        log ??= [.. Enumerable.Range(1, (int)state.LastLogIndex).Select(i => Entry(i, state.LastLogTerm))];
+        return new(self, configuration ?? ThreeVoters, timing ?? Timing, replication ?? RaftReplicationOptions.Default, random ?? new Random(1), state, log, T0);
+    }
+
+    /// <summary>
+    /// Creates a node whose log holds one entry per term in <paramref name="terms"/>, at a current
+    /// term no lower than the last of them.
+    /// </summary>
+    public static RaftStateMachine WithLog(NodeId self, long currentTerm, params long[] terms) =>
+        Create(self, state: State(currentTerm, lastLogIndex: terms.Length, lastLogTerm: terms.Length == 0 ? 0 : terms[^1]), log: Entries(terms));
+
+    public static LogEntry Entry(long index, long term, int payloadBytes = 0) =>
+        new(index, term, LogEntryKind.Command, T0, new byte[payloadBytes]);
+
+    public static LogEntry[] Entries(params long[] terms) =>
+        [.. terms.Select((term, i) => Entry(i + 1, term))];
+
+    /// <summary>
+    /// Reports the step's log write as durable, as the node loop does, and returns the step that
+    /// reported it.
+    /// </summary>
+    public static StepResult Persisted(RaftStateMachine node, StepResult result, DateTimeOffset now) =>
+        result.Log is null
+            ? StepResult.None
+            : node.Step(new LogPersisted(node.Log.LastIndex, node.Log.LastTerm), now);
+
+    public static ReceivedMessage Ack(NodeId from, long term, long matchIndex) =>
+        new(from, term, new AppendEntriesResult(Success: true, MatchIndex: matchIndex, ConflictIndex: 0, ConflictTerm: 0));
+
+    public static ReceivedMessage Reject(NodeId from, long term, long conflictIndex, long conflictTerm) =>
+        new(from, term, new AppendEntriesResult(Success: false, MatchIndex: 0, ConflictIndex: conflictIndex, ConflictTerm: conflictTerm));
+
+    public static ReceivedMessage Append(NodeId from, long term, long prevIndex, long prevTerm, long leaderCommit, params LogEntry[] entries) =>
+        new(from, term, new AppendEntries(prevIndex, prevTerm, [.. entries], leaderCommit));
 
     /// <summary>
     /// Lets the node's election timer fire at <paramref name="now"/> (default: its deadline) and
@@ -68,9 +109,9 @@ internal static class EngineTestKit
     /// <summary>
     /// Makes node A of <see cref="ThreeVoters"/> leader of term 1 with B's vote.
     /// </summary>
-    public static (RaftStateMachine Node, DateTimeOffset Now) Leader(RaftTimingOptions? timing = null)
+    public static (RaftStateMachine Node, DateTimeOffset Now) Leader(RaftTimingOptions? timing = null, RaftReplicationOptions? replication = null)
     {
-        var node = Create(A, timing: timing);
+        var node = Create(A, timing: timing, replication: replication);
         var now = node.NextDeadline;
         Campaign(node, now);
         node.Step(Vote(B, 1, granted: true), now);

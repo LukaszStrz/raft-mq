@@ -100,7 +100,7 @@ public sealed class RaftStateMachineElectionTests
     // Candidate: winning, losing, splitting (§5.2)
 
     [Fact]
-    public void Candidate_with_votes_from_a_majority_becomes_leader_and_sends_heartbeats_to_all_members()
+    public void Candidate_with_votes_from_a_majority_becomes_leader_and_sends_its_no_op_to_all_members()
     {
         var node = Create(A, ThreeVotersOneLearner, State(term: 1, lastLogIndex: 3, lastLogTerm: 1));
         var now = node.NextDeadline;
@@ -111,12 +111,20 @@ public sealed class RaftStateMachineElectionTests
         node.Status.Should().Be(new RaftStatus(RaftRole.Leader, 2, A));
         result.StatusChanged.Should().Be(node.Status);
         result.Persist.Should().BeNull("the vote for itself was persisted when the election started");
-        result.Messages.Should().BeEquivalentTo(
-        [
-            new OutboundMessage(B, 2, new AppendEntries(3, 1, [], 0)),
-            new OutboundMessage(C, 2, new AppendEntries(3, 1, [], 0)),
-            new OutboundMessage(L, 2, new AppendEntries(3, 1, [], 0)),
-        ]);
+        result.Messages.Select(m => m.To).Should().Equal(B, C, L);
+        result.Messages.Should().AllSatisfy(m =>
+        {
+            m.Term.Should().Be(2);
+            var append = m.Body.Should().BeOfType<AppendEntries>().Which;
+            append.PrevLogIndex.Should().Be(3);
+            append.PrevLogTerm.Should().Be(1);
+            append.LeaderCommit.Should().Be(0);
+            append.Entries.Should().ContainSingle().Which.Should().BeSameAs(node.Log[4]);
+        });
+        node.Log[4].Kind.Should().Be(LogEntryKind.NoOp, "a new leader appends a no-op of its term");
+        node.Log[4].Term.Should().Be(2);
+        result.Log.Should().NotBeNull();
+        result.Log!.Entries.Should().Equal(node.Log[4]);
         node.NextDeadline.Should().Be(now + Timing.HeartbeatInterval);
     }
 
@@ -241,9 +249,11 @@ public sealed class RaftStateMachineElectionTests
     // Leader (§5.2)
 
     [Fact]
-    public void Leader_sends_empty_heartbeats_every_heartbeat_interval()
+    public void Leader_sends_empty_heartbeats_every_heartbeat_interval_once_followers_are_up_to_date()
     {
         var (node, now) = Leader();
+        node.Step(Ack(B, 1, matchIndex: 1), now);
+        node.Step(Ack(C, 1, matchIndex: 1), now);
 
         node.Step(Tick.Instance, now + Timing.HeartbeatInterval - TimeSpan.FromTicks(1)).IsEmpty.Should().BeTrue();
 
@@ -253,7 +263,10 @@ public sealed class RaftStateMachineElectionTests
         result.Messages.Should().HaveCount(2).And.AllSatisfy(m =>
         {
             m.Term.Should().Be(1);
-            m.Body.Should().BeOfType<AppendEntries>().Which.Entries.Should().BeEmpty();
+            var heartbeat = m.Body.Should().BeOfType<AppendEntries>().Which;
+            heartbeat.Entries.Should().BeEmpty();
+            heartbeat.PrevLogIndex.Should().Be(1);
+            heartbeat.PrevLogTerm.Should().Be(1);
         });
         node.NextDeadline.Should().Be(due + Timing.HeartbeatInterval);
     }

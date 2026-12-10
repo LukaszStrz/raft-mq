@@ -5,8 +5,9 @@ namespace RaftMq.Tests.Engine;
 
 /// <summary>
 /// A few state machines wired together in memory with a fixed time step, and nodes that can be cut
-/// off. Messages are delivered at once, in order. This is only enough to test election behaviour
-/// across nodes; the simulation harness of T13 replaces it.
+/// off. Messages are delivered at once, in order, and every log write is durable at once. This is
+/// only enough to test election and replication across nodes; the simulation harness of T13
+/// replaces it.
 /// </summary>
 internal sealed class StateMachineCluster
 {
@@ -19,7 +20,15 @@ internal sealed class StateMachineCluster
         var random = new Random(seed);
         _nodes = configuration.Voters.ToDictionary(
             id => id,
-            id => new RaftStateMachine(id, configuration, EngineTestKit.Timing, new Random(random.Next()), EngineTestKit.State(), EngineTestKit.T0));
+            id => new RaftStateMachine(
+                id,
+                configuration,
+                EngineTestKit.Timing,
+                RaftReplicationOptions.Default,
+                new Random(random.Next()),
+                EngineTestKit.State(),
+                [],
+                EngineTestKit.T0));
         Now = EngineTestKit.T0;
     }
 
@@ -52,13 +61,25 @@ internal sealed class StateMachineCluster
         }
     }
 
-    public RaftStateMachine RunUntilLeader(TimeSpan limit)
+    /// <summary>
+    /// Proposes a command on <paramref name="node"/> and delivers what follows.
+    /// </summary>
+    public void Propose(RaftStateMachine node, byte[] payload)
+    {
+        Enqueue(node.Self, node.Step(new Propose(LogEntryKind.Command, payload), Now));
+        Deliver();
+    }
+
+    /// <summary>
+    /// Runs until exactly one node other than <paramref name="except"/> leads.
+    /// </summary>
+    public RaftStateMachine RunUntilLeader(TimeSpan limit, RaftStateMachine? except = null)
     {
         var end = Now + limit;
         while (Now < end)
         {
             RunFor(Step);
-            if (Leaders.SingleOrDefault() is { } leader)
+            if (Leaders.Where(n => n != except).SingleOrDefault() is { } leader)
             {
                 return leader;
             }
@@ -72,6 +93,12 @@ internal sealed class StateMachineCluster
         foreach (var message in result.Messages)
         {
             _inFlight.Enqueue((from, message));
+        }
+
+        if (result.Log is not null)
+        {
+            var node = _nodes[from];
+            Enqueue(from, node.Step(new LogPersisted(node.Log.LastIndex, node.Log.LastTerm), Now));
         }
     }
 
