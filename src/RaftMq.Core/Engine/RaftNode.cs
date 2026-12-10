@@ -55,7 +55,8 @@ internal sealed record RaftNodeSettings(
 /// (<see cref="LogPersisted"/>), so heartbeats and replication keep flowing while its disk is slow.
 /// </para>
 /// <para>
-/// A storage write that fails, or any other error in the loop, stops the node: it can no longer
+/// A storage write that fails, an applier that cannot go on (such as a snapshot from the leader that
+/// cannot be restored), or any other error in the loop, stops the node: it can no longer
 /// keep the promises its messages made. It disposes its transport, refuses further inputs and
 /// reports itself as a follower with no leader, as if it had crashed. Proposals still waiting for
 /// their result fail with <see cref="ProposalOutcomeUnknownException"/>.
@@ -158,7 +159,8 @@ internal sealed partial class RaftNode : IRaftNode
                 settings.Timing.ClientSessionTimeout,
                 () => _machine.Configuration,
                 () => Volatile.Read(ref _durableLogIndex),
-                snapshot => Post(new CompactLog(snapshot))));
+                snapshot => Post(new CompactLog(snapshot))),
+            error => Enqueue(new ApplierFailed(error)));
         _dispatcher = new EventDispatcher(settings.LoggerFactory.CreateLogger<EventDispatcher>());
         _writer = new StorageWriter(settings.Storage, OnWriteCompleted, _snapshots);
         _timer = _time.CreateTimer(static state => ((RaftNode)state!).Post(Tick.Instance), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -650,6 +652,8 @@ internal sealed partial class RaftNode : IRaftNode
                 break;
             case WriteCompleted { Error: { } error }:
                 throw new InvalidOperationException("A storage write failed, so the node stopped.", error);
+            case ApplierFailed failed:
+                throw new InvalidOperationException("Applying committed entries failed, so the node stopped.", failed.Error);
             case WriteCompleted { Write: var write }:
                 _durableWrite = write.Sequence;
                 TrackDurableLog(write);
@@ -1087,6 +1091,8 @@ internal sealed partial class RaftNode : IRaftNode
     private sealed record StatusBox(RaftStatus Status);
 
     private sealed record WriteCompleted(StorageWrite Write, Exception? Error);
+
+    private sealed record ApplierFailed(Exception Error);
 
     private sealed record ReadBarrierRequest(Guid RequestId, TaskCompletionSource<long> Completion);
 

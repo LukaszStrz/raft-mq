@@ -36,6 +36,7 @@ internal sealed partial class Applier : IAsyncDisposable
 {
     private readonly IStateMachine _stateMachine;
     private readonly SnapshotPolicy? _snapshots;
+    private readonly Action<Exception>? _failed;
     private readonly ILogger _logger;
     private readonly Channel<object> _entries = Channel.CreateUnbounded<object>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     private readonly Dictionary<long, Proposal> _proposals = [];
@@ -57,8 +58,13 @@ internal sealed partial class Applier : IAsyncDisposable
     /// <param name="sessions">The client sessions as of <paramref name="appliedIndex"/>.</param>
     /// <param name="logger">Where to log.</param>
     /// <param name="snapshots">When to take snapshots and where to store them, or <see langword="null"/> to take none.</param>
-    public Applier(IStateMachine stateMachine, long appliedIndex, ClientSessions sessions, ILogger logger, SnapshotPolicy? snapshots = null)
+    /// <param name="failed">
+    /// Called once if the loop stops on an error, such as a snapshot from the leader that cannot be
+    /// restored: the state machine no longer follows the log, so the node must stop.
+    /// </param>
+    public Applier(IStateMachine stateMachine, long appliedIndex, ClientSessions sessions, ILogger logger, SnapshotPolicy? snapshots = null, Action<Exception>? failed = null)
     {
+        _failed = failed;
         _stateMachine = stateMachine;
         _sessions = sessions;
         _snapshots = snapshots;
@@ -203,6 +209,12 @@ internal sealed partial class Applier : IAsyncDisposable
         {
             // Stopping: the entry in progress applies again on the next start.
         }
+        catch (Exception ex)
+        {
+            // The state no longer matches the log, and nothing later can be applied on top of it.
+            LogLoopFailed(_logger, ex, AppliedIndex);
+            _failed?.Invoke(ex);
+        }
     }
 
     private async ValueTask ApplyAsync(LogEntry entry, CancellationToken ct)
@@ -290,11 +302,14 @@ internal sealed partial class Applier : IAsyncDisposable
         }
 
         var timeout = _snapshots?.SessionTimeout ?? throw new InvalidOperationException("The applier has no snapshot policy.");
+        ClientSessions sessions;
         using (var data = SnapshotFormat.OpenRead(snapshot.Data))
         {
-            _sessions = SnapshotFormat.ReadHeader(data, timeout);
+            sessions = SnapshotFormat.ReadHeader(data, timeout);
             await _stateMachine.RestoreSnapshotAsync(data, ct).ConfigureAwait(false);
         }
+
+        _sessions = sessions;
 
         _snapshotIndex = index;
         _bytesSinceSnapshot = 0;
@@ -359,6 +374,9 @@ internal sealed partial class Applier : IAsyncDisposable
         _snapshotIndex = entry.Index;
         _bytesSinceSnapshot = 0;
     }
+
+    [LoggerMessage(EventId = 2106, Level = LogLevel.Critical, Message = "The applier stopped after applying up to index {Index}: the state machine no longer follows the log.")]
+    private static partial void LogLoopFailed(ILogger logger, Exception exception, long index);
 
     [LoggerMessage(EventId = 2103, Level = LogLevel.Information, Message = "Took a snapshot at index {Index}, term {Term}: {Bytes} bytes.")]
     private static partial void LogSnapshotTaken(ILogger logger, long index, long term, long bytes);

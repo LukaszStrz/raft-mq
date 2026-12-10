@@ -114,6 +114,30 @@ public sealed class SnapshotTests
         await kit.RunUntilAsync(() => machines[behind.Id].Items.ContainsKey("after"), Limit, "the follower applies entries after the snapshot");
     }
 
+    [Fact]
+    public async Task Follower_that_cannot_restore_the_leader_snapshot_stops()
+    {
+        await using var kit = new NodeTestKit();
+        foreach (var (id, seed) in new[] { (A, 1), (B, 2) })
+        {
+            await StartAsync(kit, id, ThreeVoters, new KeptStorage(), seed: seed);
+        }
+
+        await kit.RunUntilAsync(() => kit.Leaders.Count() == 1, Limit, "the nodes elect a leader");
+        var leader = kit.Leaders.Single();
+        for (var i = 0; i < 12; i++)
+        {
+            await ProposeAsync(kit, leader, $"k{i}", "v");
+        }
+
+        await kit.RunUntilAsync(() => leader.LogBaseIndex > 0, Limit, "the leader compacts its log");
+        var broken = await kit.StartAsync(C, ThreeVoters, new KeptStorage(), 3, new UnrestorableStateMachine(), b => b.WithReplication(EveryFiveEntries));
+
+        await kit.RunUntilAsync(() => broken.Completion.IsCompleted, Limit, "the follower stops");
+        broken.Completion.IsFaulted.Should().BeTrue();
+        broken.Completion.Exception!.InnerException!.InnerException.Should().BeOfType<InvalidDataException>();
+    }
+
     private static string[] Contents(KeyValueStateMachine machine) =>
         [.. machine.Items.Select(i => $"{i.Key}={Encoding.UTF8.GetString(i.Value.Span)}")];
 
@@ -125,6 +149,16 @@ public sealed class SnapshotTests
         var proposal = node.ProposeAsync(KeyValueStateMachine.SetCommand(key, Encoding.UTF8.GetBytes(value)), Ct);
         await kit.RunUntilAsync(() => proposal.IsCompleted, Limit, "the proposal completes");
         await proposal;
+    }
+
+    private sealed class UnrestorableStateMachine : IStateMachine
+    {
+        public ValueTask<ReadOnlyMemory<byte>> ApplyAsync(LogEntry entry, CancellationToken cancellationToken) => ValueTask.FromResult(ReadOnlyMemory<byte>.Empty);
+
+        public ValueTask CreateSnapshotAsync(Stream destination, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public ValueTask RestoreSnapshotAsync(Stream source, CancellationToken cancellationToken) =>
+            throw new InvalidDataException("This state machine cannot restore snapshots.");
     }
 
     /// <summary>
