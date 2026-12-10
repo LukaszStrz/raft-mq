@@ -45,8 +45,8 @@ namespace RaftMq.Transport.RabbitMQ;
 /// in <see cref="DroppedMessageCount"/> and in the <see cref="MeterName"/> meter.
 /// </para>
 /// <para>
-/// <see cref="DisposeAsync"/> stops reconnecting, closes the connection, which deletes the inbox and
-/// frees the node id, and reports <see cref="TransportState.Faulted"/>. Do not dispose the transport
+/// <see cref="DisposeAsync"/> stops reconnecting, deletes the inbox, which frees the node id at once,
+/// closes the connection and reports <see cref="TransportState.Faulted"/>. Do not dispose the transport
 /// from inside <see cref="TransportContext.OnMessage"/>.
 /// </para>
 /// </remarks>
@@ -62,6 +62,9 @@ public sealed partial class RabbitMqTransport : ITransport
 
     // AMQP reply code a broker sends when another connection holds an exclusive queue.
     private const ushort ResourceLocked = 405;
+
+    // How long closing a session waits for the broker to delete the inbox before it closes anyway.
+    private static readonly TimeSpan s_inboxDeleteTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly Meter s_meter = new(MeterName);
     private static readonly Counter<long> s_droppedMessages = s_meter.CreateCounter<long>(
@@ -285,7 +288,7 @@ public sealed partial class RabbitMqTransport : ITransport
             await supervisor.ConfigureAwait(false);
         }
 
-        // Closing the connection deletes the exclusive inbox, so the node id is free again.
+        // Closing the session deletes the exclusive inbox, so the node id is free again once this returns.
         if (session is not null)
         {
             await CloseQuietlyAsync(session).ConfigureAwait(false);
@@ -420,7 +423,7 @@ public sealed partial class RabbitMqTransport : ITransport
             await consumeChannel.QueueBindAsync(inbox, _controlExchange, string.Empty, cancellationToken: ct).ConfigureAwait(false);
 
             var publishChannel = await connection.CreateChannelAsync(cancellationToken: ct).ConfigureAwait(false);
-            var session = new Session(connection, consumeChannel, publishChannel);
+            var session = new Session(connection, consumeChannel, publishChannel, inbox);
 
             var consumer = new AsyncEventingBasicConsumer(consumeChannel);
             var onMessage = context.OnMessage;
@@ -605,7 +608,34 @@ public sealed partial class RabbitMqTransport : ITransport
         }
     }
 
-    private Task CloseQuietlyAsync(Session session) => CloseQuietlyAsync(session.Connection);
+    /// <summary>
+    /// Deletes the inbox, then closes the connection.
+    /// </summary>
+    /// <remarks>
+    /// The broker deletes an exclusive queue only after the owning connection's process has exited,
+    /// which can be later than the client's <c>connection.close-ok</c>. A new connection that declares
+    /// the inbox in that window gets <c>RESOURCE_LOCKED</c>. Deleting the queue first makes the node id
+    /// free as soon as this method returns: <c>queue.delete-ok</c> comes after the queue is gone.
+    /// </remarks>
+    private async Task CloseQuietlyAsync(Session session)
+    {
+        if (session.ConsumeChannel.IsOpen)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(s_inboxDeleteTimeout);
+                await session.ConsumeChannel.QueueDeleteAsync(session.Inbox, ifUnused: false, ifEmpty: false, cancellationToken: timeout.Token).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Best effort; closing the connection deletes the inbox anyway, only later.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                LogInboxDeleteFailed(_logger, ex);
+            }
+        }
+
+        await CloseQuietlyAsync(session.Connection).ConfigureAwait(false);
+    }
 
     private async Task CloseQuietlyAsync(IConnection connection)
     {
@@ -679,10 +709,13 @@ public sealed partial class RabbitMqTransport : ITransport
     [LoggerMessage(EventId = 11, Level = LogLevel.Information, Message = "The RabbitMQ broker unblocked publishing.")]
     private static partial void LogUnblocked(ILogger logger);
 
+    [LoggerMessage(EventId = 12, Level = LogLevel.Debug, Message = "Deleting the inbox before closing the RabbitMQ connection failed; the broker deletes it when the connection is gone.")]
+    private static partial void LogInboxDeleteFailed(ILogger logger, Exception exception);
+
     /// <summary>
     /// One connection with its two channels, from a successful connect until it is lost or closed.
     /// </summary>
-    private sealed class Session(IConnection connection, IChannel consumeChannel, IChannel publishChannel)
+    private sealed class Session(IConnection connection, IChannel consumeChannel, IChannel publishChannel, string inbox)
     {
         private volatile bool _isBlocked;
 
@@ -691,6 +724,8 @@ public sealed partial class RabbitMqTransport : ITransport
         public IChannel ConsumeChannel { get; } = consumeChannel;
 
         public IChannel PublishChannel { get; } = publishChannel;
+
+        public string Inbox { get; } = inbox;
 
         public bool IsBlocked
         {
