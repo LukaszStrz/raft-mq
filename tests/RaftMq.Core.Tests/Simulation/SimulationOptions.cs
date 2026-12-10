@@ -23,6 +23,12 @@ public enum BrokenRule
     /// state in memory, so it forgets its vote and the entries it acknowledged.
     /// </summary>
     DiskLostOnRestart,
+
+    /// <summary>
+    /// A read barrier returns at once and reads the node's local state, which may miss writes a
+    /// newer leader committed.
+    /// </summary>
+    StaleReads,
 }
 
 /// <summary>

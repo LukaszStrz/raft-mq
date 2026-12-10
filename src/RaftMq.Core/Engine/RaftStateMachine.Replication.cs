@@ -139,7 +139,7 @@ internal sealed partial class RaftStateMachine
 
         var prev = next - 1;
         var entries = next <= _log.LastIndex ? _log.Slice(next, _replication.MaxBatchBytes) : [];
-        Send(member, new AppendEntries(prev, _log.TermAt(prev)!.Value, entries, CommitIndex));
+        Send(member, new AppendEntries(prev, _log.TermAt(prev)!.Value, entries, CommitIndex) { ReadRound = _readRound });
         progress.Sent(prev + entries.Length);
         return true;
     }
@@ -162,7 +162,7 @@ internal sealed partial class RaftStateMachine
                 var prev = Math.Max(progress.MatchIndex, _log.BaseIndex);
                 if (_log.TermAt(prev) is { } prevTerm)
                 {
-                    Send(member, new AppendEntries(prev, prevTerm, [], CommitIndex));
+                    Send(member, new AppendEntries(prev, prevTerm, [], CommitIndex) { ReadRound = _readRound });
                 }
             }
 
