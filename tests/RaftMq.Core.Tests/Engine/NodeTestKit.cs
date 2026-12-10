@@ -1,0 +1,146 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.Time.Testing;
+using RaftMq.Engine;
+using RaftMq.Messages;
+using RaftMq.Serialization;
+using RaftMq.Transport;
+using RaftMq.Transport.InMemory;
+using static RaftMq.Tests.Engine.EngineTestKit;
+
+namespace RaftMq.Tests.Engine;
+
+/// <summary>
+/// Runs <see cref="RaftNode"/>s over one InMemory hub on a <see cref="FakeTimeProvider"/>, and
+/// plays scripted peers whose messages the test writes by hand.
+/// </summary>
+internal sealed class NodeTestKit : IAsyncDisposable
+{
+    public const string Cluster = "test";
+
+    private readonly List<IAsyncDisposable> _owned = [];
+
+    public FakeTimeProvider Time { get; } = new(T0);
+
+    public InMemoryTransportHub Hub { get; } = new();
+
+    public List<RaftNode> Nodes { get; } = [];
+
+    public IEnumerable<RaftNode> Leaders => Nodes.Where(n => n.IsLeader);
+
+    public async Task<RaftNode> StartAsync(NodeId id, ClusterConfiguration configuration, GatedStorage? storage = null, int seed = 1)
+    {
+        var node = (RaftNode)await new RaftNodeBuilder(Cluster)
+            .WithNodeId(id)
+            .WithStaticConfiguration(configuration)
+            .WithRandom(new Random(seed))
+            .UseTransport(new InMemoryTransport(Hub))
+            .UseStorage(storage ?? new GatedStorage())
+            .UseTimeProvider(Time)
+            .StartAsync(TestContext.Current.CancellationToken);
+        Nodes.Add(node);
+        _owned.Add(node);
+        return node;
+    }
+
+    public async Task<ScriptedPeer> StartPeerAsync(NodeId id)
+    {
+        var peer = new ScriptedPeer(id, new InMemoryTransport(Hub));
+        await peer.StartAsync();
+        _owned.Add(peer);
+        return peer;
+    }
+
+    /// <summary>
+    /// Waits until every node's loop is idle, twice in a row, so that what the last step sent has
+    /// been handled.
+    /// </summary>
+    public async Task SettleAsync()
+    {
+        var idleRounds = 0;
+        for (var i = 0; i < 500 && idleRounds < 2; i++)
+        {
+            await Task.Delay(1, TestContext.Current.CancellationToken);
+            idleRounds = Nodes.All(n => n.IsIdle) ? idleRounds + 1 : 0;
+        }
+    }
+
+    /// <summary>
+    /// Moves the clock forward in small steps, settling after each, for <paramref name="duration"/>.
+    /// </summary>
+    public async Task RunForAsync(TimeSpan duration, TimeSpan? step = null)
+    {
+        var size = step ?? TimeSpan.FromMilliseconds(50);
+        for (var elapsed = TimeSpan.Zero; elapsed < duration; elapsed += size)
+        {
+            Time.Advance(size);
+            await SettleAsync();
+        }
+    }
+
+    /// <summary>
+    /// Moves the clock forward until <paramref name="condition"/> holds, or fails after <paramref name="limit"/>.
+    /// </summary>
+    public async Task RunUntilAsync(Func<bool> condition, TimeSpan limit, string because)
+    {
+        var step = TimeSpan.FromMilliseconds(50);
+        await SettleAsync();
+        for (var elapsed = TimeSpan.Zero; !condition(); elapsed += step)
+        {
+            elapsed.Should().BeLessThan(limit, because);
+            Time.Advance(step);
+            await SettleAsync();
+        }
+    }
+
+    /// <summary>
+    /// Waits in real time, without moving the clock, until <paramref name="condition"/> holds.
+    /// </summary>
+    public static async Task EventuallyAsync(Func<bool> condition, string because)
+    {
+        for (var i = 0; i < 1000 && !condition(); i++)
+        {
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        }
+
+        condition().Should().BeTrue(because);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var owned in Enumerable.Reverse(_owned))
+        {
+            await owned.DisposeAsync();
+        }
+    }
+}
+
+/// <summary>
+/// A node the test plays by hand: it sends the messages the test writes and records what it receives.
+/// </summary>
+internal sealed class ScriptedPeer(NodeId id, ITransport transport) : IAsyncDisposable
+{
+    private readonly ConcurrentQueue<Envelope> _received = new();
+
+    public NodeId Id => id;
+
+    public IReadOnlyCollection<Envelope> Received => _received;
+
+    public IEnumerable<T> ReceivedBodies<T>()
+        where T : MessageBody => _received.Select(e => e.Body).OfType<T>();
+
+    public Task StartAsync() => transport.StartAsync(
+        new TransportContext(NodeTestKit.Cluster, id, message =>
+        {
+            _received.Enqueue(JsonMessageSerializer.Default.Deserialize(message.Payload));
+            return default;
+        }),
+        TestContext.Current.CancellationToken);
+
+    public ValueTask SendAsync(NodeId to, long term, MessageBody body, string incarnation)
+    {
+        var envelope = new Envelope(ProtocolVersion.Current, NodeTestKit.Cluster, id, to, term, incarnation, body);
+        return transport.SendAsync(to, JsonMessageSerializer.Default.Serialize(envelope), TestContext.Current.CancellationToken);
+    }
+
+    public ValueTask DisposeAsync() => transport.DisposeAsync();
+}

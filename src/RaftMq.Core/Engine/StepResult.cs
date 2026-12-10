@@ -8,9 +8,13 @@ namespace RaftMq.Engine;
 /// </summary>
 /// <remarks>
 /// Durability barrier: when <see cref="Persist"/> or <see cref="Log"/> is set, the node writes them
-/// (term and vote first) and sends <see cref="Messages"/> only after those writes (and every earlier
-/// one) are durable, because the messages may reveal the new term or vote, or acknowledge the new
-/// entries. After the log write the node steps <see cref="LogPersisted"/>.
+/// (term and vote first), in order with every earlier write. A message leaves only once the writes
+/// it depends on are durable: every message waits for the latest term-and-vote write, which it may
+/// reveal, and an <see cref="AppendEntriesResult"/> also waits for the latest log write, whose
+/// entries it may acknowledge. A leader's <see cref="AppendEntries"/> need not wait for its own log
+/// write, because the leader counts its own log toward commit only up to the
+/// <see cref="LogPersisted"/> the node steps after each log write. <see cref="RaftNode"/> applies
+/// these rules.
 /// </remarks>
 internal sealed class StepResult
 {
@@ -59,7 +63,7 @@ internal sealed class StepResult
     public RaftStatus? StatusChanged { get; }
 
     /// <summary>
-    /// Gets the log change to persist before <see cref="Messages"/> are sent, or
+    /// Gets the log change to persist, or
     /// <see langword="null"/> if the log did not change.
     /// </summary>
     public LogWrite? Log { get; }
