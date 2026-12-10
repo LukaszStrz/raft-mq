@@ -156,6 +156,7 @@ public sealed class RaftNodeTests
         var node = (RaftNode)await new RaftNodeBuilder(NodeTestKit.Cluster)
             .WithNodeId(A)
             .WithBootstrap(BootstrapMode.Single)
+            .UseStateMachine(new KeyValueStateMachine())
             .UseTransport(transport)
             .UseStorage(new GatedStorage { FailWith = new IOException("disk gone") })
             .UseTimeProvider(kit.Time)
@@ -177,6 +178,7 @@ public sealed class RaftNodeTests
         var node = (RaftNode)await new RaftNodeBuilder(NodeTestKit.Cluster)
             .WithNodeId(A)
             .WithBootstrap(BootstrapMode.Single)
+            .UseStateMachine(new KeyValueStateMachine())
             .UseTransport(new InMemoryTransport(kit.Hub))
             .UseTimeProvider(kit.Time)
             .StartAsync(TestContext.Current.CancellationToken);

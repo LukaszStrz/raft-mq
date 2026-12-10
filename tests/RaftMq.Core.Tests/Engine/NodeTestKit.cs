@@ -34,12 +34,18 @@ internal sealed class NodeTestKit : IAsyncDisposable
     /// </summary>
     public List<Func<bool>> IdleChecks { get; } = [];
 
-    public async Task<RaftNode> StartAsync(NodeId id, ClusterConfiguration configuration, IRaftStorage? storage = null, int seed = 1)
+    public async Task<RaftNode> StartAsync(
+        NodeId id,
+        ClusterConfiguration configuration,
+        IRaftStorage? storage = null,
+        int seed = 1,
+        IStateMachine? stateMachine = null)
     {
         var node = (RaftNode)await new RaftNodeBuilder(Cluster)
             .WithNodeId(id)
             .WithStaticConfiguration(configuration)
             .WithRandom(new Random(seed))
+            .UseStateMachine(stateMachine ?? new KeyValueStateMachine())
             .UseTransport(new InMemoryTransport(Hub))
             .UseStorage(storage ?? new GatedStorage())
             .UseTimeProvider(Time)

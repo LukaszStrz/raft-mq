@@ -24,14 +24,21 @@ internal sealed record RaftNodeSettings(
     RaftTimingOptions Timing,
     RaftReplicationOptions Replication,
     Random Random,
-    IMessageSerializer Serializer);
+    IMessageSerializer Serializer,
+    IStateMachine StateMachine);
 
 /// <summary>
 /// The node runtime around <see cref="RaftStateMachine"/>: one actor loop that steps the state
 /// machine with received messages, timer ticks and proposals, hands storage writes to a
-/// <see cref="StorageWriter"/> and sends what the writes allow.
+/// <see cref="StorageWriter"/>, sends what the writes allow, and hands committed entries to the
+/// <see cref="Applier"/>.
 /// </summary>
 /// <remarks>
+/// <para>
+/// The loop never waits for the application either: the <see cref="Applier"/> applies committed
+/// entries on its own loop, and events are raised by an <see cref="EventDispatcher"/> on the
+/// thread pool, so neither a slow apply nor a blocking event handler delays heartbeats.
+/// </para>
 /// <para>
 /// The loop never waits for storage. It applies the durability barrier itself: a message waits
 /// until the storage writes it depends on are complete. Held messages leave in the order they were
@@ -46,7 +53,8 @@ internal sealed record RaftNodeSettings(
 /// <para>
 /// A storage write that fails, or any other error in the loop, stops the node: it can no longer
 /// keep the promises its messages made. It disposes its transport, refuses further inputs and
-/// reports itself as a follower with no leader, as if it had crashed.
+/// reports itself as a follower with no leader, as if it had crashed. Proposals still waiting for
+/// their result fail with <see cref="ProposalOutcomeUnknownException"/>.
 /// </para>
 /// </remarks>
 internal sealed partial class RaftNode : IRaftNode
@@ -71,10 +79,15 @@ internal sealed partial class RaftNode : IRaftNode
     private readonly CancellationTokenSource _stopping = new();
     private readonly StorageWriter _writer;
     private readonly ITimer _timer;
+    private readonly Applier _applier;
+    private readonly EventDispatcher _dispatcher;
+    private readonly int _maxBatchBytes;
 
     private Task _loop = Task.CompletedTask;
     private StatusBox _status;
     private long _commitIndex;
+    private long _lastLogIndex;
+    private long _handedToApplier;
     private int _queuedMessages;
     private long _droppedMessages;
     private int _disposed;
@@ -105,6 +118,11 @@ internal sealed partial class RaftNode : IRaftNode
             settings.LoggerFactory.CreateLogger<InboundEnvelopeFilter>());
         _status = new StatusBox(machine.Status);
         _commitIndex = machine.CommitIndex;
+        _handedToApplier = machine.CommitIndex;
+        _lastLogIndex = machine.Log.LastIndex;
+        _maxBatchBytes = settings.Replication.MaxBatchBytes;
+        _applier = new Applier(settings.StateMachine, machine.CommitIndex, settings.LoggerFactory.CreateLogger<Applier>());
+        _dispatcher = new EventDispatcher(settings.LoggerFactory.CreateLogger<EventDispatcher>());
         _writer = new StorageWriter(settings.Storage, OnWriteCompleted);
         _timer = _time.CreateTimer(static state => ((RaftNode)state!).Post(Tick.Instance), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
@@ -126,6 +144,17 @@ internal sealed partial class RaftNode : IRaftNode
 
     /// <inheritdoc/>
     public bool IsLeader => Role == RaftRole.Leader;
+
+    /// <inheritdoc/>
+    public event EventHandler<LeaderChangedEventArgs>? LeaderChanged;
+
+    /// <inheritdoc/>
+    public event EventHandler<RoleChangedEventArgs>? RoleChanged;
+
+    /// <summary>
+    /// Gets the index of the last entry applied to the state machine.
+    /// </summary>
+    internal long AppliedIndex => _applier.AppliedIndex;
 
     /// <summary>
     /// Gets the highest index the node knows to be committed.
@@ -181,6 +210,52 @@ internal sealed partial class RaftNode : IRaftNode
         }
     }
 
+    /// <inheritdoc/>
+    public Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, CancellationToken cancellationToken = default)
+    {
+        if (LogEntrySize.Overhead + LogEntrySize.PayloadBound(command.Length) > _maxBatchBytes)
+        {
+            throw new ArgumentException(
+                $"The command of {command.Length} bytes does not fit in one replication batch of {_maxBatchBytes} bytes.",
+                nameof(command));
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<ReadOnlyMemory<byte>>(cancellationToken);
+        }
+
+        if (Volatile.Read(ref _status).Status is { Role: not RaftRole.Leader } status)
+        {
+            return Task.FromException<ReadOnlyMemory<byte>>(NotLeader(status.Leader));
+        }
+
+        var completion = new TaskCompletionSource<ReadOnlyMemory<byte>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!Enqueue(new ProposeRequest(command.ToArray(), completion)))
+        {
+            return Task.FromException<ReadOnlyMemory<byte>>(Stopped());
+        }
+
+        return cancellationToken.CanBeCanceled
+            ? WaitAsync(completion.Task, cancellationToken)
+            : completion.Task;
+    }
+
+    /// <inheritdoc/>
+    public RaftNodeStatus GetStatus()
+    {
+        var status = Volatile.Read(ref _status).Status;
+        return new RaftNodeStatus(
+            Id,
+            status.Role,
+            status.Term,
+            status.Leader,
+            Configuration,
+            Volatile.Read(ref _lastLogIndex),
+            CommitIndex,
+            AppliedIndex);
+    }
+
     /// <summary>
     /// Queues an input for the loop, such as a proposal. Returns <see langword="false"/> once the
     /// node is stopping.
@@ -211,6 +286,9 @@ internal sealed partial class RaftNode : IRaftNode
         }
 
         await _timer.DisposeAsync().ConfigureAwait(false);
+        FailQueuedProposals();
+        await _applier.DisposeAsync().ConfigureAwait(false);
+        _dispatcher.Stop();
 
         await _writer.DisposeAsync().ConfigureAwait(false);
         await DisposeQuietlyAsync(_storage).ConfigureAwait(false);
@@ -303,6 +381,21 @@ internal sealed partial class RaftNode : IRaftNode
         throw new InvalidOperationException($"Bootstrap mode {mode?.ToString() ?? "(none)"} is not supported.");
     }
 
+    private static NotLeaderException NotLeader(NodeId? leader) =>
+        leader is { } known ? new NotLeaderException(known) : new NotLeaderException();
+
+    private static async Task<ReadOnlyMemory<byte>> WaitAsync(Task<ReadOnlyMemory<byte>> result, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await result.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested && !result.IsCompleted)
+        {
+            throw new ProposalOutcomeUnknownException("The wait for the command's result was cancelled: it may or may not be applied.", ex);
+        }
+    }
+
     private static async ValueTask DisposeQuietlyAsync(IAsyncDisposable disposable)
     {
         try
@@ -383,8 +476,10 @@ internal sealed partial class RaftNode : IRaftNode
         {
             LogLoopFailed(_logger, ex, Id);
             _events.Writer.TryComplete();
-            Volatile.Write(ref _status, new StatusBox(new RaftStatus(RaftRole.Follower, _machine.CurrentTerm, null)));
+            Publish(new RaftStatus(RaftRole.Follower, _machine.CurrentTerm, null));
+            FailQueuedProposals();
             await DisposeQuietlyAsync(_transport).ConfigureAwait(false);
+            await _applier.DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -400,6 +495,9 @@ internal sealed partial class RaftNode : IRaftNode
             case RaftInput input:
                 await StepAsync(input, ct).ConfigureAwait(false);
                 break;
+            case ProposeRequest request:
+                await ProposeAsync(request, ct).ConfigureAwait(false);
+                break;
             case WriteCompleted { Error: { } error }:
                 throw new InvalidOperationException("A storage write failed, so the node stopped.", error);
             case WriteCompleted { Write: var write }:
@@ -414,9 +512,36 @@ internal sealed partial class RaftNode : IRaftNode
         }
     }
 
-    private async ValueTask StepAsync(RaftInput input, CancellationToken ct)
+    private async ValueTask ProposeAsync(ProposeRequest request, CancellationToken ct)
+    {
+        if (_machine.Role != RaftRole.Leader)
+        {
+            request.Completion.TrySetException(NotLeader(_machine.Leader));
+            return;
+        }
+
+        try
+        {
+            await StepAsync(new Propose(LogEntryKind.Command, request.Command), ct, request.Completion).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // The loop stops on this error; the request is neither queued nor registered any more.
+            request.Completion.TrySetException(new ProposalOutcomeUnknownException("The node stopped while proposing the command: it may or may not be applied.", ex));
+            throw;
+        }
+    }
+
+    private async ValueTask StepAsync(RaftInput input, CancellationToken ct, TaskCompletionSource<ReadOnlyMemory<byte>>? proposal = null)
     {
         var result = _machine.Step(input, _time.GetUtcNow());
+        if (proposal is not null && result.Log is not { Entries.Length: > 0 })
+        {
+            // The machine appended nothing, which a leader never does; fail rather than hang.
+            proposal.TrySetException(NotLeader(_machine.Leader));
+            proposal = null;
+        }
+
         if (result.IsEmpty)
         {
             return;
@@ -438,15 +563,38 @@ internal sealed partial class RaftNode : IRaftNode
             _writer.Enqueue(new StorageWrite(sequence, result.Persist, result.Log));
         }
 
+        if (result.Log is { } log)
+        {
+            if (log.TruncateFrom is { } truncateFrom)
+            {
+                _applier.Truncated(truncateFrom);
+            }
+
+            Volatile.Write(ref _lastLogIndex, _machine.Log.LastIndex);
+        }
+
+        if (proposal is not null)
+        {
+            // A leader's proposal appends exactly one entry, which cannot commit before this.
+            var entry = result.Log!.Entries[^1];
+            _applier.Register(entry.Index, entry.Term, proposal);
+        }
+
         if (result.StatusChanged is { } status)
         {
-            Volatile.Write(ref _status, new StatusBox(status));
+            Publish(status);
             LogStatusChanged(_logger, Id, status.Role, status.Term, status.Leader);
         }
 
         if (result.CommitIndex is { } commit)
         {
             Volatile.Write(ref _commitIndex, commit);
+            for (var index = _handedToApplier + 1; index <= commit; index++)
+            {
+                _applier.Enqueue(_machine.Log[index]);
+            }
+
+            _handedToApplier = Math.Max(_handedToApplier, commit);
         }
 
         foreach (var message in result.Messages)
@@ -502,6 +650,45 @@ internal sealed partial class RaftNode : IRaftNode
         }
     }
 
+    /// <summary>
+    /// Publishes the node's status and raises the events for what changed.
+    /// </summary>
+    private void Publish(RaftStatus status)
+    {
+        var previous = Volatile.Read(ref _status).Status;
+        Volatile.Write(ref _status, new StatusBox(status));
+        if (previous.Role != status.Role)
+        {
+            var args = new RoleChangedEventArgs(previous.Role, status.Role, status.Term);
+            _dispatcher.Raise(() => RoleChanged?.Invoke(this, args));
+        }
+
+        if (previous.Leader != status.Leader)
+        {
+            var args = new LeaderChangedEventArgs(previous.Leader, status.Leader, status.Term);
+            _dispatcher.Raise(() => LeaderChanged?.Invoke(this, args));
+        }
+    }
+
+    /// <summary>
+    /// Fails the proposals the stopped loop will never read. Call only once the loop has stopped.
+    /// </summary>
+    private void FailQueuedProposals()
+    {
+        while (_events.Reader.TryRead(out var item))
+        {
+            Interlocked.Decrement(ref _pendingEvents);
+            if (item is ProposeRequest request)
+            {
+                request.Completion.TrySetException(Stopped());
+            }
+        }
+    }
+
+    private Exception Stopped() => Volatile.Read(ref _disposed) != 0
+        ? new ObjectDisposedException(nameof(RaftNode))
+        : new InvalidOperationException("The node stopped after a failure.");
+
     private void ScheduleTick()
     {
         var due = _machine.NextDeadline - _time.GetUtcNow();
@@ -527,4 +714,6 @@ internal sealed partial class RaftNode : IRaftNode
     private sealed record StatusBox(RaftStatus Status);
 
     private sealed record WriteCompleted(StorageWrite Write, Exception? Error);
+
+    private sealed record ProposeRequest(ReadOnlyMemory<byte> Command, TaskCompletionSource<ReadOnlyMemory<byte>> Completion);
 }

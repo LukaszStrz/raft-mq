@@ -9,7 +9,7 @@ public sealed class RaftNodeBuilderTests
     [Fact]
     public async Task Start_needs_a_transport()
     {
-        var builder = new RaftNodeBuilder("c").WithBootstrap(BootstrapMode.Single);
+        var builder = new RaftNodeBuilder("c").WithBootstrap(BootstrapMode.Single).UseStateMachine(new KeyValueStateMachine());
 
         var start = () => builder.StartAsync(TestContext.Current.CancellationToken);
 
@@ -20,7 +20,7 @@ public sealed class RaftNodeBuilderTests
     public async Task Start_needs_a_bootstrap_mode()
     {
         await using var transport = new InMemoryTransport(new InMemoryTransportHub());
-        var builder = new RaftNodeBuilder("c").UseTransport(transport);
+        var builder = new RaftNodeBuilder("c").UseTransport(transport).UseStateMachine(new KeyValueStateMachine());
 
         var start = () => builder.StartAsync(TestContext.Current.CancellationToken);
 
@@ -28,10 +28,22 @@ public sealed class RaftNodeBuilderTests
     }
 
     [Fact]
+    public async Task Start_needs_a_state_machine()
+    {
+        await using var transport = new InMemoryTransport(new InMemoryTransportHub());
+        var builder = new RaftNodeBuilder("c").WithBootstrap(BootstrapMode.Single).UseTransport(transport);
+
+        var start = () => builder.StartAsync(TestContext.Current.CancellationToken);
+
+        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*UseStateMachine*");
+    }
+
+    [Fact]
     public async Task Builder_starts_one_node_only()
     {
         var builder = new RaftNodeBuilder("c")
             .WithBootstrap(BootstrapMode.Single)
+            .UseStateMachine(new KeyValueStateMachine())
             .UseTransport(new InMemoryTransport(new InMemoryTransportHub()));
         await using var node = await builder.StartAsync(TestContext.Current.CancellationToken);
 
@@ -46,7 +58,7 @@ public sealed class RaftNodeBuilderTests
         var storage = new GatedStorage(isDurable: true);
         await storage.SaveTermAndVoteAsync(3, null, TestContext.Current.CancellationToken);
         var transport = new InMemoryTransport(new InMemoryTransportHub());
-        var builder = new RaftNodeBuilder("c").WithBootstrap(BootstrapMode.Single).UseTransport(transport).UseStorage(storage);
+        var builder = new RaftNodeBuilder("c").WithBootstrap(BootstrapMode.Single).UseStateMachine(new KeyValueStateMachine()).UseTransport(transport).UseStorage(storage);
 
         var start = () => builder.StartAsync(TestContext.Current.CancellationToken);
 
@@ -66,6 +78,7 @@ public sealed class RaftNodeBuilderTests
         await using var node = await new RaftNodeBuilder("c")
             .WithNodeId(id)
             .WithBootstrap(BootstrapMode.Single)
+            .UseStateMachine(new KeyValueStateMachine())
             .UseTransport(new InMemoryTransport(new InMemoryTransportHub()))
             .UseStorage(storage)
             .StartAsync(TestContext.Current.CancellationToken);

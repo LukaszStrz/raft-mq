@@ -5,7 +5,10 @@ namespace RaftMq;
 /// </summary>
 /// <remarks>
 /// The properties read the node's latest published state. They are safe to read from any thread,
-/// and may already be stale when the caller looks at them. Disposing the node stops it at once,
+/// and may already be stale when the caller looks at them. The events are raised on the thread
+/// pool, one at a time and in the order the changes happened, never from the node's event loop,
+/// so a handler may block or wait on <see cref="ProposeAsync"/>; it delays only later events.
+/// Disposing the node stops it at once,
 /// without leaving the cluster, as if the process had stopped; it also disposes the node's
 /// transport and storage.
 /// </remarks>
@@ -40,4 +43,40 @@ public interface IRaftNode : IAsyncDisposable
     /// Gets whether this node is the leader.
     /// </summary>
     bool IsLeader { get; }
+
+    /// <summary>
+    /// Replicates <paramref name="command"/> through the cluster and returns the result of applying
+    /// it with <see cref="IStateMachine.ApplyAsync"/> on this node, once it is committed and applied.
+    /// Only the leader accepts proposals.
+    /// </summary>
+    /// <param name="command">The command, opaque to the engine. It is copied before the method returns.</param>
+    /// <param name="cancellationToken">Stops waiting for the result. The command may still be applied.</param>
+    /// <returns>The result <see cref="IStateMachine.ApplyAsync"/> returned for the command.</returns>
+    /// <exception cref="NotLeaderException">This node is not the leader.</exception>
+    /// <exception cref="ArgumentException"><paramref name="command"/> is too large to replicate.</exception>
+    /// <exception cref="ProposalOutcomeUnknownException">
+    /// The wait was cancelled, the node lost leadership or stopped before the command was applied:
+    /// the command may or may not be applied.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call; nothing was proposed.</exception>
+    /// <exception cref="ObjectDisposedException">The node is disposed.</exception>
+    /// <exception cref="InvalidOperationException">The node stopped after a failure.</exception>
+    /// <remarks>Any exception <see cref="IStateMachine.ApplyAsync"/> threw for the command is thrown as is.</remarks>
+    Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets a snapshot of the node's state for health checks and dashboards.
+    /// </summary>
+    /// <returns>The node's status. Its values are read one by one and may be slightly out of step.</returns>
+    RaftNodeStatus GetStatus();
+
+    /// <summary>
+    /// Raised when the leader this node knows changes, including to none.
+    /// </summary>
+    event EventHandler<LeaderChangedEventArgs>? LeaderChanged;
+
+    /// <summary>
+    /// Raised when this node's role changes.
+    /// </summary>
+    event EventHandler<RoleChangedEventArgs>? RoleChanged;
 }
