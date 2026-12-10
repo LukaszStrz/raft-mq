@@ -64,9 +64,14 @@ internal sealed class StateMachineCluster
     /// <summary>
     /// Proposes a command on <paramref name="node"/> and delivers what follows.
     /// </summary>
-    public void Propose(RaftStateMachine node, byte[] payload)
+    public void Propose(RaftStateMachine node, byte[] payload) => Input(node, new Propose(LogEntryKind.Command, payload));
+
+    /// <summary>
+    /// Steps <paramref name="input"/> on <paramref name="node"/> and delivers what follows.
+    /// </summary>
+    public void Input(RaftStateMachine node, RaftInput input)
     {
-        Enqueue(node.Self, node.Step(new Propose(LogEntryKind.Command, payload), Now));
+        Enqueue(node.Self, node.Step(input, Now));
         Deliver();
     }
 

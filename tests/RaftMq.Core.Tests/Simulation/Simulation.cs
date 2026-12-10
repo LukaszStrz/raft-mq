@@ -32,6 +32,7 @@ internal sealed class Simulation : IDisposable
     private DateTimeOffset? _healAt;
     private int _crashes;
     private int _partitions;
+    private int _transfers;
     private int _proposals;
 
     public Simulation(SimulationOptions options)
@@ -87,7 +88,7 @@ internal sealed class Simulation : IDisposable
 
         Recover();
         return $"seed {Options.Seed}: {Nodes.Count} nodes, {Checker.LeadersElected} terms with a leader, "
-            + $"{Checker.CommittedCount} entries committed of {_proposals} proposed, {_crashes} crashes, {_partitions} partitions";
+            + $"{Checker.CommittedCount} entries committed of {_proposals} proposed, {_crashes} crashes, {_partitions} partitions, {_transfers} leadership transfers";
     }
 
     public TimeSpan DrawDiskLatency() => TimeSpan.FromTicks((long)(_random.NextDouble() * _maxDiskLatency.Ticks));
@@ -165,6 +166,15 @@ internal sealed class Simulation : IDisposable
             node.Crash();
             node.RestartAt = Now + downtime;
             _crashes++;
+        }
+
+        if (_random.NextDouble() < 1.0 / 200 && Nodes.FirstOrDefault(n => n.IsUp && n.Machine is { Role: RaftRole.Leader }) is { } leader)
+        {
+            if (leader.TransferLeadership(Now))
+            {
+                Trace($"{leader.Id} hands leadership to {leader.Machine!.TransferTarget}");
+                _transfers++;
+            }
         }
 
         if (_healAt is null && _random.NextDouble() < 1.0 / 400)

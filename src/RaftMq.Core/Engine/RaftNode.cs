@@ -80,6 +80,8 @@ internal sealed partial class RaftNode : IRaftNode
     private readonly ILogger _logger;
     private readonly Channel<object> _events = Channel.CreateUnbounded<object>(new UnboundedChannelOptions { SingleReader = true });
     private readonly List<(long RequiredWrite, OutboundMessage Message)> _held = [];
+    private readonly List<ProposeRequest> _pausedProposals = [];
+    private readonly List<TaskCompletionSource<bool>> _transferWaiters = [];
     private readonly CancellationTokenSource _stopping = new();
     private readonly StorageWriter _writer;
     private readonly ITimer _timer;
@@ -272,6 +274,30 @@ internal sealed partial class RaftNode : IRaftNode
     }
 
     /// <summary>
+    /// Hands leadership to another voter (dissertation §3.10), for graceful leave. While the
+    /// transfer runs, proposals (local and forwarded) wait; when it ends they are handled as on
+    /// any follower (forwarded to the new leader, or failed with <see cref="NotLeaderException"/>),
+    /// or proposed as usual if this node is still the leader.
+    /// </summary>
+    /// <param name="target">The voter to hand leadership to, or <see langword="null"/> for the most up-to-date one.</param>
+    /// <param name="cancellationToken">Stops waiting. The transfer goes on.</param>
+    /// <returns>
+    /// Whether this node is no longer the leader when the transfer ends: <see langword="true"/> at
+    /// once on a node that is not the leader, <see langword="false"/> when there is no voter to hand
+    /// over to or the transfer did not finish within the shortest election timeout.
+    /// </returns>
+    internal Task<bool> TransferLeadershipAsync(NodeId? target = null, CancellationToken cancellationToken = default)
+    {
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!Enqueue(new TransferRequest(target, completion)))
+        {
+            return Task.FromException<bool>(Stopped());
+        }
+
+        return completion.Task.WaitAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// Queues an input for the loop, such as a proposal. Returns <see langword="false"/> once the
     /// node is stopping.
     /// </summary>
@@ -445,7 +471,7 @@ internal sealed partial class RaftNode : IRaftNode
         }
 
         if (envelope.Body is not (RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult
-            or ForwardProposal or ForwardProposalResult))
+            or TimeoutNow or ForwardProposal or ForwardProposalResult))
         {
             return default;
         }
@@ -538,6 +564,9 @@ internal sealed partial class RaftNode : IRaftNode
             case DiscoveryTick:
                 await BroadcastDiscoveryAsync(ct).ConfigureAwait(false);
                 break;
+            case TransferRequest request:
+                await TransferLeadershipAsync(request, ct).ConfigureAwait(false);
+                break;
             case ForwardReply reply:
                 await ReplyAsync(reply, ct).ConfigureAwait(false);
                 break;
@@ -557,6 +586,49 @@ internal sealed partial class RaftNode : IRaftNode
 
                 break;
         }
+
+        if (_machine.TransferTarget is null && (_transferWaiters.Count > 0 || _pausedProposals.Count > 0))
+        {
+            await EndTransferAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask TransferLeadershipAsync(TransferRequest request, CancellationToken ct)
+    {
+        if (_machine.Role != RaftRole.Leader)
+        {
+            request.Completion.TrySetResult(true);
+            return;
+        }
+
+        // A request during a transfer waits for the one in progress.
+        _transferWaiters.Add(request.Completion);
+        if (_machine.TransferTarget is null)
+        {
+            await StepAsync(new TransferLeadership(request.Target), ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Tells the transfer's callers how it ended and lets the proposals that waited for it go on.
+    /// </summary>
+    private async ValueTask EndTransferAsync(CancellationToken ct)
+    {
+        var handedOver = _machine.Role != RaftRole.Leader;
+        foreach (var waiter in _transferWaiters)
+        {
+            waiter.TrySetResult(handedOver);
+        }
+
+        _transferWaiters.Clear();
+
+        // One at a time, so that if the loop fails the rest are still listed and fail with it.
+        while (_pausedProposals.Count > 0)
+        {
+            var request = _pausedProposals[0];
+            _pausedProposals.RemoveAt(0);
+            await ProposeAsync(request, ct).ConfigureAwait(false);
+        }
     }
 
     private async ValueTask ProposeAsync(ProposeRequest request, CancellationToken ct)
@@ -572,6 +644,13 @@ internal sealed partial class RaftNode : IRaftNode
                 request.Completion.TrySetException(NotLeader(_machine.Leader));
             }
 
+            return;
+        }
+
+        // Proposals wait while leadership is handed over (dissertation §3.10).
+        if (_machine.TransferTarget is not null)
+        {
+            _pausedProposals.Add(request);
             return;
         }
 
@@ -738,16 +817,34 @@ internal sealed partial class RaftNode : IRaftNode
     }
 
     /// <summary>
-    /// Fails the proposals the stopped loop will never read. Call only once the loop has stopped.
+    /// Fails the proposals and transfers the stopped loop will never finish. Call only once the
+    /// loop has stopped.
     /// </summary>
     private void FailQueuedProposals()
     {
+        foreach (var request in _pausedProposals)
+        {
+            request.Completion.TrySetException(Stopped());
+        }
+
+        foreach (var waiter in _transferWaiters)
+        {
+            waiter.TrySetException(Stopped());
+        }
+
+        _pausedProposals.Clear();
+        _transferWaiters.Clear();
+
         while (_events.Reader.TryRead(out var item))
         {
             Interlocked.Decrement(ref _pendingEvents);
             if (item is ProposeRequest request)
             {
                 request.Completion.TrySetException(Stopped());
+            }
+            else if (item is TransferRequest transfer)
+            {
+                transfer.Completion.TrySetException(Stopped());
             }
         }
     }
@@ -783,4 +880,6 @@ internal sealed partial class RaftNode : IRaftNode
     private sealed record WriteCompleted(StorageWrite Write, Exception? Error);
 
     private sealed record ProposeRequest(ReadOnlyMemory<byte> Command, TaskCompletionSource<ReadOnlyMemory<byte>> Completion);
+
+    private sealed record TransferRequest(NodeId? Target, TaskCompletionSource<bool> Completion);
 }
