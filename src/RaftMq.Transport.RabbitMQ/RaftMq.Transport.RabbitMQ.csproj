@@ -3,7 +3,8 @@
   <PropertyGroup>
     <RootNamespace>RaftMq.Transport.RabbitMQ</RootNamespace>
     <PackageId>RaftMq.Transport.RabbitMQ</PackageId>
-    <Description>RabbitMQ transport plugin for raft-mq.</Description>
+    <Description>RabbitMQ transport plugin for raft-mq: Raft consensus for .NET over a RabbitMQ broker, with automatic peer discovery.</Description>
+    <PackageTags>$(PackageTags);rabbitmq;transport</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>

@@ -29,7 +29,7 @@
     <PackageProjectUrl>https://github.com/LukaszStrz/raft-mq</PackageProjectUrl>
     <RepositoryUrl>https://github.com/LukaszStrz/raft-mq</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageTags>raft;consensus;message-queue;distributed;rabbitmq</PackageTags>
+    <PackageTags>raft;consensus;message-queue;distributed;cluster;leader-election</PackageTags>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>

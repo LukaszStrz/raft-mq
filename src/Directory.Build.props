@@ -6,7 +6,15 @@
     <!-- Libraries ship for the current LTS and the latest release. -->
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <!-- Each package ships its own README.md (next to its .csproj) and the shared icon. -->
+  <PropertyGroup Label="Packaging">
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReleaseNotes>https://github.com/LukaszStrz/raft-mq/releases</PackageReleaseNotes>
+    <!-- Sources generated at build time go into the .pdb, so the debugger finds every file. -->
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
   </PropertyGroup>
 
   <PropertyGroup Label="Analyzers">
@@ -25,8 +33,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="$(MSBuildThisFileDirectory)../README.md" Pack="true" PackagePath="/" Visible="false" />
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+  </ItemGroup>
+
+  <ItemGroup Label="Packaging">
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)../assets/icon.png" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 
 </Project>
