@@ -27,6 +27,11 @@ internal sealed record RaftTimingOptions
     public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromMilliseconds(150);
 
     /// <summary>
+    /// Gets how often a node sends its discovery heartbeat on the control channel.
+    /// </summary>
+    public TimeSpan DiscoveryHeartbeatInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
     /// Throws if the timing cannot work: a non-positive value, an empty-or-inverted election range,
     /// or a heartbeat interval not shorter than the shortest election timeout.
     /// </summary>
@@ -37,5 +42,6 @@ internal sealed record RaftTimingOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(ElectionTimeoutMax, ElectionTimeoutMin, nameof(ElectionTimeoutMax));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HeartbeatInterval, TimeSpan.Zero, nameof(HeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(HeartbeatInterval, ElectionTimeoutMin, nameof(HeartbeatInterval));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DiscoveryHeartbeatInterval, TimeSpan.Zero, nameof(DiscoveryHeartbeatInterval));
     }
 }

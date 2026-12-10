@@ -1,3 +1,5 @@
+using RaftMq.Discovery;
+
 namespace RaftMq;
 
 /// <summary>
@@ -43,6 +45,13 @@ public interface IRaftNode : IAsyncDisposable
     /// Gets whether this node is the leader.
     /// </summary>
     bool IsLeader { get; }
+
+    /// <summary>
+    /// Gets the other nodes this node has heard on the cluster's control channel, ordered by id,
+    /// whether or not they are members. Each read returns a new snapshot; a node stays in it after
+    /// it goes silent, so check <see cref="DiscoveredNode.LastSeen"/>.
+    /// </summary>
+    IReadOnlyList<DiscoveredNode> DiscoveredNodes { get; }
 
     /// <summary>
     /// Replicates <paramref name="command"/> through the cluster and returns the result of applying

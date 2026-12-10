@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Channels;
+using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
+using RaftMq.Discovery;
 using RaftMq.Messages;
 using RaftMq.Serialization;
 using RaftMq.Storage;
@@ -26,6 +28,7 @@ internal sealed record RaftNodeSettings(
     Random Random,
     IMessageSerializer Serializer,
     IStateMachine StateMachine,
+    ImmutableDictionary<string, string> Metadata,
     bool ForwardProposals = true);
 
 /// <summary>
@@ -132,6 +135,11 @@ internal sealed partial class RaftNode : IRaftNode
         _dispatcher = new EventDispatcher(settings.LoggerFactory.CreateLogger<EventDispatcher>());
         _writer = new StorageWriter(settings.Storage, OnWriteCompleted);
         _timer = _time.CreateTimer(static state => ((RaftNode)state!).Post(Tick.Instance), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _discovery = new DiscoveryTable(_time, settings.LoggerFactory.CreateLogger("RaftMq.Discovery"));
+        _discoveryInterval = settings.Timing.DiscoveryHeartbeatInterval;
+        _discoveryTimer = _time.CreateTimer(static state => ((RaftNode)state!).Enqueue(DiscoveryTick.Instance), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _startedAt = _time.GetUtcNow();
+        _metadata = settings.Metadata;
     }
 
     /// <inheritdoc/>
@@ -199,6 +207,7 @@ internal sealed partial class RaftNode : IRaftNode
             var context = new TransportContext(settings.ClusterName, node.Id, node.OnMessageAsync);
             await settings.Transport.StartAsync(context, cancellationToken).ConfigureAwait(false);
             node._loop = Task.Run(node.RunAsync, CancellationToken.None);
+            node.StartDiscovery();
             return node;
         }
         catch
@@ -318,6 +327,7 @@ internal sealed partial class RaftNode : IRaftNode
         }
 
         await _timer.DisposeAsync().ConfigureAwait(false);
+        await _discoveryTimer.DisposeAsync().ConfigureAwait(false);
         FailQueuedProposals();
         FailForwards(null);
         await _applier.DisposeAsync().ConfigureAwait(false);
@@ -445,9 +455,23 @@ internal sealed partial class RaftNode : IRaftNode
     {
         if (!_filter.TryAccept(message.Payload, out var envelope)
             || envelope.From == Id
-            || (envelope.To is { } to && to != Id)
-            || envelope.Body is not (RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult
-                or TimeoutNow or ForwardProposal or ForwardProposalResult))
+            || (envelope.To is { } to && to != Id))
+        {
+            return default;
+        }
+
+        if (envelope.Body is Announce or Heartbeat)
+        {
+            if (envelope.IsBroadcast)
+            {
+                ObserveDiscovery(envelope);
+            }
+
+            return default;
+        }
+
+        if (envelope.Body is not (RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult
+            or TimeoutNow or ForwardProposal or ForwardProposalResult))
         {
             return default;
         }
@@ -537,6 +561,9 @@ internal sealed partial class RaftNode : IRaftNode
             case ProposeRequest request:
                 await ProposeAsync(request, ct).ConfigureAwait(false);
                 break;
+            case DiscoveryTick:
+                await BroadcastDiscoveryAsync(ct).ConfigureAwait(false);
+                break;
             case TransferRequest request:
                 await TransferLeadershipAsync(request, ct).ConfigureAwait(false);
                 break;
@@ -551,6 +578,7 @@ internal sealed partial class RaftNode : IRaftNode
             case WriteCompleted { Write: var write }:
                 _durableWrite = write.Sequence;
                 await SendReleasedAsync(ct).ConfigureAwait(false);
+                await SendHeldDiscoveryAsync(ct).ConfigureAwait(false);
                 if (write.Log is { Entries: [.., var last] })
                 {
                     await StepAsync(new LogPersisted(last.Index, last.Term), ct).ConfigureAwait(false);
