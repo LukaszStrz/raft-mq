@@ -43,19 +43,6 @@ public sealed class ApplierTests
     }
 
     [Fact]
-    public async Task Follower_refuses_proposals_and_names_the_leader()
-    {
-        await using var kit = new NodeTestKit();
-        await StartThreeAsync(kit);
-        var leader = kit.Leaders.Single();
-        var follower = kit.Nodes.First(n => !n.IsLeader);
-
-        var propose = () => follower.ProposeAsync(new byte[] { 1 }, TestContext.Current.CancellationToken);
-
-        (await propose.Should().ThrowAsync<NotLeaderException>()).Which.LeaderId.Should().Be(leader.Id);
-    }
-
-    [Fact]
     public async Task Proposal_too_large_for_one_batch_is_refused()
     {
         await using var kit = new NodeTestKit();

@@ -47,7 +47,7 @@ public sealed class RaftNodeTransferTests
     }
 
     [Fact]
-    public async Task Transfer_that_cannot_finish_is_abandoned_and_paused_proposals_go_ahead()
+    public async Task Transfer_that_cannot_finish_is_abandoned_and_paused_local_and_forwarded_proposals_go_ahead()
     {
         await using var kit = new NodeTestKit();
         var leader = await StartClusterAsync(kit, seed: 5);
@@ -58,12 +58,15 @@ public sealed class RaftNodeTransferTests
         kit.Hub.BlockLink(leader.Id, target.Id);
         var transfer = leader.TransferLeadershipAsync(target.Id, TestContext.Current.CancellationToken);
         var proposal = leader.ProposeAsync(KeyValueStateMachine.SetCommand("k", "v"u8), TestContext.Current.CancellationToken);
+        var other = kit.Nodes.Single(n => n != leader && n != target);
+        var forwarded = other.ProposeAsync(KeyValueStateMachine.SetCommand("f", "v"u8), TestContext.Current.CancellationToken);
         await kit.RunUntilAsync(() => transfer.IsCompleted, Timing.ElectionTimeoutMax, "the transfer gives up after the shortest election timeout");
 
         (await transfer).Should().BeFalse();
         leader.IsLeader.Should().BeTrue();
-        await kit.RunUntilAsync(() => proposal.IsCompleted, Timing.ElectionTimeoutMax, "the paused proposal is proposed once the transfer is abandoned");
+        await kit.RunUntilAsync(() => proposal.IsCompleted && forwarded.IsCompleted, Timing.ElectionTimeoutMax, "the paused proposals are proposed once the transfer is abandoned");
         await proposal;
+        await forwarded;
     }
 
     [Fact]

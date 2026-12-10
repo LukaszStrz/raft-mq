@@ -110,3 +110,57 @@ public sealed class ProposalOutcomeUnknownException : Exception
 
     private const string DefaultMessage = "The outcome of the proposal is unknown: it may or may not have been applied.";
 }
+
+/// <summary>
+/// Thrown on a follower when it forwarded a proposal to the leader, and the leader's
+/// <see cref="IStateMachine.ApplyAsync"/> threw applying the command. The entry counts as applied:
+/// the exception is the command's outcome, as the original exception would be on the leader.
+/// </summary>
+public sealed class RemoteApplyException : Exception
+{
+    /// <summary>
+    /// Creates the exception with a default message.
+    /// </summary>
+    public RemoteApplyException()
+        : this(DefaultMessage)
+    {
+    }
+
+    /// <summary>
+    /// Creates the exception with a message.
+    /// </summary>
+    /// <param name="message">The error message.</param>
+    public RemoteApplyException(string? message)
+        : base(message)
+    {
+    }
+
+    /// <summary>
+    /// Creates the exception with a message and an inner exception.
+    /// </summary>
+    /// <param name="message">The error message.</param>
+    /// <param name="innerException">The exception that caused this one.</param>
+    public RemoteApplyException(string? message, Exception? innerException)
+        : base(message, innerException)
+    {
+    }
+
+    /// <summary>
+    /// Creates the exception for what the leader's state machine threw.
+    /// </summary>
+    /// <param name="exceptionType">The full type name of the exception the leader's state machine threw.</param>
+    /// <param name="message">That exception's message.</param>
+    public RemoteApplyException(string exceptionType, string? message)
+        : base(message)
+    {
+        ExceptionType = exceptionType;
+    }
+
+    /// <summary>
+    /// Gets the full type name of the exception the leader's state machine threw, such as
+    /// <c>System.FormatException</c>, if known.
+    /// </summary>
+    public string? ExceptionType { get; }
+
+    private const string DefaultMessage = "The leader's state machine threw applying the command; the command counts as applied.";
+}
