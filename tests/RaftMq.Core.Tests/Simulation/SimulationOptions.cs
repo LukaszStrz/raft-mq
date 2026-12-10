@@ -43,9 +43,15 @@ public enum BrokenRule
 internal sealed record SimulationOptions(int Seed)
 {
     /// <summary>
-    /// Gets the number of voters, or <see langword="null"/> to draw 3 to 7 from the seed.
+    /// Gets the number of initial voters, or <see langword="null"/> to draw 3 to 7 from the seed.
     /// </summary>
     public int? NodeCount { get; init; }
+
+    /// <summary>
+    /// Gets the number of nodes that run but start outside the configuration, for leaders to add,
+    /// or <see langword="null"/> to draw 1 or 2 from the seed.
+    /// </summary>
+    public int? SpareNodes { get; init; }
 
     /// <summary>
     /// Gets how long, in simulated time, faults, crashes and partitions are injected.

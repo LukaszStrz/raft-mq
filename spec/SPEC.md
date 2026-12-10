@@ -423,8 +423,10 @@ removed ─► wipe storage, new NodeId ─► Discovering
    tombstoned (see below), appends a configuration entry adding it as a **learner** (non-voting). The learner receives log entries
    or a snapshot.
 3. **Promote.** When the learner's match index is within `PromotionLag` entries of the commit
-   index (default 100) for one full election timeout, the leader appends an entry promoting it to
-   voter.
+   index (default 100) for one full election timeout (the longest, `ElectionTimeoutMax`), the
+   leader appends an entry promoting it to voter. Caught up also means the learner answered the
+   leader within the shortest election timeout and is not being probed or sent a snapshot, so a
+   learner that is down is never promoted however short the log is.
 4. **Graceful leave.** `LeaveAsync` (and host shutdown) broadcasts `Leave`. If the node is leader
    it first transfers leadership. The leader removes the node via the log; the leaving node waits
    (bounded by `LeaveTimeout`) for the `Removed` message the leader sends once that entry commits,
@@ -440,7 +442,20 @@ Rules that keep this safe:
 
 - **One configuration change at a time.** The leader never appends a new configuration entry
   until the previous one is committed (single-server changes, dissertation §4.1, including the
-  fix of committing a no-op entry in the new term before any configuration change).
+  fix of committing a no-op entry in the new term before any configuration change), and each
+  entry adds, removes, promotes or demotes one node. A configuration entry takes effect on each
+  node as soon as that node appends it, committed or not, and is undone if a new leader replaces
+  the entry. Snapshots carry the configuration as of their last entry.
+- **Learners** receive the log (or a snapshot) like followers but never vote, never start
+  elections and never count toward a majority: commit, CheckQuorum and read rounds count voters
+  only.
+- **A leader that removes or demotes itself** keeps leading until that entry commits, without
+  counting itself toward majorities, then steps down so the remaining voters elect a leader
+  (dissertation §4.2.2). A node that the last configuration entry in its log removed or demoted
+  from voter may still start elections while it does not know that entry to be committed; otherwise a leader
+  that stepped down before its removal reached the others would leave a cluster that can never
+  elect a leader (its longer log refuses them its vote). Votes are always counted among the voters
+  of the candidate's configuration in effect, so this does not weaken safety.
 - **Minimum size floor.** Neither demotion nor removal ever takes the voter count below `MinVoters`
   (default 3, or the initial size if smaller). Below the floor, stale nodes stay as voters and the
   cluster reports `Degraded`. This prevents a slow broker outage from shrinking the cluster to a
@@ -460,7 +475,17 @@ Rules that keep this safe:
   a removed server disrupting elections. Tombstones are pruned only by a later spec (they are 16
   bytes each; V1 keeps them all).
 - **`AutoMembership` can be turned off** (`Manual` mode): discovery still reports nodes, and the
-  app calls `AddMemberAsync` / `RemoveMemberAsync` itself.
+  app calls `AddMemberAsync` / `RemoveMemberAsync` itself. Both run on the leader only (a
+  follower throws `NotLeaderException` naming the leader) and are idempotent, so any failure can
+  be retried. `AddMemberAsync` adds the node as a learner, then promotes it as in step 3 above,
+  and completes when the configuration that makes it a voter commits (at once if it already is
+  one). `RemoveMemberAsync` completes when the configuration without the node commits (at once if
+  it is not a member); the only voter cannot be removed. While another configuration entry or the
+  leader's first entry of its term is uncommitted, or a leadership transfer runs, either call
+  throws `MembershipChangeInProgressException`. If the leader stops leading before the change
+  commits, the call throws `NotLeaderException`: the change may or may not take effect, and the
+  caller retries on the new leader. `MembershipChanged` is raised on every node whenever the
+  configuration in effect there changes (on append, and again if the entry is replaced).
 
 ### Bootstrap (forming the first configuration)
 

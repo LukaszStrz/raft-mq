@@ -14,12 +14,14 @@ namespace RaftMq.Engine;
 /// This version implements leader election (Raft paper §5.2 and the election restriction of §5.4.1)
 /// with PreVote and CheckQuorum (dissertation §9.6 and §6.2), log replication and commit
 /// (§5.3, §5.4.2), leadership transfer (dissertation §3.10) and linearizable reads with ReadIndex
-/// (dissertation §6.4), and snapshots with log compaction (§7), over a static configuration.
+/// (dissertation §6.4), snapshots with log compaction (§7), and single-server membership changes
+/// with learners (dissertation §4).
 /// </para>
 /// <para>
 /// Following the dissertation (§4.2.1), a node answers RequestVote and AppendEntries without
 /// checking that the sender is in its configuration. It counts only votes from voters in its own
-/// configuration, and only a voter starts elections.
+/// configuration, and only a voter starts elections (with one exception during a membership
+/// change, see <see cref="CanCampaign"/>).
 /// </para>
 /// <para>
 /// Terms come from the wire and may be as large as <see cref="long.MaxValue"/>. The node never
@@ -91,7 +93,7 @@ internal sealed partial class RaftStateMachine
         }
 
         Self = self;
-        Configuration = configuration;
+        LoadConfigurations(state.Snapshot?.Configuration ?? configuration);
         _timing = timing;
         _replication = replication;
         _random = random;
@@ -108,11 +110,6 @@ internal sealed partial class RaftStateMachine
     /// Gets this node's id.
     /// </summary>
     public NodeId Self { get; }
-
-    /// <summary>
-    /// Gets the cluster configuration.
-    /// </summary>
-    public ClusterConfiguration Configuration { get; }
 
     /// <summary>
     /// Gets the node's role.
@@ -167,6 +164,7 @@ internal sealed partial class RaftStateMachine
 
         var before = Status;
         var commitBefore = CommitIndex;
+        LastMembershipOutcome = null;
         switch (input)
         {
             case ReceivedMessage message:
@@ -190,7 +188,12 @@ internal sealed partial class RaftStateMachine
             case CompactLog compact:
                 HandleCompactLog(compact);
                 break;
+            case ChangeMembership change:
+                HandleChangeMembership(change, now);
+                break;
         }
+
+        StepDownIfRemoved(now);
 
         FinishReads(now);
         return TakeResult(before, commitBefore);
@@ -212,6 +215,7 @@ internal sealed partial class RaftStateMachine
                 SendHeartbeats(now);
             }
 
+            CheckPromotions(now);
             return;
         }
 
@@ -369,7 +373,7 @@ internal sealed partial class RaftStateMachine
     private void StartElection(DateTimeOffset now, bool leadershipTransfer = false)
     {
         ResetElectionDeadline(now);
-        if (!Configuration.IsVoter(Self))
+        if (!CanCampaign)
         {
             return;
         }
@@ -389,7 +393,10 @@ internal sealed partial class RaftStateMachine
         Leader = null;
         _preVotesGranted.Clear();
         _votesGranted.Clear();
-        _votesGranted.Add(Self);
+        if (Configuration.IsVoter(Self))
+        {
+            _votesGranted.Add(Self);
+        }
 
         if (_votesGranted.Count >= Quorum)
         {
@@ -442,6 +449,7 @@ internal sealed partial class RaftStateMachine
         Role = FollowerRole;
         Leader = leader;
         EndTransfer();
+        _promotions.Clear();
         _votesGranted.Clear();
         _preVotesGranted.Clear();
         _progress.Clear();

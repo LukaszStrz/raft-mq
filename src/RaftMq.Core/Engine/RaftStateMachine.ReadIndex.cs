@@ -170,21 +170,14 @@ internal sealed partial class RaftStateMachine
 
     private void ConfirmReads()
     {
-        if (_readsAwaitingQuorum.Count == 0 || !Configuration.IsVoter(Self))
+        if (_readsAwaitingQuorum.Count == 0)
         {
             return;
         }
 
         // The leader holds every round it started; the confirmed round is the highest that a
-        // majority of voters, the leader included, has echoed.
-        var rounds = new List<long>(Configuration.Voters.Count);
-        foreach (var voter in Configuration.Voters)
-        {
-            rounds.Add(voter == Self ? _readRound : _readRoundAcks.GetValueOrDefault(voter));
-        }
-
-        rounds.Sort();
-        var confirmed = rounds[^Quorum];
+        // majority of voters, the leader included if it is one, has echoed.
+        var confirmed = MajorityValue(voter => voter == Self ? _readRound : _readRoundAcks.GetValueOrDefault(voter));
         var done = 0;
         while (done < _readsAwaitingQuorum.Count && _readsAwaitingQuorum[done].Round <= confirmed)
         {

@@ -20,8 +20,8 @@ namespace RaftMq.Tests.Simulation;
 /// is reported to the machine as <see cref="LogPersisted"/>; committed entries are applied in order,
 /// through the replicated <see cref="ClientSessions"/>; a read completes once its read index is applied.
 /// Snapshots follow the <see cref="Applier"/>: once enough entries are applied and durable, the
-/// node stores a snapshot of its sessions (the simulated state machine has no other state) and
-/// compacts its log; a leader sends it in chunks read from the disk to a follower too far behind.
+/// node stores a snapshot of its sessions (the simulated state machine has no other state) with
+/// the configuration as of its last applied entry, and compacts its log; a leader sends it in chunks read from the disk to a follower too far behind.
 /// A crash loses the machine, the writes in flight, the held messages and what was applied; a
 /// restart loads the disk and its snapshot, as <see cref="RaftNode"/> does on start.
 /// </remarks>
@@ -52,6 +52,7 @@ internal sealed class SimNode : IDisposable
     private long _durableLogIndex;
     private readonly List<(long Sequence, long Floor)> _pendingReplacements = [];
     private SnapshotMetadata? _pendingCompaction;
+    private ClusterConfiguration _appliedConfiguration = ClusterConfiguration.Empty;
 
     public SimNode(Simulation simulation, NodeId id)
     {
@@ -113,6 +114,7 @@ internal sealed class SimNode : IDisposable
         _snapshotIndex = _commitIndex;
         _durableLogIndex = Machine.Log.LastIndex;
         _diskSnapshot = state.Snapshot;
+        _appliedConfiguration = state.Snapshot?.Configuration ?? _simulation.Configuration;
         _sessions = new ClientSessions(_simulation.Options.Timing.ClientSessionTimeout);
         if (Sync(_disk.OpenSnapshotAsync()) is { } snapshot)
         {
@@ -130,6 +132,7 @@ internal sealed class SimNode : IDisposable
 
     public void Crash()
     {
+        _simulation.Checker.OnCrashed(this, Sync(_disk.LoadAsync()));
         _transport!.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _transport = null;
         Machine = null;
@@ -217,6 +220,22 @@ internal sealed class SimNode : IDisposable
     }
 
     /// <summary>
+    /// Asks the node, if it leads, to add or remove a member. Returns its answer.
+    /// </summary>
+    public MembershipOutcome? ChangeMembership(NodeId node, MembershipAction action, DateTimeOffset now)
+    {
+        if (Machine is not { Role: RaftRole.Leader })
+        {
+            return null;
+        }
+
+        var result = Machine.Step(new ChangeMembership(node, action), now);
+        var outcome = Machine.LastMembershipOutcome;
+        Handle(result, now);
+        return outcome;
+    }
+
+    /// <summary>
     /// Starts a read barrier. With <see cref="BrokenRule.StaleReads"/> the node reads its local
     /// state at once instead.
     /// </summary>
@@ -295,6 +314,11 @@ internal sealed class SimNode : IDisposable
             }
 
             _commitIndex = Math.Max(_commitIndex, index);
+            if (index > AppliedIndex)
+            {
+                _appliedConfiguration = install.Metadata.Configuration;
+            }
+
             AppliedIndex = Math.Max(AppliedIndex, index);
             _snapshotIndex = Math.Max(_snapshotIndex, index);
         }
@@ -427,7 +451,7 @@ internal sealed class SimNode : IDisposable
             return;
         }
 
-        var metadata = new SnapshotMetadata(entry.Index, entry.Term, _simulation.Configuration);
+        var metadata = new SnapshotMetadata(entry.Index, entry.Term, _appliedConfiguration);
         using var data = new MemoryStream();
         SnapshotFormat.WriteHeader(data, _sessions!);
         data.Position = 0;
@@ -443,6 +467,11 @@ internal sealed class SimNode : IDisposable
     /// </summary>
     private void Apply(LogEntry entry)
     {
+        if (entry.Kind == LogEntryKind.Configuration)
+        {
+            _appliedConfiguration = ConfigurationPayload.Decode(entry.Payload.Span);
+        }
+
         var admission = _sessions!.Admit(entry);
         if (_simulation.Options.BrokenRule == BrokenRule.NoDeduplication && admission.Verdict is AdmissionVerdict.Duplicate or AdmissionVerdict.BelowFloor)
         {

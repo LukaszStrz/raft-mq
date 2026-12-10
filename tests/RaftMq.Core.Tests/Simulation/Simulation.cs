@@ -7,10 +7,12 @@ using RaftMq.Transport.InMemory;
 namespace RaftMq.Tests.Simulation;
 
 /// <summary>
-/// A deterministic simulation of a static Raft cluster: 3 to 7 nodes over the fault-injecting
-/// InMemory transport, on a <see cref="FakeTimeProvider"/>, with random proposals, message loss,
-/// delay, duplication and reordering, partitions, slow disks, crashes, restarts and read barriers
-/// on random nodes, with snapshots, log compaction and snapshot transfers. Simulated clients retry proposals with the same id, possibly through another
+/// A deterministic simulation of a Raft cluster: 3 to 7 voters and 1 or 2 spare nodes over the
+/// fault-injecting InMemory transport, on a <see cref="FakeTimeProvider"/>, with random proposals,
+/// message loss, delay, duplication and reordering, partitions, slow disks, crashes, restarts and
+/// read barriers on random nodes, with snapshots, log compaction and snapshot transfers. Leaders
+/// add nodes that are not members (as learners, promoted once caught up) and remove members, the
+/// leader itself included, one change at a time. Simulated clients retry proposals with the same id, possibly through another
 /// leader, as a duplicated or reordered forward or a caller's retry would, give up on some, and
 /// come and go so their sessions expire. The
 /// <see cref="InvariantChecker"/> checks the Raft safety properties after every step, and the run
@@ -39,6 +41,7 @@ internal sealed class Simulation : IDisposable
     private int _proposals;
     private int _reads;
     private int _retries;
+    private int _membershipChanges;
     private readonly List<SimClient> _clients = [];
     private readonly Dictionary<Guid, SimClient> _allClients = [];
 
@@ -48,9 +51,9 @@ internal sealed class Simulation : IDisposable
         _random = new Random(options.Seed);
         Hub = new InMemoryTransportHub(InMemoryTransportHub.DefaultMaxMessageSize, InMemoryTransportHub.DefaultInboxCapacity, _time, new Random(_random.Next()));
         var count = options.NodeCount ?? _random.Next(3, 8);
-        Nodes = [.. Enumerable.Range(1, count).Select(i => new SimNode(this, NodeId.Parse(i.ToString("x32", CultureInfo.InvariantCulture))))];
-        Configuration = new ClusterConfiguration(Nodes.Select(n => n.Id), [], []);
-        Majority = (count / 2) + 1;
+        var spares = options.SpareNodes ?? _random.Next(1, 3);
+        Nodes = [.. Enumerable.Range(1, count + spares).Select(i => new SimNode(this, NodeId.Parse(i.ToString("x32", CultureInfo.InvariantCulture))))];
+        Configuration = new ClusterConfiguration(Nodes.Take(count).Select(n => n.Id), [], []);
         _maxDiskLatency = TimeSpan.FromMilliseconds(_random.Next(1, 21));
         Checker = new InvariantChecker(this);
         for (var i = 0; i < 3; i++)
@@ -65,9 +68,10 @@ internal sealed class Simulation : IDisposable
 
     public IReadOnlyList<SimNode> Nodes { get; }
 
+    /// <summary>
+    /// Gets the initial configuration, which every node starts with: the spare nodes are not members.
+    /// </summary>
     public ClusterConfiguration Configuration { get; }
-
-    public int Majority { get; }
 
     public InvariantChecker Checker { get; }
 
@@ -83,7 +87,7 @@ internal sealed class Simulation : IDisposable
     /// </summary>
     public string Run()
     {
-        Trace($"{Nodes.Count} nodes, disk latency up to {_maxDiskLatency.TotalMilliseconds} ms, broken rule {Options.BrokenRule}");
+        Trace($"{Configuration.Voters.Count} voters and {Nodes.Count - Configuration.Voters.Count} spare nodes, disk latency up to {_maxDiskLatency.TotalMilliseconds} ms, broken rule {Options.BrokenRule}");
         foreach (var node in Nodes)
         {
             node.Start(Now, new Random(_random.Next()));
@@ -98,7 +102,7 @@ internal sealed class Simulation : IDisposable
         }
 
         Recover();
-        return $"seed {Options.Seed}: {Nodes.Count} nodes, {Checker.LeadersElected} terms with a leader, "
+        return $"seed {Options.Seed}: {Configuration.Voters.Count} voters and {Nodes.Count - Configuration.Voters.Count} spares, {_membershipChanges} membership changes, {Checker.LeadersElected} terms with a leader, "
             + $"{Checker.CommittedCount} entries committed of {_proposals} proposed ({_retries} retries, {Checker.Duplicates} skipped, "
             + $"{Checker.Expirations} sessions expired), "
             + $"{Checker.ReadsDone} reads passed and {Checker.ReadsFailed} failed of {_reads}, {_crashes} crashes, {_partitions} partitions, {_transfers} leadership transfers, "
@@ -218,6 +222,11 @@ internal sealed class Simulation : IDisposable
             }
         }
 
+        if (_random.NextDouble() < 1.0 / 150 && Nodes.FirstOrDefault(n => n.IsUp && n.Machine is { Role: RaftRole.Leader }) is { } changer)
+        {
+            ChangeMembership(changer);
+        }
+
         if (_healAt is null && _random.NextDouble() < 1.0 / 400)
         {
             var side = Nodes.Where(_ => _random.NextDouble() < 0.5).Select(n => n.Id).ToList();
@@ -269,6 +278,27 @@ internal sealed class Simulation : IDisposable
         return node.Propose(client.Next(payload), payload, Now);
     }
 
+    /// <summary>
+    /// Has the leader add a node that is not a member, or remove a member (possibly itself). The
+    /// leader refuses while an earlier change is not committed.
+    /// </summary>
+    private void ChangeMembership(SimNode leader)
+    {
+        var configuration = leader.Machine!.Configuration;
+        var outsiders = Nodes.Where(n => !configuration.IsMember(n.Id)).ToList();
+        var members = Nodes.Where(n => configuration.IsMember(n.Id)).ToList();
+        var add = outsiders.Count > 0 && (_random.NextDouble() < 0.5 || members.Count <= 1);
+        var node = add ? outsiders[_random.Next(outsiders.Count)] : members[_random.Next(members.Count)];
+        var action = add ? MembershipAction.AddVoter : MembershipAction.Remove;
+        var outcome = leader.ChangeMembership(node.Id, action, Now);
+        if (outcome == MembershipOutcome.Accepted)
+        {
+            _membershipChanges++;
+        }
+
+        Trace($"{leader.Id} is asked to {(add ? "add" : "remove")} {node.Id}: {outcome}, configuration now {leader.Machine?.Configuration}");
+    }
+
     private void AddClient()
     {
         var id = new Guid(_random.NextInt64().ToString("x16", CultureInfo.InvariantCulture) + _random.NextInt64().ToString("x16", CultureInfo.InvariantCulture));
@@ -294,7 +324,7 @@ internal sealed class Simulation : IDisposable
     /// <summary>
     /// Heals the network, restarts every node and checks liveness: within
     /// <see cref="SimulationOptions.RecoveryLimit"/> a leader commits one more command and every
-    /// node applies it.
+    /// member of its configuration applies it.
     /// </summary>
     private void Recover()
     {
@@ -309,19 +339,23 @@ internal sealed class Simulation : IDisposable
 
         var limit = Now + Options.RecoveryLimit;
         LogEntry? marker = null;
+        ClusterConfiguration? members = null;
         while (Now < limit)
         {
             StepAll();
             if (marker is not null)
             {
-                if (Nodes.All(n => n.AppliedIndex >= marker.Index && n.Machine!.Log.TermAt(marker.Index) == marker.Term))
+                // Nodes removed from the cluster no longer receive the log.
+                // An entry the node's snapshot covers is the committed one.
+                if (Nodes.Where(n => members!.IsMember(n.Id)).All(n => n.AppliedIndex >= marker.Index
+                    && (n.Machine!.Log.TermAt(marker.Index) ?? Checker.CommittedTermAt(marker.Index)) == marker.Term))
                 {
                     return;
                 }
 
                 // A new leader may have replaced the command before it committed: propose it again.
                 var replaced = Checker.CommittedTermAt(marker.Index) is { } term && term != marker.Term;
-                if (replaced || Nodes.All(n => n.Machine!.Log.TermAt(marker.Index) != marker.Term))
+                if (replaced || Nodes.Where(n => members!.IsMember(n.Id)).All(n => n.Machine!.Log.TermAt(marker.Index) != marker.Term))
                 {
                     marker = null;
                 }
@@ -329,11 +363,13 @@ internal sealed class Simulation : IDisposable
 
             if (marker is null && Nodes.Where(n => n.Machine!.Role == RaftRole.Leader).ToList() is [var leader])
             {
+                members = leader.Machine!.Configuration;
                 marker = Propose(leader);
             }
         }
 
-        Fail(InvariantChecker.Liveness, $"the healed cluster did not apply a new command on every node within {Options.RecoveryLimit.TotalSeconds} s.");
+        var states = string.Join("; ", Nodes.Select(n => $"{n.Id}: {n.Machine!.Role} term {n.Machine.CurrentTerm}, log {n.Machine.Log.LastIndex}, applied {n.AppliedIndex}, {n.Machine.Configuration}"));
+        Fail(InvariantChecker.Liveness, $"the healed cluster did not apply a new command on every member within {Options.RecoveryLimit.TotalSeconds} s (marker {marker}). {states}");
     }
 
     private void WaitForDeliveries()

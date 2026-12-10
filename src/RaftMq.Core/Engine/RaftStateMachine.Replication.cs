@@ -102,6 +102,7 @@ internal sealed partial class RaftStateMachine
         var entry = new LogEntry(_log.LastIndex + 1, CurrentTerm, kind, stamp, payload);
         _log.Append(entry);
         _pendingAppend.Add(entry);
+        OnEntryAppended(entry);
     }
 
     /// <summary>
@@ -230,23 +231,16 @@ internal sealed partial class RaftStateMachine
     /// §5.3 and §5.4.2: the commit index moves to the highest index a majority of voters hold, but
     /// only if that entry is from the current term. Entries of earlier terms commit with it,
     /// never by being counted themselves (Figure 8). The leader counts its own log only as far as
-    /// it is durable.
+    /// it is durable, and only while it is a voter.
     /// </summary>
     private void AdvanceCommit()
     {
-        if (Role != RaftRole.Leader || !Configuration.IsVoter(Self))
+        if (Role != RaftRole.Leader)
         {
             return;
         }
 
-        var matches = new List<long>(Configuration.Voters.Count);
-        foreach (var voter in Configuration.Voters)
-        {
-            matches.Add(voter == Self ? _persistedIndex : _progress.GetValueOrDefault(voter)?.MatchIndex ?? 0);
-        }
-
-        matches.Sort();
-        var majority = matches[^Quorum];
+        var majority = MajorityValue(voter => voter == Self ? _persistedIndex : _progress.GetValueOrDefault(voter)?.MatchIndex ?? 0);
         if (majority > CommitIndex && _log.TermAt(majority) == CurrentTerm)
         {
             CommitIndex = majority;
@@ -323,6 +317,7 @@ internal sealed partial class RaftStateMachine
             {
                 _log.Append(entries[i]);
                 _pendingAppend.Add(entries[i]);
+                OnEntryAppended(entries[i]);
             }
         }
 
@@ -342,7 +337,8 @@ internal sealed partial class RaftStateMachine
         for (var i = 0; i < entries.Length; i++)
         {
             var entry = entries[i];
-            if (entry is null || entry.Index != prev + 1 + i || entry.Term < lastTerm || entry.Term > term)
+            if (entry is null || entry.Index != prev + 1 + i || entry.Term < lastTerm || entry.Term > term
+                || (entry.Kind == LogEntryKind.Configuration && !ConfigurationPayload.TryDecode(entry.Payload.Span, out _)))
             {
                 return false;
             }
@@ -357,6 +353,7 @@ internal sealed partial class RaftStateMachine
     {
         _log.TruncateFrom(index);
         _persistedIndex = Math.Min(_persistedIndex, index - 1);
+        OnLogTruncated(index);
 
         // Entries appended in this same step are not in storage yet: drop them from the write
         // instead of truncating storage.

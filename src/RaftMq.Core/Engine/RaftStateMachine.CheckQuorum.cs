@@ -11,11 +11,12 @@ internal sealed partial class RaftStateMachine
     private readonly Dictionary<NodeId, DateTimeOffset> _followerContacts = [];
 
     /// <summary>
-    /// Records that a voter answered this node as leader of the current term.
+    /// Records that a member answered this node as leader of the current term. Learners are
+    /// recorded too: they count once promoted, and a learner is promoted only while it answers.
     /// </summary>
     private void RecordFollowerContact(NodeId follower, long term, DateTimeOffset now)
     {
-        if (Role == RaftRole.Leader && term == CurrentTerm && follower != Self && Configuration.IsVoter(follower))
+        if (Role == RaftRole.Leader && term == CurrentTerm && follower != Self && Configuration.IsMember(follower))
         {
             _followerContacts[follower] = now;
         }
@@ -23,16 +24,16 @@ internal sealed partial class RaftStateMachine
 
     /// <summary>
     /// Starts the contact record of a new leader: the voters that granted it their vote were heard
-    /// from now, the others not at all.
+    /// from now, the other members not at all.
     /// </summary>
     private void ResetFollowerContacts(DateTimeOffset now)
     {
         _followerContacts.Clear();
         foreach (var voter in Configuration.Voters)
         {
-            if (voter != Self)
+            if (voter != Self && _votesGranted.Contains(voter))
             {
-                _followerContacts[voter] = _votesGranted.Contains(voter) ? now : DateTimeOffset.MinValue;
+                _followerContacts[voter] = now;
             }
         }
     }
@@ -44,21 +45,30 @@ internal sealed partial class RaftStateMachine
     /// </summary>
     private DateTimeOffset QuorumDeadline()
     {
-        // The leader counts itself, so it needs Quorum - 1 other voters. The latest moment at which
-        // that many were still recent is the (Quorum - 1)-th most recent contact.
-        var needed = Quorum - 1;
+        // A leader that is a voter counts itself, so it needs Quorum - 1 other voters; one that is
+        // being removed needs Quorum. The latest moment at which that many were still recent is the
+        // n-th most recent contact.
+        var needed = Configuration.IsVoter(Self) ? Quorum - 1 : Quorum;
         if (needed <= 0)
         {
             return DateTimeOffset.MaxValue;
         }
 
-        if (_followerContacts.Count < needed)
+        var contacts = new List<DateTimeOffset>(Configuration.Voters.Count);
+        foreach (var voter in Configuration.Voters)
+        {
+            if (voter != Self)
+            {
+                contacts.Add(_followerContacts.TryGetValue(voter, out var contact) ? contact : DateTimeOffset.MinValue);
+            }
+        }
+
+        if (contacts.Count < needed)
         {
             return DateTimeOffset.MinValue;
         }
 
-        var contacts = _followerContacts.Values.ToArray();
-        Array.Sort(contacts);
+        contacts.Sort();
         return contacts[^needed] + _timing.ElectionTimeoutMin;
     }
 

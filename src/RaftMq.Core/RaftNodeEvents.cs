@@ -67,3 +67,41 @@ public sealed class RoleChangedEventArgs : EventArgs
     /// </summary>
     public long Term { get; }
 }
+
+/// <summary>
+/// Describes a change of the configuration in effect on a node, raised by
+/// <see cref="IRaftNode.MembershipChanged"/>.
+/// </summary>
+public sealed class MembershipChangedEventArgs : EventArgs
+{
+    /// <summary>
+    /// Creates the event data.
+    /// </summary>
+    /// <param name="previousConfiguration">The configuration in effect before the change.</param>
+    /// <param name="configuration">The configuration in effect after the change.</param>
+    /// <param name="term">The node's term when the change happened.</param>
+    /// <exception cref="ArgumentNullException">A configuration is null.</exception>
+    public MembershipChangedEventArgs(ClusterConfiguration previousConfiguration, ClusterConfiguration configuration, long term)
+    {
+        ArgumentNullException.ThrowIfNull(previousConfiguration);
+        ArgumentNullException.ThrowIfNull(configuration);
+        PreviousConfiguration = previousConfiguration;
+        Configuration = configuration;
+        Term = term;
+    }
+
+    /// <summary>
+    /// Gets the configuration in effect before the change.
+    /// </summary>
+    public ClusterConfiguration PreviousConfiguration { get; }
+
+    /// <summary>
+    /// Gets the configuration in effect after the change.
+    /// </summary>
+    public ClusterConfiguration Configuration { get; }
+
+    /// <summary>
+    /// Gets the node's term when the change happened.
+    /// </summary>
+    public long Term { get; }
+}

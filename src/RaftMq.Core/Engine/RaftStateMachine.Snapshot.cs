@@ -34,7 +34,9 @@ internal sealed partial class RaftStateMachine
             return;
         }
 
+        var configuration = ConfigurationAt(index);
         _log.CompactTo(index);
+        OnLogRebased(configuration);
         _snapshot = snapshot;
     }
 
@@ -194,7 +196,10 @@ internal sealed partial class RaftStateMachine
         else
         {
             _log.ResetTo(index, snapshot.LastIncludedTerm);
+            _configurationEntries.Clear();
         }
+
+        OnLogRebased(snapshot.Configuration);
 
         _persistedIndex = Math.Max(index, Math.Min(_persistedIndex, _log.LastIndex));
         CommitIndex = Math.Max(CommitIndex, index);

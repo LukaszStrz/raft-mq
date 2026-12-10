@@ -23,7 +23,7 @@ internal sealed partial class RaftStateMachine
     private void StartPreVote(DateTimeOffset now)
     {
         ResetElectionDeadline(now);
-        if (!Configuration.IsVoter(Self))
+        if (!CanCampaign)
         {
             return;
         }
@@ -39,7 +39,10 @@ internal sealed partial class RaftStateMachine
         Leader = null;
         _votesGranted.Clear();
         _preVotesGranted.Clear();
-        _preVotesGranted.Add(Self);
+        if (Configuration.IsVoter(Self))
+        {
+            _preVotesGranted.Add(Self);
+        }
 
         if (_preVotesGranted.Count >= Quorum)
         {
