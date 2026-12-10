@@ -181,6 +181,18 @@ from Ongaro's dissertation (§4). V1 features:
 - Leadership transfer (`TimeoutNow`) used on graceful leader shutdown.
 - Proposals on a follower are forwarded to the known leader (`ForwardProposal`), or fail with
   `NotLeaderException` carrying the leader id if forwarding is disabled or the leader is unknown.
+  Forwarding is on by default (`ForwardProposals = true`).
+  - The leader proposes the command as its own and answers with `ForwardProposalResult` once its
+    state machine has applied it: `Applied` carries the result, which the follower's
+    `ProposeAsync` returns. The follower may not have applied the entry yet when it returns.
+  - An exception from the leader's `ApplyAsync` is answered with `Failed`, carrying the
+    exception's type name and message, and the follower throws `RemoteApplyException` with them.
+  - A leader that is not the leader any more answers `NotLeader` with the leader it knows, and the
+    follower throws `NotLeaderException` with it. A leader that loses the entry (its outcome is
+    unknown) or cannot take it (for example a command too large for one batch) answers `Rejected`.
+  - The follower throws `ProposalOutcomeUnknownException` when the answer is `Rejected`, when the
+    leader it forwarded to stops being its known leader, or when no answer arrives within the RPC
+    message TTL (2 × max election timeout), since the forward or its answer may be lost.
 - **Exactly-once apply** (client sessions, after dissertation §6.3, extended for many concurrent
   proposals per client). The transport may duplicate or reorder a `ForwardProposal`, and a caller
   may retry after a lost result, so every proposal carries a `(clientId, seq)` id.

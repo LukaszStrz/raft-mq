@@ -56,21 +56,28 @@ public interface IRaftNode : IAsyncDisposable
     /// <summary>
     /// Replicates <paramref name="command"/> through the cluster and returns the result of applying
     /// it with <see cref="IStateMachine.ApplyAsync"/> on this node, once it is committed and applied.
-    /// Only the leader accepts proposals.
+    /// A node that is not the leader forwards the command to the leader it knows and returns the
+    /// result of applying it on the leader; this node may not have applied it yet. Forwarding can be
+    /// turned off with <see cref="RaftNodeBuilder.WithProposalForwarding"/>.
     /// </summary>
     /// <param name="command">The command, opaque to the engine. It is copied before the method returns.</param>
     /// <param name="cancellationToken">Stops waiting for the result. The command may still be applied.</param>
     /// <returns>The result <see cref="IStateMachine.ApplyAsync"/> returned for the command.</returns>
-    /// <exception cref="NotLeaderException">This node is not the leader.</exception>
+    /// <exception cref="NotLeaderException">
+    /// This node is not the leader and forwarding is off, or no leader is known, or the node the
+    /// command was forwarded to was not the leader. The command was not proposed.
+    /// </exception>
     /// <exception cref="ArgumentException"><paramref name="command"/> is too large to replicate.</exception>
     /// <exception cref="ProposalOutcomeUnknownException">
-    /// The wait was cancelled, the node lost leadership or stopped before the command was applied:
-    /// the command may or may not be applied.
+    /// The wait was cancelled, the node lost leadership or stopped before the command was applied,
+    /// or a forwarded command got no answer from its leader (the leader changed, rejected it, or did
+    /// not answer within two maximum election timeouts): the command may or may not be applied.
     /// </exception>
+    /// <exception cref="RemoteApplyException">The command was forwarded, and the leader's <see cref="IStateMachine.ApplyAsync"/> threw for it.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before the call; nothing was proposed.</exception>
     /// <exception cref="ObjectDisposedException">The node is disposed.</exception>
     /// <exception cref="InvalidOperationException">The node stopped after a failure.</exception>
-    /// <remarks>Any exception <see cref="IStateMachine.ApplyAsync"/> threw for the command is thrown as is.</remarks>
+    /// <remarks>On the leader, any exception <see cref="IStateMachine.ApplyAsync"/> threw for the command is thrown as is.</remarks>
     Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, CancellationToken cancellationToken = default);
 
     /// <summary>

@@ -28,7 +28,8 @@ internal sealed record RaftNodeSettings(
     Random Random,
     IMessageSerializer Serializer,
     IStateMachine StateMachine,
-    ImmutableDictionary<string, string> Metadata);
+    ImmutableDictionary<string, string> Metadata,
+    bool ForwardProposals = true);
 
 /// <summary>
 /// The node runtime around <see cref="RaftStateMachine"/>: one actor loop that steps the state
@@ -85,6 +86,8 @@ internal sealed partial class RaftNode : IRaftNode
     private readonly Applier _applier;
     private readonly EventDispatcher _dispatcher;
     private readonly int _maxBatchBytes;
+    private readonly bool _forwardProposals;
+    private readonly TimeSpan _forwardTimeout;
 
     private Task _loop = Task.CompletedTask;
     private StatusBox _status;
@@ -124,6 +127,8 @@ internal sealed partial class RaftNode : IRaftNode
         _handedToApplier = machine.CommitIndex;
         _lastLogIndex = machine.Log.LastIndex;
         _maxBatchBytes = settings.Replication.MaxBatchBytes;
+        _forwardProposals = settings.ForwardProposals;
+        _forwardTimeout = settings.Timing.ElectionTimeoutMax * 2;
         _applier = new Applier(settings.StateMachine, machine.CommitIndex, settings.LoggerFactory.CreateLogger<Applier>());
         _dispatcher = new EventDispatcher(settings.LoggerFactory.CreateLogger<EventDispatcher>());
         _writer = new StorageWriter(settings.Storage, OnWriteCompleted);
@@ -222,7 +227,7 @@ internal sealed partial class RaftNode : IRaftNode
     /// <inheritdoc/>
     public Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, CancellationToken cancellationToken = default)
     {
-        if (LogEntrySize.Overhead + LogEntrySize.PayloadBound(command.Length) > _maxBatchBytes)
+        if (!FitsOneBatch(command.Length))
         {
             throw new ArgumentException(
                 $"The command of {command.Length} bytes does not fit in one replication batch of {_maxBatchBytes} bytes.",
@@ -234,7 +239,8 @@ internal sealed partial class RaftNode : IRaftNode
             return Task.FromCanceled<ReadOnlyMemory<byte>>(cancellationToken);
         }
 
-        if (Volatile.Read(ref _status).Status is { Role: not RaftRole.Leader } status)
+        if (Volatile.Read(ref _status).Status is { Role: not RaftRole.Leader } status
+            && (!_forwardProposals || status.Leader is null))
         {
             return Task.FromException<ReadOnlyMemory<byte>>(NotLeader(status.Leader));
         }
@@ -297,6 +303,7 @@ internal sealed partial class RaftNode : IRaftNode
         await _timer.DisposeAsync().ConfigureAwait(false);
         await _discoveryTimer.DisposeAsync().ConfigureAwait(false);
         FailQueuedProposals();
+        FailForwards(null);
         await _applier.DisposeAsync().ConfigureAwait(false);
         _dispatcher.Stop();
 
@@ -437,7 +444,8 @@ internal sealed partial class RaftNode : IRaftNode
             return default;
         }
 
-        if (envelope.Body is not (RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult))
+        if (envelope.Body is not (RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult
+            or ForwardProposal or ForwardProposalResult))
         {
             return default;
         }
@@ -502,6 +510,7 @@ internal sealed partial class RaftNode : IRaftNode
             _events.Writer.TryComplete();
             Publish(new RaftStatus(RaftRole.Follower, _machine.CurrentTerm, null));
             FailQueuedProposals();
+            FailForwards(null);
             await DisposeQuietlyAsync(_transport).ConfigureAwait(false);
             await _applier.DisposeAsync().ConfigureAwait(false);
             throw;
@@ -512,6 +521,10 @@ internal sealed partial class RaftNode : IRaftNode
     {
         switch (item)
         {
+            case ReceivedMessage { Body: ForwardProposal or ForwardProposalResult } message:
+                Interlocked.Decrement(ref _queuedMessages);
+                await OnForwardingMessageAsync(message, ct).ConfigureAwait(false);
+                break;
             case ReceivedMessage message:
                 Interlocked.Decrement(ref _queuedMessages);
                 await StepAsync(message, ct).ConfigureAwait(false);
@@ -524,6 +537,12 @@ internal sealed partial class RaftNode : IRaftNode
                 break;
             case DiscoveryTick:
                 await BroadcastDiscoveryAsync(ct).ConfigureAwait(false);
+                break;
+            case ForwardReply reply:
+                await ReplyAsync(reply, ct).ConfigureAwait(false);
+                break;
+            case ForwardExpired expired:
+                ExpireForward(expired.Id);
                 break;
             case WriteCompleted { Error: { } error }:
                 throw new InvalidOperationException("A storage write failed, so the node stopped.", error);
@@ -544,7 +563,15 @@ internal sealed partial class RaftNode : IRaftNode
     {
         if (_machine.Role != RaftRole.Leader)
         {
-            request.Completion.TrySetException(NotLeader(_machine.Leader));
+            if (_forwardProposals && _machine.Leader is { } leader)
+            {
+                await ForwardAsync(request, leader, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                request.Completion.TrySetException(NotLeader(_machine.Leader));
+            }
+
             return;
         }
 
@@ -611,6 +638,7 @@ internal sealed partial class RaftNode : IRaftNode
         if (result.StatusChanged is { } status)
         {
             Publish(status);
+            FailForwards(status.Leader);
             LogStatusChanged(_logger, Id, status.Role, status.Term, status.Leader);
         }
 
@@ -627,19 +655,30 @@ internal sealed partial class RaftNode : IRaftNode
 
         foreach (var message in result.Messages)
         {
-            var required = message.Body is AppendEntriesResult
-                ? Math.Max(_lastTermAndVoteWrite, _lastLogWrite)
-                : _lastTermAndVoteWrite;
-            if (required <= _durableWrite)
-            {
-                await SendAsync(message, ct).ConfigureAwait(false);
-            }
-            else
-            {
-                _held.Add((required, message));
-            }
+            await DispatchAsync(message, ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// Sends a message now, or holds it until the storage writes it depends on are complete.
+    /// </summary>
+    private async ValueTask DispatchAsync(OutboundMessage message, CancellationToken ct)
+    {
+        var required = message.Body is AppendEntriesResult
+            ? Math.Max(_lastTermAndVoteWrite, _lastLogWrite)
+            : _lastTermAndVoteWrite;
+        if (required <= _durableWrite)
+        {
+            await SendAsync(message, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            _held.Add((required, message));
+        }
+    }
+
+    private bool FitsOneBatch(int commandLength) =>
+        LogEntrySize.Overhead + LogEntrySize.PayloadBound(commandLength) <= _maxBatchBytes;
 
     private async ValueTask SendReleasedAsync(CancellationToken ct)
     {
