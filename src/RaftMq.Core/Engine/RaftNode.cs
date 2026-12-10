@@ -520,12 +520,28 @@ internal sealed partial class RaftNode : IRaftNode
             return;
         }
 
-        await StepAsync(new Propose(LogEntryKind.Command, request.Command), ct, request.Completion).ConfigureAwait(false);
+        try
+        {
+            await StepAsync(new Propose(LogEntryKind.Command, request.Command), ct, request.Completion).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // The loop stops on this error; the request is neither queued nor registered any more.
+            request.Completion.TrySetException(new ProposalOutcomeUnknownException("The node stopped while proposing the command: it may or may not be applied.", ex));
+            throw;
+        }
     }
 
     private async ValueTask StepAsync(RaftInput input, CancellationToken ct, TaskCompletionSource<ReadOnlyMemory<byte>>? proposal = null)
     {
         var result = _machine.Step(input, _time.GetUtcNow());
+        if (proposal is not null && result.Log is not { Entries.Length: > 0 })
+        {
+            // The machine appended nothing, which a leader never does; fail rather than hang.
+            proposal.TrySetException(NotLeader(_machine.Leader));
+            proposal = null;
+        }
+
         if (result.IsEmpty)
         {
             return;
