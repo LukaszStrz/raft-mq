@@ -12,7 +12,8 @@ namespace RaftMq.Engine;
 /// <remarks>
 /// <para>
 /// This version implements leader election (Raft paper §5.2 and the election restriction of §5.4.1)
-/// over a static configuration. Log replication, commit and PreVote come later.
+/// with PreVote and CheckQuorum (dissertation §9.6 and §6.2) over a static configuration. Log
+/// replication and commit come later.
 /// </para>
 /// <para>
 /// Following the dissertation (§4.2.1), a node answers RequestVote and AppendEntries without
@@ -25,7 +26,7 @@ namespace RaftMq.Engine;
 /// overflowing.
 /// </para>
 /// </remarks>
-internal sealed class RaftStateMachine
+internal sealed partial class RaftStateMachine
 {
     private readonly RaftTimingOptions _timing;
     private readonly Random _random;
@@ -36,6 +37,7 @@ internal sealed class RaftStateMachine
     private long _lastLogTerm;
     private DateTimeOffset _electionDeadline;
     private DateTimeOffset _heartbeatDue;
+    private DateTimeOffset _leaderContact;
     private bool _persistPending;
 
     /// <summary>
@@ -120,10 +122,12 @@ internal sealed class RaftStateMachine
     public RaftStatus Status => new(Role, CurrentTerm, Leader);
 
     /// <summary>
-    /// Gets when the node next needs a <see cref="Tick"/>: the next heartbeat for a leader, otherwise
-    /// the election deadline.
+    /// Gets when the node next needs a <see cref="Tick"/>: for a leader the next heartbeat or the
+    /// moment it would lose its quorum, whichever comes first; otherwise the election deadline.
     /// </summary>
-    public DateTimeOffset NextDeadline => Role == RaftRole.Leader ? _heartbeatDue : _electionDeadline;
+    public DateTimeOffset NextDeadline => Role == RaftRole.Leader
+        ? Min(_heartbeatDue, QuorumDeadline())
+        : _electionDeadline;
 
     private RaftRole FollowerRole => Configuration.IsLearner(Self) ? RaftRole.Learner : RaftRole.Follower;
 
@@ -158,6 +162,12 @@ internal sealed class RaftStateMachine
     {
         if (Role == RaftRole.Leader)
         {
+            if (now >= QuorumDeadline())
+            {
+                StepDownForLostQuorum(now);
+                return;
+            }
+
             if (now >= _heartbeatDue)
             {
                 SendHeartbeats(now);
@@ -168,22 +178,33 @@ internal sealed class RaftStateMachine
 
         if (now >= _electionDeadline)
         {
-            StartElection(now);
+            StartPreVote(now);
         }
     }
 
     private void HandleMessage(ReceivedMessage message, DateTimeOffset now)
     {
-        // PreVote is not implemented yet. A PreVote request carries the term the sender would use,
-        // not its current term, so it must not reach the higher-term rule below.
-        if (message.From == Self
-            || message.Body is RequestVote { PreVote: true }
-            || message.Body is RequestVoteResult { PreVote: true })
+        if (message.From == Self)
         {
             return;
         }
 
-        // §5.1: a message with a higher term moves this node to that term as a follower.
+        // A PreVote request carries the term the sender would use, not its current term, and so
+        // does a granted PreVote answer. Neither may reach the higher-term rule below.
+        if (message.Body is RequestVote { PreVote: true } preVote)
+        {
+            HandlePreVoteRequest(message.From, message.Term, preVote, now);
+            return;
+        }
+
+        if (message.Body is RequestVoteResult { PreVote: true, VoteGranted: true })
+        {
+            HandlePreVoteGranted(message.From, message.Term, now);
+            return;
+        }
+
+        // §5.1: a message with a higher term moves this node to that term as a follower. This
+        // includes a rejected PreVote answer, which carries the voter's current term.
         if (message.Term > CurrentTerm)
         {
             BecomeFollower(message.Term, leader: null, now);
@@ -197,8 +218,11 @@ internal sealed class RaftStateMachine
             case RequestVoteResult result:
                 HandleRequestVoteResult(message.From, message.Term, result, now);
                 break;
-            case AppendEntries:
-                HandleAppendEntries(message.From, message.Term, now);
+            case AppendEntries append:
+                HandleAppendEntries(message.From, message.Term, append, now);
+                break;
+            case AppendEntriesResult:
+                RecordFollowerContact(message.From, message.Term, now);
                 break;
         }
     }
@@ -223,6 +247,13 @@ internal sealed class RaftStateMachine
                 _persistPending = true;
             }
 
+            // A pre-candidate that votes for another candidate backs that election instead.
+            if (Role == RaftRole.PreCandidate)
+            {
+                Role = FollowerRole;
+                _preVotesGranted.Clear();
+            }
+
             ResetElectionDeadline(now);
         }
 
@@ -243,7 +274,7 @@ internal sealed class RaftStateMachine
         }
     }
 
-    private void HandleAppendEntries(NodeId leader, long term, DateTimeOffset now)
+    private void HandleAppendEntries(NodeId leader, long term, AppendEntries request, DateTimeOffset now)
     {
         // §5.1: reject a stale leader, so it learns the current term and steps down.
         if (term < CurrentTerm)
@@ -261,14 +292,25 @@ internal sealed class RaftStateMachine
 
         // §5.2: a candidate that hears from a leader of its term becomes a follower; a follower
         // that hears from its leader waits a full election timeout again.
-        if (Role == RaftRole.Candidate || Leader != leader)
+        if (Role is RaftRole.Candidate or RaftRole.PreCandidate || Leader != leader)
         {
             BecomeFollower(term, leader, now);
         }
 
+        _leaderContact = now;
         ResetElectionDeadline(now);
 
-        // The log consistency check and the reply come with log replication.
+        // Answer every accepted AppendEntries: the answer is what the leader's CheckQuorum counts.
+        // Until log replication (T10) brings the real consistency check, this node keeps only its
+        // last log position, so it reports success only when the leader's previous entry is
+        // provably that position (or the start of the log) and there is nothing to append.
+        var matches = request.Entries.IsEmpty
+            && (request.PrevLogIndex == 0 || (request.PrevLogIndex == _lastLogIndex && request.PrevLogTerm == _lastLogTerm));
+        Send(leader, new AppendEntriesResult(
+            Success: matches,
+            MatchIndex: matches ? request.PrevLogIndex : 0,
+            ConflictIndex: 0,
+            ConflictTerm: 0));
     }
 
     private void StartElection(DateTimeOffset now)
@@ -292,6 +334,7 @@ internal sealed class RaftStateMachine
         _persistPending = true;
         Role = RaftRole.Candidate;
         Leader = null;
+        _preVotesGranted.Clear();
         _votesGranted.Clear();
         _votesGranted.Add(Self);
 
@@ -315,6 +358,7 @@ internal sealed class RaftStateMachine
     {
         Role = RaftRole.Leader;
         Leader = Self;
+        ResetFollowerContacts(now);
         _votesGranted.Clear();
 
         // §5.2: announce leadership at once with empty AppendEntries.
@@ -339,6 +383,7 @@ internal sealed class RaftStateMachine
         Role = FollowerRole;
         Leader = leader;
         _votesGranted.Clear();
+        _preVotesGranted.Clear();
     }
 
     private void SendHeartbeats(DateTimeOffset now)
@@ -364,7 +409,11 @@ internal sealed class RaftStateMachine
         _electionDeadline = now + TimeSpan.FromTicks(min + _random.NextInt64(spread + 1));
     }
 
-    private void Send(NodeId to, MessageBody body) => _outbox.Add(new OutboundMessage(to, CurrentTerm, body));
+    private void Send(NodeId to, MessageBody body) => Send(to, CurrentTerm, body);
+
+    private void Send(NodeId to, long term, MessageBody body) => _outbox.Add(new OutboundMessage(to, term, body));
+
+    private static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a < b ? a : b;
 
     private StepResult TakeResult(RaftStatus before)
     {
