@@ -733,14 +733,15 @@ internal sealed partial class RaftStateMachine
 | Level | Project | Runs in | What it proves |
 |---|---|---|---|
 | Unit | `RaftMq.Core.Tests` | CI | Engine transitions per Raft rule, envelope/serializer, options validation, discovery state machine |
-| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + local, on demand (random seeds: `RAFTMQ_SEEDS=<count>`; `RAFTMQ_SEED=<n>` replays one) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost, no proposal id applied twice, and none skipped unless it was applied before or its caller already got a result or an outcome-unknown error. A failing seed is printed and replayable. |
+| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly, only on nights when `main` changed since the last run (10,000 fresh random seeds, Linux) + local, on demand (random seeds: `RAFTMQ_SEEDS=<count>`; `RAFTMQ_SEED=<n>` replays one) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost, no proposal id applied twice, and none skipped unless it was applied before or its caller already got a result or an outcome-unknown error. A failing seed is printed and replayable. |
 | Integration | `RaftMq.IntegrationTests` | CI | Real hosted nodes (DI, hosted service, file storage in temp dirs) over InMemory transport: bootstrap modes, auto-join, graceful leave, stale removal, leader transfer, snapshot install. |
 | Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI: InMemory on all OSes; RabbitMQ on the Linux leg against a GitHub Actions `services: rabbitmq` container (D-4) | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect, second process with the same NodeId rejected). |
 | E2E | `RaftMq.E2ETests` | Local only (excluded from `RaftMq.CI.slnf`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
 
 Coverage target: 85 % line coverage on `RaftMq.Core` reported in CI, not a hard gate
 until the engine stabilizes. The `.gitignore` already anticipates Stryker; mutation testing on the
-engine runs locally on demand, not per PR. There is no nightly job.
+engine runs locally on demand, not per PR. The only nightly job is the random-seed simulation
+(`.github/workflows/nightly-simulation.yml`), and it skips nights when `main` has not changed.
 
 ## Sample app
 

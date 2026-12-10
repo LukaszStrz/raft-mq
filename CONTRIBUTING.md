@@ -27,7 +27,7 @@ Thank you for your interest in contributing to `raft-mq`!
   dotnet test --project tests/RaftMq.Transport.RabbitMQ.Tests
   ```
   They connect to `amqp://guest:guest@localhost:5672` unless `RAFTMQ_RABBITMQ_URI` names another broker. The reconnect tests force-close connections through the management API at `http://guest:guest@localhost:15672`, or `RAFTMQ_RABBITMQ_MANAGEMENT_URI`.
-- **Deterministic simulation** in `tests/RaftMq.Core.Tests/Simulation` runs Raft clusters over the fault-injecting InMemory transport and checks the Raft invariants after every step. CI runs seeds 1 to 100. A failure prints its seed and the last events; replay it, or run many random seeds, with:
+- **Deterministic simulation** in `tests/RaftMq.Core.Tests/Simulation` runs Raft clusters over the fault-injecting InMemory transport and checks the Raft invariants after every step. CI runs seeds 1 to 100 on every pull request. The **Nightly simulation** workflow runs 10,000 fresh random seeds, but only on nights when `main` has new commits since its last finished run; run it by hand from the Actions tab (it then always runs, with a seed count you choose). Its summary lists any failing seeds, and the test report is uploaded as an artifact. A failure prints its seed and the last events; replay it, or run many random seeds, with:
   ```sh
   RAFTMQ_SEED=1234 dotnet test --project tests/RaftMq.Core.Tests -- --filter-class "*SimulationTests"
   RAFTMQ_SEEDS=10000 dotnet test --project tests/RaftMq.Core.Tests -- --filter-method "*Every_invariant_holds"
