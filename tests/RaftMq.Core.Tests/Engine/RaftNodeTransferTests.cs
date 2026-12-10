@@ -38,9 +38,19 @@ public sealed class RaftNodeTransferTests
     {
         await using var kit = new NodeTestKit();
         var leader = await StartClusterAsync(kit, seed: 4);
+        var followers = kit.Nodes.Where(n => n != leader).ToList();
 
+        // Hold the followers' inbound until the proposal is in the leader's loop. Otherwise the
+        // in-memory transport can finish the whole hand-over before the proposal gets there, and it
+        // is then forwarded to the new leader like any proposal made on a follower.
+        followers.ForEach(f => kit.Hub.PauseNode(f.Id));
         var transfer = leader.TransferLeadershipAsync(cancellationToken: TestContext.Current.CancellationToken);
         var proposal = leader.ProposeAsync(KeyValueStateMachine.SetCommand("k", "v"u8), TestContext.Current.CancellationToken);
+        await kit.SettleAsync();
+        proposal.IsCompleted.Should().BeFalse("the proposal waits while the transfer is in progress");
+        leader.IsLeader.Should().BeTrue();
+
+        followers.ForEach(f => kit.Hub.ResumeNode(f.Id));
         await kit.RunUntilAsync(() => proposal.IsCompleted, Timing.ElectionTimeoutMin, "the paused proposal ends with the transfer");
 
         (await transfer).Should().BeTrue();
