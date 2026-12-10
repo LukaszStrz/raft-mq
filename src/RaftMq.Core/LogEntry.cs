@@ -55,8 +55,10 @@ public sealed class LogEntry
     public DateTimeOffset Timestamp { get; }
 
     /// <summary>
-    /// Gets the entry's content. For a <see cref="LogEntryKind.Command"/> entry this is the
-    /// application's command, which the engine treats as opaque bytes.
+    /// Gets the entry's content. In the log, a <see cref="LogEntryKind.Command"/> entry holds the
+    /// engine's session header (the proposal id and client floor) followed by the application's
+    /// command; the entry <see cref="IStateMachine.ApplyAsync"/> receives holds the command alone,
+    /// which the engine treats as opaque bytes.
     /// </summary>
     public ReadOnlyMemory<byte> Payload { get; }
 

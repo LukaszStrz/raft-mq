@@ -1,4 +1,3 @@
-using System.Text;
 using RaftMq.Messages;
 
 namespace RaftMq.Engine;
@@ -16,16 +15,15 @@ namespace RaftMq.Engine;
 /// outcome as unknown, since the forward or its answer may be lost, or still be applied.
 /// </para>
 /// <para>
-/// Every forward gets a <see cref="ProposalId"/> from a client id chosen at start and an increasing
-/// sequence. The leader does not deduplicate forwards yet: a forward the transport duplicates is
-/// proposed twice until replicated client sessions (T15) skip the copy.
+/// Every proposal gets a <see cref="ProposalId"/> and the client's floor from the node's
+/// <see cref="ProposalClient"/>. The leader appends every forward it receives, duplicates too:
+/// replicated client sessions skip a copy when it applies, and answer it with the outcome of the
+/// first apply.
 /// </para>
 /// </remarks>
 internal sealed partial class RaftNode
 {
     private readonly Dictionary<ProposalId, PendingForward> _forwards = [];
-    private readonly Guid _clientId = Guid.NewGuid();
-    private long _lastSequence;
 
     /// <summary>
     /// Gets how many forwarded proposals wait for the leader's answer, for tests. Read it only
@@ -35,7 +33,17 @@ internal sealed partial class RaftNode
 
     private async ValueTask ForwardAsync(ProposeRequest request, NodeId leader, CancellationToken ct)
     {
-        var id = new ProposalId(_clientId, ++_lastSequence);
+        // A forwarded proposal that waited out a leadership transfer here keeps its own id.
+        var header = request.Header ?? _client.Next(request.Completion.Task);
+        var id = header.Id;
+        if (_forwards.ContainsKey(id))
+        {
+            // A second copy of a forwarded proposal, both paused by a transfer: the first copy
+            // carries it on, and this one's outcome stays unknown.
+            request.Completion.TrySetException(new ProposalOutcomeUnknownException(id));
+            return;
+        }
+
         var expiry = new CancellationTokenSource(_forwardTimeout, _time);
         _forwards.Add(id, new PendingForward(leader, request.Completion, expiry));
         expiry.Token.Register(
@@ -46,9 +54,7 @@ internal sealed partial class RaftNode
             },
             (this, id));
 
-        // The client floor (ackedUpTo) is managed by client sessions (T16); until then nothing is
-        // acknowledged.
-        var body = new ForwardProposal(id, AckedUpTo: 0, request.Command);
+        var body = new ForwardProposal(id, header.AckedUpTo, request.Command);
         await DispatchAsync(new OutboundMessage(leader, _machine.CurrentTerm, body), ct).ConfigureAwait(false);
     }
 
@@ -98,11 +104,12 @@ internal sealed partial class RaftNode
         // proposed here, or forwarded to the new leader, or answered NotLeader.
         if (_machine.TransferTarget is not null)
         {
-            _pausedProposals.Add(new ProposeRequest(proposal.Command, completion));
+            _pausedProposals.Add(new ProposeRequest(proposal.Command, completion, new ProposalHeader(proposal.ProposalId, proposal.AckedUpTo)));
             return;
         }
 
-        await StepAsync(new Propose(LogEntryKind.Command, proposal.Command), ct, completion).ConfigureAwait(false);
+        var payload = new ProposalHeader(proposal.ProposalId, proposal.AckedUpTo).Prepend(proposal.Command.Span);
+        await StepAsync(new Propose(LogEntryKind.Command, payload), ct, completion).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -120,7 +127,7 @@ internal sealed partial class RaftNode
         {
             NotLeaderException notLeader => AnswerAsync(reply.To, reply.Id, ForwardProposalStatus.NotLeader, default, notLeader.LeaderId, ct),
             ProposalOutcomeUnknownException or null => AnswerAsync(reply.To, reply.Id, ForwardProposalStatus.Rejected, default, null, ct),
-            var failure => AnswerAsync(reply.To, reply.Id, ForwardProposalStatus.Failed, DescribeFailure(failure), null, ct),
+            var failure => AnswerAsync(reply.To, reply.Id, ForwardProposalStatus.Failed, ApplyFailure.Describe(failure), null, ct),
         };
     }
 
@@ -150,7 +157,7 @@ internal sealed partial class RaftNode
                 completion.TrySetException(NotLeader(result.LeaderId));
                 break;
             case ForwardProposalStatus.Failed:
-                completion.TrySetException(ParseFailure(result.Result));
+                completion.TrySetException(ApplyFailure.ToException(result.Result));
                 break;
             default:
                 completion.TrySetException(new ProposalOutcomeUnknownException(
@@ -187,18 +194,6 @@ internal sealed partial class RaftNode
             pending.Completion.TrySetException(new ProposalOutcomeUnknownException(
                 "The leader the command was forwarded to is no longer the known leader: it may or may not be applied."));
         }
-    }
-
-    private static ReadOnlyMemory<byte> DescribeFailure(Exception failure) =>
-        Encoding.UTF8.GetBytes($"{failure.GetType().FullName}\n{failure.Message}");
-
-    private static RemoteApplyException ParseFailure(ReadOnlyMemory<byte> description)
-    {
-        var text = Encoding.UTF8.GetString(description.Span);
-        var split = text.IndexOf('\n', StringComparison.Ordinal);
-        return split < 0
-            ? new RemoteApplyException(text)
-            : new RemoteApplyException(text[..split], text[(split + 1)..]);
     }
 
     private sealed record PendingForward(NodeId Leader, TaskCompletionSource<ReadOnlyMemory<byte>> Completion, CancellationTokenSource Expiry);

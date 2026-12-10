@@ -32,8 +32,15 @@ internal sealed record RaftTimingOptions
     public TimeSpan DiscoveryHeartbeatInterval { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
+    /// Gets how long a client session may stay idle, in cluster time (the leaders' entry stamps),
+    /// before every node expires it.
+    /// </summary>
+    public TimeSpan ClientSessionTimeout { get; init; } = TimeSpan.FromHours(1);
+
+    /// <summary>
     /// Throws if the timing cannot work: a non-positive value, an empty-or-inverted election range,
-    /// or a heartbeat interval not shorter than the shortest election timeout.
+    /// a heartbeat interval not shorter than the shortest election timeout, or a non-positive
+    /// client session timeout.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">A value is out of range.</exception>
     public void Validate()
@@ -43,5 +50,6 @@ internal sealed record RaftTimingOptions
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HeartbeatInterval, TimeSpan.Zero, nameof(HeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(HeartbeatInterval, ElectionTimeoutMin, nameof(HeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DiscoveryHeartbeatInterval, TimeSpan.Zero, nameof(DiscoveryHeartbeatInterval));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ClientSessionTimeout, TimeSpan.Zero, nameof(ClientSessionTimeout));
     }
 }

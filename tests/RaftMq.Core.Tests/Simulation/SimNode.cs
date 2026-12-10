@@ -17,8 +17,8 @@ namespace RaftMq.Tests.Simulation;
 /// It follows the rules of <see cref="RaftNode"/>, which runs on its own threads and so cannot be
 /// replayed step by step: writes complete in order; every message waits for the latest term-and-vote
 /// write, an <see cref="AppendEntriesResult"/> also for the latest log write; a completed log write
-/// is reported to the machine as <see cref="LogPersisted"/>; committed entries are applied in order;
-/// a read completes once its read index is applied.
+/// is reported to the machine as <see cref="LogPersisted"/>; committed entries are applied in order,
+/// through the replicated <see cref="ClientSessions"/>; a read completes once its read index is applied.
 /// A crash loses the machine, the writes in flight, the held messages and what was applied; a
 /// restart loads the disk, as <see cref="RaftNode"/> does on start.
 /// </remarks>
@@ -43,6 +43,7 @@ internal sealed class SimNode : IDisposable
     private DateTimeOffset _lastWriteDue;
     private long _commitIndex;
     private bool _startedBefore;
+    private ClientSessions? _sessions;
 
     public SimNode(Simulation simulation, NodeId id)
     {
@@ -101,6 +102,8 @@ internal sealed class SimNode : IDisposable
             now);
         _commitIndex = Machine.CommitIndex;
         AppliedIndex = _commitIndex;
+        _sessions = new ClientSessions(_simulation.Options.Timing.ClientSessionTimeout);
+        _simulation.Checker.OnStarted(this);
         _transport = new InMemoryTransport(_simulation.Hub);
         _transport.StartAsync(new TransportContext(Simulation.ClusterName, Id, OnMessage), CancellationToken.None)
             .GetAwaiter().GetResult();
@@ -120,6 +123,7 @@ internal sealed class SimNode : IDisposable
         _lastWriteDue = default;
         _commitIndex = 0;
         AppliedIndex = 0;
+        _sessions = null;
     }
 
     public void Dispose()
@@ -160,17 +164,17 @@ internal sealed class SimNode : IDisposable
     }
 
     /// <summary>
-    /// Proposes <paramref name="payload"/> if the node leads. Returns the new entry, or
-    /// <see langword="null"/>.
+    /// Proposes <paramref name="command"/> with its session header if the node leads, as a leader
+    /// does with its own and forwarded proposals. Returns the new entry, or <see langword="null"/>.
     /// </summary>
-    public LogEntry? Propose(byte[] payload, DateTimeOffset now)
+    public LogEntry? Propose(ProposalHeader header, byte[] command, DateTimeOffset now)
     {
         if (Machine is not { Role: RaftRole.Leader })
         {
             return null;
         }
 
-        var result = Machine.Step(new Propose(LogEntryKind.Command, payload), now);
+        var result = Machine.Step(new Propose(LogEntryKind.Command, header.Prepend(command)), now);
         var entry = result.Log?.Entries[^1];
         Handle(result, now);
         return entry;
@@ -263,7 +267,9 @@ internal sealed class SimNode : IDisposable
             _commitIndex = commit;
             for (var index = AppliedIndex + 1; index <= commit; index++)
             {
-                _simulation.Checker.OnApplied(this, index, machine.Log[index]);
+                var entry = machine.Log[index];
+                _simulation.Checker.OnApplied(this, index, entry);
+                Apply(entry);
                 AppliedIndex = index;
             }
         }
@@ -312,6 +318,26 @@ internal sealed class SimNode : IDisposable
                 _held.Add((required, message));
             }
         }
+    }
+
+    /// <summary>
+    /// Runs a committed entry through the client sessions, as the applier does, and "applies" a
+    /// command by caching its command bytes as the result.
+    /// </summary>
+    private void Apply(LogEntry entry)
+    {
+        var admission = _sessions!.Admit(entry);
+        if (_simulation.Options.BrokenRule == BrokenRule.NoDeduplication && admission.Verdict is AdmissionVerdict.Duplicate or AdmissionVerdict.BelowFloor)
+        {
+            admission = admission with { Verdict = AdmissionVerdict.Apply };
+        }
+
+        if (admission.Verdict == AdmissionVerdict.Apply)
+        {
+            _sessions.Record(admission.Id!.Value, new CachedOutcome(false, admission.Command));
+        }
+
+        _simulation.Checker.OnAdmitted(this, entry, admission, _sessions.LastExpired);
     }
 
     private void Complete(PendingWrite write, DateTimeOffset now)

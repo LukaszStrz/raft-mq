@@ -1,4 +1,5 @@
 using RaftMq.Engine;
+using RaftMq.Storage;
 using static RaftMq.Tests.Engine.EngineTestKit;
 
 namespace RaftMq.Tests.Engine;
@@ -70,6 +71,31 @@ public sealed class RaftNodeTransferTests
     }
 
     [Fact]
+    public async Task Forwarded_proposal_paused_by_a_transfer_keeps_its_proposal_id()
+    {
+        await using var kit = new NodeTestKit();
+        var storages = new Dictionary<NodeId, InMemoryStorage>();
+        var leader = await StartClusterAsync(kit, seed: 5, storages);
+        var target = kit.Nodes.First(n => n != leader);
+        kit.Hub.BlockLink(leader.Id, target.Id);
+        var transfer = leader.TransferLeadershipAsync(target.Id, TestContext.Current.CancellationToken);
+        var local = leader.ProposeAsync(KeyValueStateMachine.SetCommand("k", "v"u8), TestContext.Current.CancellationToken);
+        var other = kit.Nodes.Single(n => n != leader && n != target);
+        var forwarded = other.ProposeAsync(KeyValueStateMachine.SetCommand("f", "v"u8), TestContext.Current.CancellationToken);
+        await kit.RunUntilAsync(() => local.IsCompleted && forwarded.IsCompleted, Timing.ElectionTimeoutMax * 2, "the paused proposals go ahead once the transfer is abandoned");
+        (await transfer).Should().BeFalse();
+        await local;
+        await forwarded;
+
+        var entries = await storages[leader.Id].ReadAsync(1, 100, TestContext.Current.CancellationToken);
+        var clients = entries.Where(e => e.Kind == LogEntryKind.Command)
+            .Select(e => ProposalHeader.TryRead(e.Payload, out var header, out _) ? header.Id.ClientId : Guid.Empty)
+            .ToList();
+        clients.Should().HaveCount(2).And.OnlyHaveUniqueItems("the forwarded proposal keeps the id its own node gave it, so sessions can deduplicate it");
+        clients.Should().NotContain(Guid.Empty);
+    }
+
+    [Fact]
     public async Task Transfer_on_a_follower_reports_at_once_that_it_does_not_lead()
     {
         await using var kit = new NodeTestKit();
@@ -94,11 +120,17 @@ public sealed class RaftNodeTransferTests
         node.IsLeader.Should().BeTrue();
     }
 
-    private static async Task<RaftNode> StartClusterAsync(NodeTestKit kit, int seed)
+    private static async Task<RaftNode> StartClusterAsync(NodeTestKit kit, int seed, Dictionary<NodeId, InMemoryStorage>? storages = null)
     {
         foreach (var (id, i) in new[] { A, B, C }.Select((id, i) => (id, i)))
         {
-            await kit.StartAsync(id, ThreeVoters, seed: (seed * 10) + i);
+            InMemoryStorage? storage = null;
+            if (storages is not null)
+            {
+                storages[id] = storage = new InMemoryStorage();
+            }
+
+            await kit.StartAsync(id, ThreeVoters, storage, seed: (seed * 10) + i);
         }
 
         await kit.RunUntilAsync(() => kit.Leaders.Count() == 1, TimeSpan.FromSeconds(30), "three nodes elect a leader");

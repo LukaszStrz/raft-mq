@@ -181,7 +181,7 @@ public sealed class FileStorageRestartTests : IDisposable
         var target = leader.CommitIndex + count;
         for (var i = 0; i < count; i++)
         {
-            leader.Post(new Propose(LogEntryKind.Command, new byte[] { (byte)i, 0xAB })).Should().BeTrue();
+            leader.Post(new Propose(LogEntryKind.Command, CommandPayload((byte)i, 0xAB))).Should().BeTrue();
         }
 
         await kit.RunUntilAsync(

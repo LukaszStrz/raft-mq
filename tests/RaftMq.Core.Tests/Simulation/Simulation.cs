@@ -10,7 +10,9 @@ namespace RaftMq.Tests.Simulation;
 /// A deterministic simulation of a static Raft cluster: 3 to 7 nodes over the fault-injecting
 /// InMemory transport, on a <see cref="FakeTimeProvider"/>, with random proposals, message loss,
 /// delay, duplication and reordering, partitions, slow disks, crashes, restarts and read barriers
-/// on random nodes. The
+/// on random nodes. Simulated clients retry proposals with the same id, possibly through another
+/// leader, as a duplicated or reordered forward or a caller's retry would, give up on some, and
+/// come and go so their sessions expire. The
 /// <see cref="InvariantChecker"/> checks the Raft safety properties after every step, and the run
 /// ends by healing everything and checking that the cluster commits again.
 /// </summary>
@@ -36,6 +38,9 @@ internal sealed class Simulation : IDisposable
     private int _transfers;
     private int _proposals;
     private int _reads;
+    private int _retries;
+    private readonly List<SimClient> _clients = [];
+    private readonly Dictionary<Guid, SimClient> _allClients = [];
 
     public Simulation(SimulationOptions options)
     {
@@ -48,6 +53,10 @@ internal sealed class Simulation : IDisposable
         Majority = (count / 2) + 1;
         _maxDiskLatency = TimeSpan.FromMilliseconds(_random.Next(1, 21));
         Checker = new InvariantChecker(this);
+        for (var i = 0; i < 3; i++)
+        {
+            AddClient();
+        }
     }
 
     public SimulationOptions Options { get; }
@@ -90,7 +99,8 @@ internal sealed class Simulation : IDisposable
 
         Recover();
         return $"seed {Options.Seed}: {Nodes.Count} nodes, {Checker.LeadersElected} terms with a leader, "
-            + $"{Checker.CommittedCount} entries committed of {_proposals} proposed, "
+            + $"{Checker.CommittedCount} entries committed of {_proposals} proposed ({_retries} retries, {Checker.Duplicates} skipped, "
+            + $"{Checker.Expirations} sessions expired), "
             + $"{Checker.ReadsDone} reads passed and {Checker.ReadsFailed} failed of {_reads}, {_crashes} crashes, {_partitions} partitions, {_transfers} leadership transfers";
     }
 
@@ -119,6 +129,17 @@ internal sealed class Simulation : IDisposable
 
         throw new SimulationFailure(invariant, Options.Seed, text.ToString());
     }
+
+    /// <summary>
+    /// A node applied a proposal, or skipped a duplicate of one with its cached result: its client
+    /// gets the result.
+    /// </summary>
+    public void OnResult(ProposalId id) => _allClients[id.ClientId].Received(id.Sequence);
+
+    /// <summary>
+    /// Gets whether the client of <paramref name="id"/> got its result or gave up on it.
+    /// </summary>
+    public bool IsSettled(ProposalId id) => _allClients[id.ClientId].IsSettled(id.Sequence);
 
     public void Dispose()
     {
@@ -152,6 +173,11 @@ internal sealed class Simulation : IDisposable
     private void Chaos()
     {
         var up = Nodes.Where(n => n.IsUp).ToList();
+        foreach (var client in _clients)
+        {
+            client.GiveUp(Now - Options.RetryWindow);
+        }
+
         if (up.Count > 0 && _random.NextDouble() < 0.2)
         {
             Propose(up[_random.Next(up.Count)]);
@@ -162,6 +188,15 @@ internal sealed class Simulation : IDisposable
             // Ids come from a counter, so that a seed replays the same run.
             _reads++;
             up[_random.Next(up.Count)].Read(new Guid(_reads, 0, 0, new byte[8]), Now);
+        }
+
+        if (_random.NextDouble() < 1.0 / 400)
+        {
+            // A client process stops and another starts: the old session expires.
+            var leaving = _clients[_random.Next(_clients.Count)];
+            _clients.Remove(leaving);
+            AddClient();
+            Trace($"client {leaving.Id} leaves");
         }
 
         if (up.Count > 0 && _random.NextDouble() < Options.CrashesPerSecond * Options.Step.TotalSeconds)
@@ -211,16 +246,35 @@ internal sealed class Simulation : IDisposable
         }
     }
 
+    /// <summary>
+    /// Has a random client propose through <paramref name="node"/> if it leads: a retry of one of
+    /// its recent proposals, with the same id and command, or a new one.
+    /// </summary>
     private LogEntry? Propose(SimNode node)
     {
-        var payload = Encoding.UTF8.GetBytes($"command {_proposals + 1} via {node.Id}");
-        var entry = node.Propose(payload, Now);
-        if (entry is not null)
+        if (node.Machine is not { Role: RaftRole.Leader })
         {
-            _proposals++;
+            return null;
         }
 
-        return entry;
+        var client = _clients[_random.Next(_clients.Count)];
+        if (client.Recent(Now - Options.RetryWindow) is { Count: > 0 } recent && _random.NextDouble() < 0.3)
+        {
+            var (sequence, command) = recent[_random.Next(recent.Count)];
+            _retries++;
+            return node.Propose(new ProposalHeader(new ProposalId(client.Id, sequence), client.AckedUpTo), command, Now);
+        }
+
+        var payload = Encoding.UTF8.GetBytes($"command {_proposals + 1} via {node.Id}");
+        _proposals++;
+        return node.Propose(client.Next(payload, Now), payload, Now);
+    }
+
+    private void AddClient()
+    {
+        var client = new SimClient(new Guid(_random.NextInt64().ToString("x16", CultureInfo.InvariantCulture) + _random.NextInt64().ToString("x16", CultureInfo.InvariantCulture)));
+        _clients.Add(client);
+        _allClients.Add(client.Id, client);
     }
 
     private void ChangeFaults()
