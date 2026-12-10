@@ -630,6 +630,32 @@ RaftMq.RaftNodeBuilder.UseTransport(RaftMq.Transport.ITransport! transport) -> R
 RaftMq.RaftNodeBuilder.WithBootstrap(RaftMq.BootstrapMode! mode) -> RaftMq.RaftNodeBuilder!
 RaftMq.RaftNodeBuilder.WithNodeId(RaftMq.NodeId nodeId) -> RaftMq.RaftNodeBuilder!
 static RaftMq.BootstrapMode.Single.get -> RaftMq.BootstrapMode!
+RaftMq.Storage.FileStorage
+RaftMq.Storage.FileStorage.AppendAsync(System.Collections.Generic.IReadOnlyList<RaftMq.LogEntry!>! entries, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.FileStorage.DirectoryPath.get -> string!
+RaftMq.Storage.FileStorage.DisposeAsync() -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.FileStorage.FileStorage(string! directory, RaftMq.Storage.FileStorageOptions? options = null) -> void
+RaftMq.Storage.FileStorage.IsDurable.get -> bool
+RaftMq.Storage.FileStorage.LoadAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<RaftMq.Storage.RaftStorageState!>
+RaftMq.Storage.FileStorage.OpenSnapshotAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.IO.Stream?>
+RaftMq.Storage.FileStorage.ReadAsync(long fromIndex, int maxCount, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<RaftMq.LogEntry!>!>
+RaftMq.Storage.FileStorage.SaveBootstrapLockAsync(System.Collections.Immutable.ImmutableSortedSet<RaftMq.NodeId>! lockedSet, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.FileStorage.SaveConfigurationAsync(RaftMq.Storage.PersistedConfiguration! configuration, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.FileStorage.SaveSnapshotAsync(RaftMq.Storage.SnapshotMetadata! metadata, System.IO.Stream! data, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.FileStorage.SaveTermAndVoteAsync(long term, RaftMq.NodeId? votedFor, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.FileStorage.TruncateFromAsync(long index, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.FileStorage.WipeAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+RaftMq.Storage.FileStorageOptions
+RaftMq.Storage.FileStorageOptions.FileStorageOptions() -> void
+RaftMq.Storage.FileStorageOptions.FlushMode.get -> RaftMq.Storage.FlushMode
+RaftMq.Storage.FileStorageOptions.FlushMode.set -> void
+RaftMq.Storage.FileStorageOptions.SegmentSize.get -> long
+RaftMq.Storage.FileStorageOptions.SegmentSize.set -> void
+RaftMq.Storage.FileStorageOptions.Validate() -> void
+RaftMq.Storage.FlushMode
+RaftMq.Storage.FlushMode.Always = 0 -> RaftMq.Storage.FlushMode
+RaftMq.Storage.FlushMode.MetadataOnly = 1 -> RaftMq.Storage.FlushMode
+const RaftMq.Storage.FileStorageOptions.MinSegmentSize = 4096 -> long
 RaftMq.IRaftNode.GetStatus() -> RaftMq.RaftNodeStatus!
 RaftMq.IRaftNode.LeaderChanged -> System.EventHandler<RaftMq.LeaderChangedEventArgs!>?
 RaftMq.IRaftNode.ProposeAsync(System.ReadOnlyMemory<byte> command, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.ReadOnlyMemory<byte>>!

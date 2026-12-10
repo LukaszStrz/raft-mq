@@ -3,6 +3,7 @@ using Microsoft.Extensions.Time.Testing;
 using RaftMq.Engine;
 using RaftMq.Messages;
 using RaftMq.Serialization;
+using RaftMq.Storage;
 using RaftMq.Transport;
 using RaftMq.Transport.InMemory;
 using static RaftMq.Tests.Engine.EngineTestKit;
@@ -27,10 +28,16 @@ internal sealed class NodeTestKit : IAsyncDisposable
 
     public IEnumerable<RaftNode> Leaders => Nodes.Where(n => n.IsLeader);
 
+    /// <summary>
+    /// Gets more conditions <see cref="SettleAsync"/> waits for, such as storage writes in progress,
+    /// which a node's loop does not count as busy.
+    /// </summary>
+    public List<Func<bool>> IdleChecks { get; } = [];
+
     public async Task<RaftNode> StartAsync(
         NodeId id,
         ClusterConfiguration configuration,
-        GatedStorage? storage = null,
+        IRaftStorage? storage = null,
         int seed = 1,
         IStateMachine? stateMachine = null)
     {
@@ -46,6 +53,17 @@ internal sealed class NodeTestKit : IAsyncDisposable
         Nodes.Add(node);
         _owned.Add(node);
         return node;
+    }
+
+    /// <summary>
+    /// Stops a node as a crash would, from the cluster's view: it disposes the node, which closes its
+    /// transport and storage, and leaves the kit's list of nodes.
+    /// </summary>
+    public async Task StopAsync(RaftNode node)
+    {
+        Nodes.Remove(node);
+        _owned.Remove(node);
+        await node.DisposeAsync();
     }
 
     public async Task<ScriptedPeer> StartPeerAsync(NodeId id)
@@ -66,7 +84,7 @@ internal sealed class NodeTestKit : IAsyncDisposable
         for (var i = 0; i < 500 && idleRounds < 2; i++)
         {
             await Task.Delay(1, TestContext.Current.CancellationToken);
-            idleRounds = Nodes.All(n => n.IsIdle) ? idleRounds + 1 : 0;
+            idleRounds = Nodes.All(n => n.IsIdle) && IdleChecks.All(check => check()) ? idleRounds + 1 : 0;
         }
     }
 
