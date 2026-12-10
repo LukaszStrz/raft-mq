@@ -58,6 +58,21 @@ internal static class RabbitMqManagementApi
         return false;
     }
 
+    /// <summary>
+    /// Tells whether the broker has a queue with this name in the default vhost.
+    /// </summary>
+    public static async Task<bool> QueueExistsAsync(string queue, CancellationToken ct)
+    {
+        using var response = await s_client.Value.GetAsync(new Uri("api/queues/%2F/" + Uri.EscapeDataString(queue), UriKind.Relative), ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return false;
+        }
+
+        response.EnsureSuccessStatusCode();
+        return true;
+    }
+
     private static HttpClient CreateClient()
     {
         var uri = new Uri(BaseUri);

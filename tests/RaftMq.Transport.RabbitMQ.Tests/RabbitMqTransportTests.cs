@@ -123,6 +123,23 @@ public sealed class RabbitMqTransportTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Dispose_deletes_the_inbox_before_it_returns()
+    {
+        // The broker deletes an exclusive queue only some time after its connection closes, so a
+        // restart right after dispose could find the inbox still locked (RESOURCE_LOCKED).
+        var cluster = NewClusterName();
+        var self = NodeId.New();
+        var inbox = RabbitMqTopology.Inbox(cluster, self);
+        var transport = new RabbitMqTransport(RabbitMqTestBroker.Options());
+        await transport.StartAsync(new TransportContext(cluster, self, NoOp), Ct);
+        (await RabbitMqManagementApi.QueueExistsAsync(inbox, Ct)).Should().BeTrue();
+
+        await transport.DisposeAsync();
+
+        (await RabbitMqManagementApi.QueueExistsAsync(inbox, Ct)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Callback_exception_does_not_stop_delivery()
     {
         var received = new ConcurrentQueue<byte[]>();
