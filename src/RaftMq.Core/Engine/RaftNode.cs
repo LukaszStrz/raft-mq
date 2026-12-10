@@ -82,6 +82,7 @@ internal sealed partial class RaftNode : IRaftNode
     private readonly Applier _applier;
     private readonly EventDispatcher _dispatcher;
     private readonly int _maxBatchBytes;
+    private readonly Dictionary<Guid, TaskCompletionSource<long>> _reads = [];
 
     private Task _loop = Task.CompletedTask;
     private StatusBox _status;
@@ -242,6 +243,27 @@ internal sealed partial class RaftNode : IRaftNode
     }
 
     /// <inheritdoc/>
+    public async Task ReadBarrierAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var completion = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!Enqueue(new ReadBarrierRequest(Guid.NewGuid(), completion)))
+        {
+            throw Stopped();
+        }
+
+        var index = await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _applier.WaitForAppliedAsync(index).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            throw Stopped();
+        }
+    }
+
+    /// <inheritdoc/>
     public RaftNodeStatus GetStatus()
     {
         var status = Volatile.Read(ref _status).Status;
@@ -287,6 +309,7 @@ internal sealed partial class RaftNode : IRaftNode
 
         await _timer.DisposeAsync().ConfigureAwait(false);
         FailQueuedProposals();
+        FailReads();
         await _applier.DisposeAsync().ConfigureAwait(false);
         _dispatcher.Stop();
 
@@ -413,7 +436,7 @@ internal sealed partial class RaftNode : IRaftNode
         if (!_filter.TryAccept(message.Payload, out var envelope)
             || envelope.From == Id
             || (envelope.To is { } to && to != Id)
-            || envelope.Body is not (RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult))
+            || envelope.Body is not (RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or ReadIndex or ReadIndexResult))
         {
             return default;
         }
@@ -478,6 +501,7 @@ internal sealed partial class RaftNode : IRaftNode
             _events.Writer.TryComplete();
             Publish(new RaftStatus(RaftRole.Follower, _machine.CurrentTerm, null));
             FailQueuedProposals();
+            FailReads();
             await DisposeQuietlyAsync(_transport).ConfigureAwait(false);
             await _applier.DisposeAsync().ConfigureAwait(false);
             throw;
@@ -497,6 +521,10 @@ internal sealed partial class RaftNode : IRaftNode
                 break;
             case ProposeRequest request:
                 await ProposeAsync(request, ct).ConfigureAwait(false);
+                break;
+            case ReadBarrierRequest request:
+                _reads[request.RequestId] = request.Completion;
+                await StepAsync(new ReadRequest(request.RequestId), ct).ConfigureAwait(false);
                 break;
             case WriteCompleted { Error: { } error }:
                 throw new InvalidOperationException("A storage write failed, so the node stopped.", error);
@@ -584,6 +612,21 @@ internal sealed partial class RaftNode : IRaftNode
         {
             Publish(status);
             LogStatusChanged(_logger, Id, status.Role, status.Term, status.Leader);
+        }
+
+        foreach (var read in result.Reads)
+        {
+            if (_reads.Remove(read.RequestId, out var completion))
+            {
+                if (read.Index is { } index)
+                {
+                    completion.TrySetResult(index);
+                }
+                else
+                {
+                    completion.TrySetException(NotLeader(_machine.Leader));
+                }
+            }
         }
 
         if (result.CommitIndex is { } commit)
@@ -682,7 +725,24 @@ internal sealed partial class RaftNode : IRaftNode
             {
                 request.Completion.TrySetException(Stopped());
             }
+            else if (item is ReadBarrierRequest read)
+            {
+                read.Completion.TrySetException(Stopped());
+            }
         }
+    }
+
+    /// <summary>
+    /// Fails the reads still waiting for their index. Call only once the loop has stopped.
+    /// </summary>
+    private void FailReads()
+    {
+        foreach (var completion in _reads.Values)
+        {
+            completion.TrySetException(Stopped());
+        }
+
+        _reads.Clear();
     }
 
     private Exception Stopped() => Volatile.Read(ref _disposed) != 0
@@ -714,6 +774,8 @@ internal sealed partial class RaftNode : IRaftNode
     private sealed record StatusBox(RaftStatus Status);
 
     private sealed record WriteCompleted(StorageWrite Write, Exception? Error);
+
+    private sealed record ReadBarrierRequest(Guid RequestId, TaskCompletionSource<long> Completion);
 
     private sealed record ProposeRequest(ReadOnlyMemory<byte> Command, TaskCompletionSource<ReadOnlyMemory<byte>> Completion);
 }

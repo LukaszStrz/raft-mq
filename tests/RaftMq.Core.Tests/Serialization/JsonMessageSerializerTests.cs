@@ -95,10 +95,10 @@ public sealed class JsonMessageSerializerTests
             NodeB,
             3,
             "inc",
-            new AppendEntries(6, 2, [new LogEntry(7, 2, LogEntryKind.Command, Timestamp, new byte[] { 1, 2, 3 })], 5));
+            new AppendEntries(6, 2, [new LogEntry(7, 2, LogEntryKind.Command, Timestamp, new byte[] { 1, 2, 3 })], 5) { ReadRound = 4 });
 
         Encoding.UTF8.GetString(Serializer.Serialize(envelope)).Should().Be(
-            $$$"""{"v":"1.0","cluster":"orders","from":"{{{A}}}","to":"{{{B}}}","type":"AppendEntries","term":3,"incarnation":"inc","body":{"prevLogIndex":6,"prevLogTerm":2,"leaderCommit":5,"entries":[{"index":7,"term":2,"kind":"Command","timestamp":"2026-12-09T12:00:00+00:00","payload":"AQID"}]}}""");
+            $$$"""{"v":"1.0","cluster":"orders","from":"{{{A}}}","to":"{{{B}}}","type":"AppendEntries","term":3,"incarnation":"inc","body":{"prevLogIndex":6,"prevLogTerm":2,"leaderCommit":5,"entries":[{"index":7,"term":2,"kind":"Command","timestamp":"2026-12-09T12:00:00+00:00","payload":"AQID"}],"readRound":4}}""");
     }
 
     [Fact]
@@ -255,8 +255,9 @@ public sealed class JsonMessageSerializerTests
                 new LogEntry(12, 3, LogEntryKind.Session, Timestamp.ToOffset(TimeSpan.FromHours(2)), bytes),
                 new LogEntry(13, 4, LogEntryKind.Dissolve, Timestamp, ReadOnlyMemory<byte>.Empty),
             ],
-            9);
-        yield return new AppendEntriesResult(Success: false, MatchIndex: 0, ConflictIndex: 4, ConflictTerm: 2);
+            9)
+        { ReadRound = long.MaxValue };
+        yield return new AppendEntriesResult(Success: false, MatchIndex: 0, ConflictIndex: 4, ConflictTerm: 2) { ReadRound = 3 };
         yield return new InstallSnapshot(100, 7, configuration, 1024, bytes, Done: false);
         yield return new InstallSnapshotResult(100, 2048, Done: true);
         yield return new TimeoutNow();

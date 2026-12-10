@@ -13,7 +13,8 @@ namespace RaftMq.Engine;
 /// <para>
 /// This version implements leader election (Raft paper §5.2 and the election restriction of §5.4.1)
 /// with PreVote and CheckQuorum (dissertation §9.6 and §6.2), and log replication and commit
-/// (§5.3, §5.4.2), over a static configuration.
+/// (§5.3, §5.4.2), and linearizable reads with ReadIndex (dissertation §6.4), over a static
+/// configuration.
 /// </para>
 /// <para>
 /// Following the dissertation (§4.2.1), a node answers RequestVote and AppendEntries without
@@ -139,11 +140,12 @@ internal sealed partial class RaftStateMachine
 
     /// <summary>
     /// Gets when the node next needs a <see cref="Tick"/>: for a leader the next heartbeat or the
-    /// moment it would lose its quorum, whichever comes first; otherwise the election deadline.
+    /// moment it would lose its quorum, whichever comes first; otherwise the election deadline or
+    /// the moment to ask the leader again for a read index, whichever comes first.
     /// </summary>
     public DateTimeOffset NextDeadline => Role == RaftRole.Leader
         ? Min(_heartbeatDue, QuorumDeadline())
-        : _electionDeadline;
+        : Min(_electionDeadline, ForwardedReadDeadline());
 
     private RaftRole FollowerRole => Configuration.IsLearner(Self) ? RaftRole.Learner : RaftRole.Follower;
 
@@ -177,8 +179,12 @@ internal sealed partial class RaftStateMachine
             case LogPersisted persisted:
                 HandleLogPersisted(persisted);
                 break;
+            case ReadRequest read:
+                HandleReadRequest(read, now);
+                break;
         }
 
+        FinishReads(now);
         return TakeResult(before, commitBefore);
     }
 
@@ -248,6 +254,13 @@ internal sealed partial class RaftStateMachine
             case AppendEntriesResult result:
                 RecordFollowerContact(message.From, message.Term, now);
                 HandleAppendEntriesResult(message.From, message.Term, result);
+                RecordReadRoundAck(message.From, message.Term, result);
+                break;
+            case ReadIndex request:
+                HandleReadIndex(message.From, message.Term, request);
+                break;
+            case ReadIndexResult result:
+                HandleReadIndexResult(message.From, result);
                 break;
         }
     }
@@ -327,9 +340,10 @@ internal sealed partial class RaftStateMachine
 
         // Answer every well-formed AppendEntries: the answer is what the leader's CheckQuorum
         // counts. The durability barrier holds a success back until the appended entries are stored.
+        // Echoing the read round confirms this leader's reads started before the request was sent.
         if (AcceptEntries(term, request) is { } result)
         {
-            Send(leader, result);
+            Send(leader, result with { ReadRound = request.ReadRound });
         }
     }
 
@@ -398,10 +412,12 @@ internal sealed partial class RaftStateMachine
             _persistPending = true;
         }
 
-        // A leader has no running election timer; give it a fresh one when it steps down.
+        // A leader has no running election timer; give it a fresh one when it steps down. Its
+        // reads can no longer be confirmed.
         if (Role == RaftRole.Leader)
         {
             ResetElectionDeadline(now);
+            FailLeaderReads();
         }
 
         Role = FollowerRole;
@@ -431,7 +447,7 @@ internal sealed partial class RaftStateMachine
     {
         var status = Status;
         var log = TakeLogWrite();
-        if (!_persistPending && _outbox.Count == 0 && status == before && log is null && CommitIndex == commitBefore)
+        if (!_persistPending && _outbox.Count == 0 && status == before && log is null && CommitIndex == commitBefore && _readResults.Count == 0)
         {
             return StepResult.None;
         }
@@ -445,6 +461,7 @@ internal sealed partial class RaftStateMachine
             messages,
             status == before ? null : status,
             log,
-            CommitIndex == commitBefore ? null : CommitIndex);
+            CommitIndex == commitBefore ? null : CommitIndex,
+            TakeReadResults());
     }
 }

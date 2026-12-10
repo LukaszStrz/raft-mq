@@ -218,6 +218,16 @@ from Ongaro's dissertation (§4). V1 features:
   leader answers `ReadIndex` only after it has committed an entry in its current term (its
   election no-op), so a new leader never hands out a stale commit index. No
   lease reads in V1 (clock assumptions).
+  - **Confirming leadership.** The leader numbers its read rounds. Every `AppendEntries` carries
+    the current round (`readRound`) and the follower echoes it in its `AppendEntriesResult`. A
+    read fixes the commit index and starts the next round, sent at once to every voter as a
+    heartbeat; it is confirmed once a majority of voters, the leader included, has echoed that
+    round or a later one. Answers to requests sent before the read arrived do not count. Reads
+    that arrive in the same engine step share a round.
+  - **Followers and learners** send `ReadIndex` to the leader they know and ask again if no
+    answer comes within `ElectionTimeoutMax`. `ReadBarrierAsync` throws `NotLeaderException` when
+    no leader confirms the read: the node knows no leader, the leader changes, or the leader
+    steps down (a newer term or CheckQuorum) before a majority answers. The caller may retry.
 
 The engine is single-threaded per node (one actor loop over a `Channel<T>` of inputs: inbound
 messages, timer ticks, proposals). Time comes from `TimeProvider` so tests can control it. Three

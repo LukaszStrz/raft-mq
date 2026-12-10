@@ -9,7 +9,8 @@ namespace RaftMq.Tests.Simulation;
 /// <summary>
 /// A deterministic simulation of a static Raft cluster: 3 to 7 nodes over the fault-injecting
 /// InMemory transport, on a <see cref="FakeTimeProvider"/>, with random proposals, message loss,
-/// delay, duplication and reordering, partitions, slow disks, crashes and restarts. The
+/// delay, duplication and reordering, partitions, slow disks, crashes, restarts and read barriers
+/// on random nodes. The
 /// <see cref="InvariantChecker"/> checks the Raft safety properties after every step, and the run
 /// ends by healing everything and checking that the cluster commits again.
 /// </summary>
@@ -33,6 +34,7 @@ internal sealed class Simulation : IDisposable
     private int _crashes;
     private int _partitions;
     private int _proposals;
+    private int _reads;
 
     public Simulation(SimulationOptions options)
     {
@@ -87,7 +89,8 @@ internal sealed class Simulation : IDisposable
 
         Recover();
         return $"seed {Options.Seed}: {Nodes.Count} nodes, {Checker.LeadersElected} terms with a leader, "
-            + $"{Checker.CommittedCount} entries committed of {_proposals} proposed, {_crashes} crashes, {_partitions} partitions";
+            + $"{Checker.CommittedCount} entries committed of {_proposals} proposed, "
+            + $"{Checker.ReadsDone} reads passed and {Checker.ReadsFailed} failed of {_reads}, {_crashes} crashes, {_partitions} partitions";
     }
 
     public TimeSpan DrawDiskLatency() => TimeSpan.FromTicks((long)(_random.NextDouble() * _maxDiskLatency.Ticks));
@@ -151,6 +154,13 @@ internal sealed class Simulation : IDisposable
         if (up.Count > 0 && _random.NextDouble() < 0.2)
         {
             Propose(up[_random.Next(up.Count)]);
+        }
+
+        if (up.Count > 0 && _random.NextDouble() < 0.2)
+        {
+            // Ids come from a counter, so that a seed replays the same run.
+            _reads++;
+            up[_random.Next(up.Count)].Read(new Guid(_reads, 0, 0, new byte[8]), Now);
         }
 
         if (up.Count > 0 && _random.NextDouble() < Options.CrashesPerSecond * Options.Step.TotalSeconds)

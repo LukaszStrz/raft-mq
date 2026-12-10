@@ -95,6 +95,14 @@ internal sealed record Tick : RaftInput
 internal sealed record Propose(LogEntryKind Kind, ReadOnlyMemory<byte> Payload) : RaftInput;
 
 /// <summary>
+/// A read barrier on this node: the leader confirms its leadership with a quorum and fixes a read
+/// index; a follower or learner asks the leader for one. The outcome comes back in
+/// <see cref="StepResult.Reads"/>, in this step or a later one.
+/// </summary>
+/// <param name="RequestId">The read's id, unique on this node.</param>
+internal sealed record ReadRequest(Guid RequestId) : RaftInput;
+
+/// <summary>
 /// The node's log is durable up to <paramref name="Index"/>, whose entry has <paramref name="Term"/>.
 /// The node loop sends it after each storage write of <see cref="StepResult.Log"/>. A leader counts
 /// its own log toward the commit quorum only up to this index.

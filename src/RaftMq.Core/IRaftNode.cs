@@ -65,6 +65,29 @@ public interface IRaftNode : IAsyncDisposable
     Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Waits until this node's state machine reflects every command committed before the call, so
+    /// that a read of the local state after it is linearizable. Works on the leader, followers and
+    /// learners.
+    /// </summary>
+    /// <remarks>
+    /// This is the ReadIndex scheme: the leader takes its commit index once it has committed an
+    /// entry of its current term, confirms that it still leads with a round of heartbeats answered
+    /// by a majority of voters, and the node then waits until it has applied up to that index. A
+    /// follower or learner asks the leader for the index. No clocks are involved. Commands applied
+    /// after the barrier may also be visible to the read.
+    /// </remarks>
+    /// <param name="cancellationToken">Stops waiting.</param>
+    /// <returns>A task that completes once the local state is current.</returns>
+    /// <exception cref="NotLeaderException">
+    /// No leader confirmed the read: this node is a follower with no known leader, or the leader
+    /// changed or lost its majority. Try again later, or on the leader the exception names.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="ObjectDisposedException">The node is disposed.</exception>
+    /// <exception cref="InvalidOperationException">The node stopped after a failure.</exception>
+    Task ReadBarrierAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Gets a snapshot of the node's state for health checks and dashboards.
     /// </summary>
     /// <returns>The node's status. Its values are read one by one and may be slightly out of step.</returns>

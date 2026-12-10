@@ -14,6 +14,7 @@ internal sealed class InvariantChecker(Simulation simulation)
     public const string LeaderCompleteness = "Leader completeness";
     public const string StateMachineSafety = "State machine safety";
     public const string CommittedNeverLost = "Committed entries never lost";
+    public const string LinearizableReads = "Linearizable reads";
     public const string Liveness = "Liveness";
 
     private readonly Dictionary<long, NodeId> _leaders = [];
@@ -23,7 +24,15 @@ internal sealed class InvariantChecker(Simulation simulation)
     private readonly Dictionary<long, (long Term, long SeenInTerm)> _committed = [];
     private readonly Dictionary<long, long> _applied = [];
 
+    // Read id -> the highest index committed anywhere when the read started.
+    private readonly Dictionary<Guid, long> _reads = [];
+    private long _highestCommitted;
+
     public int LeadersElected => _leaders.Count;
+
+    public int ReadsDone { get; private set; }
+
+    public int ReadsFailed { get; private set; }
 
     public int CommittedCount => _committed.Count;
 
@@ -113,6 +122,7 @@ internal sealed class InvariantChecker(Simulation simulation)
             }
 
             _committed.Add(index, (entryTerm, term));
+            _highestCommitted = Math.Max(_highestCommitted, index);
             CheckStoredByMajority(index, entryTerm, $"{node.Id} saw it committed");
         }
     }
@@ -153,6 +163,36 @@ internal sealed class InvariantChecker(Simulation simulation)
         {
             simulation.Fail(StateMachineSafety, $"{node.Id} applied {entry}, which is not the committed entry at {index}.");
         }
+    }
+
+    /// <summary>
+    /// A read starts: every entry committed by now, on any node, must be visible to it.
+    /// </summary>
+    public void OnReadStarted(SimNode node, Guid id) => _reads.Add(id, _highestCommitted);
+
+    /// <summary>
+    /// Linearizable reads (dissertation §6.4): once a read barrier passes, the node has applied
+    /// every entry that was committed when the read started.
+    /// </summary>
+    public void OnReadDone(SimNode node, Guid id)
+    {
+        _reads.Remove(id, out var required);
+        ReadsDone++;
+        if (node.AppliedIndex < required)
+        {
+            simulation.Fail(
+                LinearizableReads,
+                $"{node.Id} passed a read barrier with entries applied up to {node.AppliedIndex}, but entry {required} was committed before the read started.");
+        }
+    }
+
+    /// <summary>
+    /// A read failed because no leader confirmed it, which a caller may retry.
+    /// </summary>
+    public void OnReadFailed(Guid id)
+    {
+        _reads.Remove(id);
+        ReadsFailed++;
     }
 
     private void CheckStoredByMajority(long index, long term, string when)

@@ -30,6 +30,13 @@ public sealed record AppendEntries(
         init => entries = Normalize(value);
     }
 
+    /// <summary>
+    /// Gets the leader's read round when it sent this request: the follower echoes it in its
+    /// <see cref="AppendEntriesResult.ReadRound"/>. A leader confirms a read index once a majority
+    /// of voters echoed a round it started after the read arrived. 0 when no read was ever started.
+    /// </summary>
+    public long ReadRound { get; init; }
+
     /// <inheritdoc/>
     public override MessageType Type => MessageType.AppendEntries;
 
@@ -52,6 +59,12 @@ public sealed record AppendEntries(
 /// <param name="ConflictTerm">On failure, the term of the conflicting entry, or 0 if the receiver's log is too short.</param>
 public sealed record AppendEntriesResult(bool Success, long MatchIndex, long ConflictIndex, long ConflictTerm) : MessageBody
 {
+    /// <summary>
+    /// Gets the <see cref="AppendEntries.ReadRound"/> of the request this answers, or 0 when it
+    /// answers a request of an older term.
+    /// </summary>
+    public long ReadRound { get; init; }
+
     /// <inheritdoc/>
     public override MessageType Type => MessageType.AppendEntriesResult;
 }
