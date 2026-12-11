@@ -124,6 +124,7 @@ the host's `ILoggerFactory`.
 
 `UseTransport(provider => ...)` takes a factory for any `ITransport`. The host calls it for every
 node it starts, and the node disposes the transport when it stops.
+[Writing a transport plugin](plugin-authoring.md) explains how to build one.
 
 ## Storage
 
