@@ -70,15 +70,20 @@ internal sealed partial class RaftNode
         _discoveryHeld = false;
 
         if (Interlocked.Exchange(ref _announcePending, 0) == 1
-            && !await BroadcastAsync(new Announce(LibraryVersion, _startedAt, _metadata, []), ct).ConfigureAwait(false))
+            && !await BroadcastAsync(new Announce(LibraryVersion, _startedAt, _metadata, Proposal), ct).ConfigureAwait(false))
         {
             // A heartbeat carries no metadata, so only another Announce repairs this one.
             Volatile.Write(ref _announcePending, 1);
         }
 
-        var heartbeat = new Heartbeat(_machine.Role == RaftRole.Leader, [], [], []);
+        var heartbeat = new Heartbeat(_machine.Role == RaftRole.Leader, Proposal, _lockedSet, _incarnationSet);
         await BroadcastAsync(heartbeat, ct).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Gets the bootstrap set the node proposes, empty once it has a configuration.
+    /// </summary>
+    private ImmutableSortedSet<NodeId> Proposal => _handshake?.Proposal ?? [];
 
     /// <summary>
     /// Sends the discovery round a storage write held, once that write is complete.

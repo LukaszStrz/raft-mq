@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading.Channels;
 using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
@@ -71,7 +69,7 @@ internal sealed partial class RaftNode : IRaftNode
     internal const int InboundCapacity = 4096;
 
     private readonly string _clusterName;
-    private readonly string _incarnation;
+    private string _incarnation;
     private readonly RaftStateMachine _machine;
     private readonly ITransport _transport;
     private readonly IRaftStorage _storage;
@@ -119,10 +117,12 @@ internal sealed partial class RaftNode : IRaftNode
     private long _lastTermAndVoteWrite;
     private long _lastLogWrite;
 
-    private RaftNode(RaftNodeSettings settings, RaftStateMachine machine, string incarnation, ClientSessions sessions)
+    private RaftNode(RaftNodeSettings settings, RaftStateMachine machine, PersistedConfiguration? configuration, RaftStorageState state, ClientSessions sessions)
     {
         _clusterName = settings.ClusterName;
-        _incarnation = incarnation;
+        _incarnation = configuration?.Incarnation ?? string.Empty;
+        _incarnationSet = configuration?.Configuration.Voters ?? [];
+        _lockedSet = state.BootstrapLock ?? [];
         _machine = machine;
         _transport = settings.Transport;
         _storage = settings.Storage;
@@ -174,6 +174,17 @@ internal sealed partial class RaftNode : IRaftNode
         _discoveryTimer = _time.CreateTimer(static state => ((RaftNode)state!).Enqueue(DiscoveryTick.Instance), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _startedAt = _time.GetUtcNow();
         _metadata = settings.Metadata;
+        if (configuration is null && settings.Bootstrap is BootstrapMode.ExpectInitialMembersMode expect)
+        {
+            _handshake = new BootstrapHandshake(
+                machine.Self,
+                expect.Count,
+                state.BootstrapLock,
+                settings.Timing.BootstrapPeerExpiry,
+                settings.Timing.BootstrapTimeout,
+                _startedAt);
+            _bootstrapping = 1;
+        }
     }
 
     /// <inheritdoc/>
@@ -437,15 +448,11 @@ internal sealed partial class RaftNode : IRaftNode
     }
 
     /// <summary>
-    /// The cluster incarnation of a configuration formed without the bootstrap handshake: a hash
-    /// of its voters, so that every node given the same voters computes the same value.
+    /// The cluster incarnation of a first configuration: a hash of its voters, so that every node
+    /// given the same voters computes the same value.
     /// </summary>
-    internal static string IncarnationOf(ClusterConfiguration configuration)
-    {
-        var text = string.Join(',', configuration.Voters);
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(text));
-        return Convert.ToHexStringLower(hash.AsSpan(0, 16));
-    }
+    internal static string IncarnationOf(ClusterConfiguration configuration) =>
+        BootstrapHandshake.IncarnationOf(configuration.Voters);
 
     private static async Task<RaftNode> CreateAsync(RaftNodeSettings settings, CancellationToken ct)
     {
@@ -453,19 +460,16 @@ internal sealed partial class RaftNode : IRaftNode
         var state = await storage.LoadAsync(ct).ConfigureAwait(false);
         var self = ChooseId(settings, state);
 
-        ClusterConfiguration configuration;
-        string incarnation;
-        if (state.Configuration is { } stored)
+        // Without a stored configuration, a node bootstrapping with the handshake starts with none:
+        // it discovers until it commits or joins one.
+        var persisted = state.Configuration;
+        if (persisted is null && (settings.StaticConfiguration ?? Bootstrap(settings.Bootstrap, self)) is { } formed)
         {
-            configuration = stored.Configuration;
-            incarnation = stored.Incarnation;
+            persisted = new PersistedConfiguration(IncarnationOf(formed), formed);
+            await storage.SaveConfigurationAsync(persisted, ct).ConfigureAwait(false);
         }
-        else
-        {
-            configuration = settings.StaticConfiguration ?? Bootstrap(settings.Bootstrap, self);
-            incarnation = IncarnationOf(configuration);
-            await storage.SaveConfigurationAsync(new PersistedConfiguration(incarnation, configuration), ct).ConfigureAwait(false);
-        }
+
+        var configuration = persisted?.Configuration ?? ClusterConfiguration.Empty;
 
         var log = new List<LogEntry>();
         for (var next = state.FirstLogIndex; next <= state.LastLogIndex;)
@@ -503,7 +507,7 @@ internal sealed partial class RaftNode : IRaftNode
             state,
             log,
             settings.TimeProvider.GetUtcNow());
-        return new RaftNode(settings, machine, incarnation, sessions);
+        return new RaftNode(settings, machine, persisted, state, sessions);
     }
 
     private static NodeId ChooseId(RaftNodeSettings settings, RaftStorageState state)
@@ -518,7 +522,8 @@ internal sealed partial class RaftNode : IRaftNode
             throw new InvalidOperationException("A static configuration needs the node's id.");
         }
 
-        if (state.CurrentTerm > 0 || state.LastLogIndex > 0 || state.Configuration is not null || state.Snapshot is not null)
+        if (state.CurrentTerm > 0 || state.LastLogIndex > 0 || state.Configuration is not null || state.Snapshot is not null
+            || state.BootstrapLock is not null)
         {
             throw new InvalidOperationException("The storage holds the state of an earlier node. Set that node's id with WithNodeId.");
         }
@@ -526,15 +531,16 @@ internal sealed partial class RaftNode : IRaftNode
         return NodeId.New();
     }
 
-    private static ClusterConfiguration Bootstrap(BootstrapMode? mode, NodeId self)
+    /// <summary>
+    /// Gets the first configuration a bootstrap mode forms at once, or <see langword="null"/> for
+    /// the handshake, which forms it later.
+    /// </summary>
+    private static ClusterConfiguration? Bootstrap(BootstrapMode? mode, NodeId self) => mode switch
     {
-        if (ReferenceEquals(mode, BootstrapMode.Single))
-        {
-            return new ClusterConfiguration([self], [], []);
-        }
-
-        throw new InvalidOperationException($"Bootstrap mode {mode?.ToString() ?? "(none)"} is not supported.");
-    }
+        BootstrapMode.ExpectInitialMembersMode => null,
+        _ when ReferenceEquals(mode, BootstrapMode.Single) => new ClusterConfiguration([self], [], []),
+        _ => throw new InvalidOperationException($"Bootstrap mode {mode?.ToString() ?? "(none)"} is not supported."),
+    };
 
     private static NotLeaderException NotLeader(NodeId? leader) =>
         leader is { } known ? new NotLeaderException(known) : new NotLeaderException();
@@ -595,14 +601,26 @@ internal sealed partial class RaftNode : IRaftNode
             return default;
         }
 
-        if (envelope.Body is Announce or Heartbeat)
+        if (envelope.Body is Announce or Heartbeat or BootstrapLock)
         {
             if (envelope.IsBroadcast)
             {
-                ObserveDiscovery(envelope);
-                AnswerIfTombstoned(envelope);
+                if (envelope.Body is not BootstrapLock)
+                {
+                    ObserveDiscovery(envelope);
+                    AnswerIfTombstoned(envelope);
+                }
+
+                ObserveBootstrap(envelope);
             }
 
+            return default;
+        }
+
+        // Raft messages count only within the node's own incarnation, and not at all while it discovers.
+        var incarnation = Volatile.Read(ref _incarnation);
+        if (incarnation.Length == 0 || envelope.Incarnation != incarnation)
+        {
             return default;
         }
 
@@ -651,10 +669,10 @@ internal sealed partial class RaftNode : IRaftNode
         try
         {
             ScheduleTick();
-            while (!_machine.IsRemoved && await reader.WaitToReadAsync(ct).ConfigureAwait(false))
+            while (!MustWipe && await reader.WaitToReadAsync(ct).ConfigureAwait(false))
             {
                 Volatile.Write(ref _busy, 1);
-                while (!_machine.IsRemoved && reader.TryRead(out var item))
+                while (!MustWipe && reader.TryRead(out var item))
                 {
                     Interlocked.Decrement(ref _pendingEvents);
                     await HandleAsync(item, ct).ConfigureAwait(false);
@@ -664,7 +682,7 @@ internal sealed partial class RaftNode : IRaftNode
                 Volatile.Write(ref _busy, 0);
             }
 
-            if (_machine.IsRemoved)
+            if (MustWipe)
             {
                 await StopRemovedAsync().ConfigureAwait(false);
             }
@@ -700,6 +718,10 @@ internal sealed partial class RaftNode : IRaftNode
                 Interlocked.Decrement(ref _queuedMessages);
                 await StepAsync(message, ct).ConfigureAwait(false);
                 break;
+            case BootstrapMessage message:
+                Interlocked.Decrement(ref _queuedMessages);
+                OnBootstrapMessage(message.Envelope);
+                break;
             case RaftInput input:
                 await StepAsync(input, ct).ConfigureAwait(false);
                 break;
@@ -711,6 +733,7 @@ internal sealed partial class RaftNode : IRaftNode
                 await StepAsync(new ReadRequest(request.RequestId), ct).ConfigureAwait(false);
                 break;
             case DiscoveryTick:
+                TickBootstrap();
                 await BroadcastDiscoveryAsync(ct).ConfigureAwait(false);
                 break;
             case TransferRequest request:
@@ -737,6 +760,7 @@ internal sealed partial class RaftNode : IRaftNode
                 TrackDurableLog(write);
                 await SendReleasedAsync(ct).ConfigureAwait(false);
                 await SendHeldDiscoveryAsync(ct).ConfigureAwait(false);
+                await OnBootstrapWriteCompletedAsync(write, ct).ConfigureAwait(false);
                 if (write.Log is { Entries: [.., var last] })
                 {
                     await StepAsync(new LogPersisted(last.Index, last.Term), ct).ConfigureAwait(false);
@@ -1151,12 +1175,12 @@ internal sealed partial class RaftNode : IRaftNode
     private Exception Stopped() => Volatile.Read(ref _disposed) != 0
         ? new ObjectDisposedException(nameof(RaftNode))
         : Volatile.Read(ref _removed) != 0
-            ? new InvalidOperationException(RemovedMessage)
+            ? new InvalidOperationException(_abandoned ? AbandonedMessage : RemovedMessage)
             : new InvalidOperationException("The node stopped after a failure.");
 
     private void ScheduleTick()
     {
-        if (_machine.IsRemoved)
+        if (MustWipe)
         {
             return;
         }

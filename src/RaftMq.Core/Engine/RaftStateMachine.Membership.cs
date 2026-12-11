@@ -100,6 +100,25 @@ internal sealed partial class RaftStateMachine
     }
 
     /// <summary>
+    /// Sets the first configuration of a node that discovered with none: it becomes the base its
+    /// log starts from, and the election timeout starts again from now.
+    /// </summary>
+    private void HandleInitializeConfiguration(InitializeConfiguration initialize, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(initialize.Configuration);
+        if (!_baseConfiguration.Equals(ClusterConfiguration.Empty) || _configurationEntries.Count > 0
+            || _log.LastIndex > 0 || _snapshot is not null)
+        {
+            throw new InvalidOperationException("The node already has a configuration.");
+        }
+
+        _baseConfiguration = initialize.Configuration;
+        SetConfiguration(initialize.Configuration);
+        Role = FollowerRole;
+        ResetElectionDeadline(now);
+    }
+
+    /// <summary>
     /// Records an entry just appended to the log: a configuration entry takes effect at once.
     /// </summary>
     private void OnEntryAppended(LogEntry entry)

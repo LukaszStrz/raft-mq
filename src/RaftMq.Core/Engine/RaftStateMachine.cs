@@ -204,6 +204,9 @@ internal sealed partial class RaftStateMachine
             case ChangeMembership change:
                 HandleChangeMembership(change, now);
                 break;
+            case InitializeConfiguration initialize:
+                HandleInitializeConfiguration(initialize, now);
+                break;
         }
 
         StepDownIfRemoved(now);

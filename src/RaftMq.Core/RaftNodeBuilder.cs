@@ -25,6 +25,11 @@ namespace RaftMq;
 /// acknowledged. Leave <see cref="WithNodeId"/> unset with such storage, so the node gets a new id
 /// on every start, unless the storage outlives the node (as in tests).
 /// </para>
+/// <para>
+/// A node that was removed from the cluster, or that locked a bootstrap set which did not form a
+/// cluster in time, wipes its storage and stops. Its id must never be used again: start the next
+/// node with a new one.
+/// </para>
 /// </remarks>
 public sealed class RaftNodeBuilder
 {
@@ -75,7 +80,8 @@ public sealed class RaftNodeBuilder
     }
 
     /// <summary>
-    /// Sets how the node forms the cluster's first configuration when its storage holds none.
+    /// Sets how the node forms the cluster's first configuration when its storage holds none. The
+    /// default is <see cref="BootstrapMode.ExpectInitialMembers(int)"/> with 3 members.
     /// </summary>
     /// <param name="mode">The bootstrap mode.</param>
     /// <returns>This builder.</returns>
@@ -200,7 +206,7 @@ public sealed class RaftNodeBuilder
     /// <param name="cancellationToken">Cancels the start.</param>
     /// <returns>The running node.</returns>
     /// <exception cref="InvalidOperationException">
-    /// No transport, state machine or bootstrap mode is set, this builder already started a node, or the storage
+    /// No transport or state machine is set, this builder already started a node, or the storage
     /// holds a node's state but no node id is set.
     /// </exception>
     public async Task<IRaftNode> StartAsync(CancellationToken cancellationToken = default)
@@ -220,16 +226,11 @@ public sealed class RaftNodeBuilder
             throw new InvalidOperationException("No state machine is set. Call UseStateMachine first.");
         }
 
-        if (_bootstrap is null && _staticConfiguration is null)
-        {
-            throw new InvalidOperationException("No bootstrap mode is set. Call WithBootstrap first.");
-        }
-
         _started = true;
         var settings = new RaftNodeSettings(
             _clusterName,
             _nodeId,
-            _bootstrap,
+            _bootstrap ?? BootstrapMode.ExpectInitialMembers(3),
             _staticConfiguration,
             _transport,
             _storage ?? new InMemoryStorage(),
@@ -246,8 +247,8 @@ public sealed class RaftNodeBuilder
     }
 
     /// <summary>
-    /// Test hook: forms the cluster from a fixed configuration instead of a bootstrap mode. Tests
-    /// use it until the bootstrap handshake exists, and to run static clusters after that.
+    /// Test hook: forms the cluster from a fixed configuration instead of a bootstrap mode, to run
+    /// static clusters. Only tests use it.
     /// </summary>
     internal RaftNodeBuilder WithStaticConfiguration(ClusterConfiguration configuration)
     {

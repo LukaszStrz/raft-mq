@@ -129,6 +129,14 @@ internal sealed record TransferLeadership(NodeId? Target) : RaftInput;
 internal sealed record CompactLog(SnapshotMetadata Snapshot) : RaftInput;
 
 /// <summary>
+/// The node formed or joined a cluster after discovering with no configuration: the configuration
+/// becomes the base its log starts from. The node steps it once the configuration is stored, and
+/// only while the machine has no configuration, log or snapshot.
+/// </summary>
+/// <param name="Configuration">The cluster's first configuration.</param>
+internal sealed record InitializeConfiguration(ClusterConfiguration Configuration) : RaftInput;
+
+/// <summary>
 /// A request to the leader to change the membership by one server (dissertation §4.1). The caller
 /// reads <see cref="RaftStateMachine.LastMembershipOutcome"/> right after the step, and waits for
 /// <see cref="RaftStateMachine.CommittedConfiguration"/> to show the change.

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Threading.Channels;
 using RaftMq.Storage;
 
@@ -11,7 +12,15 @@ namespace RaftMq.Engine;
 /// <param name="TermAndVote">The term and vote to store, or <see langword="null"/>.</param>
 /// <param name="Log">The log change to store, or <see langword="null"/>.</param>
 /// <param name="Snapshot">A snapshot received from the leader, stored before <paramref name="Log"/>, or <see langword="null"/>.</param>
-internal sealed record StorageWrite(long Sequence, TermAndVote? TermAndVote, LogWrite? Log, SnapshotInstall? Snapshot = null);
+/// <param name="BootstrapLock">The bootstrap set the node locks, or <see langword="null"/>.</param>
+/// <param name="Configuration">The first configuration the node committed or joined, with its incarnation, or <see langword="null"/>.</param>
+internal sealed record StorageWrite(
+    long Sequence,
+    TermAndVote? TermAndVote,
+    LogWrite? Log,
+    SnapshotInstall? Snapshot = null,
+    ImmutableSortedSet<NodeId>? BootstrapLock = null,
+    PersistedConfiguration? Configuration = null);
 
 /// <summary>
 /// Writes to <see cref="IRaftStorage"/> off the node loop, one write at a time and in order, so
@@ -106,6 +115,16 @@ internal sealed class StorageWriter : IAsyncDisposable
 
     private async ValueTask WriteAsync(StorageWrite write, CancellationToken ct)
     {
+        if (write.BootstrapLock is { } locked)
+        {
+            await _storage.SaveBootstrapLockAsync(locked, ct).ConfigureAwait(false);
+        }
+
+        if (write.Configuration is { } configuration)
+        {
+            await _storage.SaveConfigurationAsync(configuration, ct).ConfigureAwait(false);
+        }
+
         // Term and vote first: a log write in the same step may hold entries of the new term.
         if (write.TermAndVote is { } termAndVote)
         {

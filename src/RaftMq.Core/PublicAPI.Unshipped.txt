@@ -740,3 +740,4 @@ RaftMq.MembershipChangedEventArgs.Configuration.get -> RaftMq.ClusterConfigurati
 RaftMq.MembershipChangedEventArgs.MembershipChangedEventArgs(RaftMq.ClusterConfiguration! previousConfiguration, RaftMq.ClusterConfiguration! configuration, long term) -> void
 RaftMq.MembershipChangedEventArgs.PreviousConfiguration.get -> RaftMq.ClusterConfiguration!
 RaftMq.MembershipChangedEventArgs.Term.get -> long
+static RaftMq.BootstrapMode.ExpectInitialMembers(int count) -> RaftMq.BootstrapMode!

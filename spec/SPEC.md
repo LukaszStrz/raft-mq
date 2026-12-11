@@ -507,30 +507,38 @@ each elect a leader in the same term. Strategies, chosen by `BootstrapMode`:
 `ExpectInitialMembers(n)` is a two-phase handshake on the control channel:
 
 1. **Propose.** While discovering, each node includes its *proposed set* in every `Announce` and
-   `Heartbeat`: the `n` lowest NodeIds it has seen (itself included), or nothing until it has seen
-   `n`. The proposal may change as more announcers appear.
-2. **Lock.** A node that is a member of its proposed set `S`, and has received a `Heartbeat` from
-   **every** member of `S` proposing exactly `S`, **locks** `S`: it broadcasts `BootstrapLock(S)`
-   and persists the lock. A node locks **at most one set, ever**; after locking it stops changing
-   its proposal and repeats `BootstrapLock(S)` in every heartbeat, since a single lock message may
-   be lost.
-   **Prefer locked sets:** a node that has not locked yet and sees `BootstrapLock(S)` from a member
-   of a set it belongs to keeps proposing `S`, even if a lower NodeId appears later. If it has
-   seen locks for several such sets, it proposes the one whose sorted NodeIds are lowest
-   (lexicographic order), so every node breaks the tie the same way.
-3. **Commit.** A node commits `S` as its initial configuration only after receiving
-   `BootstrapLock(S)` from every member of `S`. From then on `S` never changes except through
-   the Raft log. Its `incarnation` is the hash of `S`. A node locked on `S` that sees a leader
-   heartbeat with incarnation `hash(S)` also commits `S` right away: a leader with that
-   incarnation proves every member locked `S`, even if this node lost some of their lock messages.
+   `Heartbeat`: the `n` lowest NodeIds among itself and the discovering nodes (empty incarnation)
+   it has heard within the last 5 discovery heartbeat intervals, or nothing until it has seen `n`.
+   The proposal may change as announcers appear or fall silent; a node that stopped (or abandoned
+   its identity, step 4) drops out of the others' proposals once it falls silent.
+2. **Lock.** A node that is a member of its proposed set `S`, and whose latest `Announce` or
+   `Heartbeat` from **every** other member of `S` (heard within the same window) proposes exactly
+   `S`, **locks** `S`: it persists the lock and then broadcasts `BootstrapLock(S)`. A node locks
+   **at most one set, ever**; after locking it stops changing its proposal and repeats `S` as its
+   `lockedSet` in every heartbeat (even after it commits), since a single lock message may be lost.
+   **Prefer locked sets:** a node that has not locked yet and sees `BootstrapLock(S)` (or a
+   heartbeat's `lockedSet`) from a member of a set it belongs to keeps proposing `S` while it
+   still hears that member, even if a lower NodeId appears later. If it has seen locks for several
+   such sets, it proposes the one whose sorted NodeIds are lowest (lexicographic order), so every
+   node breaks the tie the same way.
+3. **Commit.** A node commits `S` as its initial configuration only after its own lock is stored
+   and it has received `BootstrapLock(S)` (or a heartbeat locking `S`) from every other member of
+   `S`. It stores `S` and its incarnation before it handles any Raft message. From then on `S`
+   never changes except through the Raft log. Its `incarnation` is the hash of `S`. A node locked
+   on `S` that sees a leader heartbeat with incarnation `hash(S)` also commits `S` right away: a
+   leader with that incarnation proves every member locked `S`, even if this node lost some of
+   their lock messages.
 4. **Abandon the identity, never the lock.** A node that has not committed within
-   `BootstrapTimeout` (default 30 s) wipes its storage, takes a new NodeId and starts discovery
-   again. This is always safe: the old id behaves exactly like a crashed node and never votes
-   again. Simply unlocking would not be safe, because other members may already have received the
-   lock and committed `S`. If they did, the cluster runs with that member missing. With the
-   defaults (n = 3, `MinVoters` = 3) the dead id is not demoted until a replacement voter has been
-   promoted, which in practice is the abandoning node coming back under its new id; the cluster
-   never shrinks to 2 voters.
+   `BootstrapTimeout` (default 30 s) **of locking** (or of starting, if it starts with a stored
+   lock) wipes its storage and stops, like a removed node: its calls fail with an error saying the
+   bootstrap timed out, and the hosted service (or the application) starts a new node with a new
+   NodeId, which starts discovery again. A node that has not locked has promised nothing, so it
+   waits as long as it takes: nodes may be started minutes apart. Abandoning is always safe: the
+   old id behaves exactly like a crashed node and never votes again. Simply unlocking would not be
+   safe, because other members may already have received the lock and committed `S`. If they did,
+   the cluster runs with that member missing. With the defaults (n = 3, `MinVoters` = 3) the dead
+   id is not demoted until a replacement voter has been promoted, which in practice is the
+   abandoning node coming back under its new id; the cluster never shrinks to 2 voters.
 
 Two different sets can never both commit with a shared member, because that member would have to
 lock both. Every Raft message carries the incarnation, and nodes drop Raft messages from another
@@ -563,9 +571,14 @@ that has applied one knows that entry is committed and comes before any later `D
 leaving a data-holding cluster short of a voter.
 
 Nodes that are not members of a committed set wait for a leader and join as learners. Any node
-with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that sees
-heartbeats from an existing leader always joins instead of bootstrapping, and adopts that leader's
-incarnation. The simulation suite covers concurrent starts of `n`, `n + 1` and `2n` nodes under
+with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that has not
+locked and sees a heartbeat from an existing leader (whose `incarnationSet` hashes to its
+incarnation and does not hold the node) joins instead of bootstrapping: it stores that set as its
+initial configuration with the leader's incarnation, as the members did, so it follows the
+leader's log from the start, and it accepts Raft messages of that incarnation from then on. A
+node that has locked a set never joins another incarnation; it commits its set or abandons its
+identity. Until a node commits or joins, its incarnation is empty and it drops every Raft
+message. The simulation suite covers concurrent starts of `n`, `n + 1` and `2n` nodes under
 message loss, reordering and crashes during bootstrap. It checks that no two committed sets share
 a node, that every disjoint split is detected and reported, and that concurrent starts
 **eventually** commit a configuration (liveness). A further case rejects `Dissolve` and then
@@ -580,6 +593,7 @@ Defaults, all configurable, chosen for a broker hop of ~1–10 ms:
 | `HeartbeatInterval` (leader → followers) | 150 ms |
 | `ElectionTimeout` (randomized range) | 1000–2000 ms |
 | `DiscoveryHeartbeatInterval` | 1 s |
+| `BootstrapTimeout` (from locking a bootstrap set to committing it) | 30 s |
 | `StaleNodeTimeout` | 30 s |
 | `ClientSessionTimeout` (idle time, in cluster time, before a client session expires) | 1 h |
 | `ProposalRetryWindow` (how long after an unknown outcome a retry with the same id is safe; must be shorter than `ClientSessionTimeout`) | 1 min |
