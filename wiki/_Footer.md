@@ -1,0 +1,1 @@
+This wiki is generated from the [`wiki/` folder](https://github.com/LukaszStrz/raft-mq/tree/main/wiki) of the repository: edits made here are overwritten. To suggest a change, open a pull request or an [issue](https://github.com/LukaszStrz/raft-mq/issues/new/choose).

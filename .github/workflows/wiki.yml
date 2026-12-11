@@ -1,0 +1,66 @@
+name: Wiki
+
+# Publishes the wiki/ folder to the GitHub wiki (https://github.com/LukaszStrz/raft-mq/wiki).
+#
+# The wiki is its own git repository (raft-mq.wiki.git). Its pages are kept in wiki/ on main so
+# they are reviewed in pull requests like any other change, and this workflow mirrors them on
+# every push to main that touches wiki/. Edits made in the wiki's web UI are overwritten.
+#
+# - wiki/<Page-name>.md becomes the page "Page name"; _Sidebar.md and _Footer.md are the wiki's
+#   sidebar and footer. Link pages by name without .md, e.g. [FAQ](FAQ-and-glossary).
+# - Images live in wiki/images/ and are linked by their raw.githubusercontent.com URL on main.
+# - GitHub creates the wiki repository only when its first page is saved in the web UI, so that
+#   must be done once before the first run.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'wiki/**'
+      - '.github/workflows/wiki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write # pushing to the wiki repository needs write access to the repository
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish wiki
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Mirror wiki/ to the wiki repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          host="${SERVER#https://}"
+          remote="https://x-access-token:${GH_TOKEN}@${host}/${REPOSITORY}.wiki.git"
+          if ! git clone --depth 1 "$remote" "$RUNNER_TEMP/wiki"; then
+            echo "::error::Could not clone ${REPOSITORY}.wiki.git. Create the first wiki page in the web UI once, then re-run this workflow."
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/wiki"
+          # Replace everything with the folder's content, so renamed or deleted pages go away too.
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -R "$GITHUB_WORKSPACE/wiki/." .
+          git add --all
+          if git diff --cached --quiet; then
+            echo "The wiki is up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet -m "Publish wiki from ${REPOSITORY}@${SHA}"
+          git push origin HEAD
