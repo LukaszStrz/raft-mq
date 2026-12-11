@@ -21,16 +21,18 @@ public sealed class RaftMqOptions
     public string ClusterName { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets the node's id. Set it, for example with <see cref="NodeId.FromEnvironmentOrNew()"/>,
-    /// when the storage outlives the process (<see cref="Storage.FileStorage"/>), so that the node
-    /// recognizes its own state on the next start. Leave it <see langword="null"/> to use a new id
-    /// on every start, which is right for storage that does not persist, such as
-    /// <see cref="Storage.InMemoryStorage"/>.
+    /// Gets or sets the node's id. Leave it <see langword="null"/> to use a new id on every start,
+    /// which is right for storage that does not persist, such as <see cref="Storage.InMemoryStorage"/>.
+    /// With <c>UseFileStorage</c> the host stores the id in the storage directory, so this is
+    /// optional there and only names the node on its first start. Set it, for example with
+    /// <see cref="NodeId.FromEnvironmentOrNew()"/>, for other storage that outlives the process, so
+    /// that the node recognizes its own state on the next start.
     /// </summary>
     /// <remarks>
     /// When the node gives up its identity (it is removed from the cluster, its bootstrap timed
     /// out, or its cluster dissolved), the host starts a new node with a new id, whatever this
-    /// property holds.
+    /// property holds. Only <c>UseFileStorage</c> remembers that new id across a restart; with other
+    /// storage that outlives the process, the application must keep it.
     /// </remarks>
     public NodeId? NodeId { get; set; }
 
@@ -55,11 +57,19 @@ public sealed class RaftMqOptions
 
     /// <summary>
     /// Gets or sets whether the node leaves the cluster gracefully
-    /// (<see cref="IRaftNode.LeaveAsync"/>) when the host stops. The default is
-    /// <see langword="true"/>. With it off the node just stops, as if the process had crashed, and
-    /// stays a member: it resumes on the next start with the same id and storage.
+    /// (<see cref="IRaftNode.LeaveAsync"/>) when the host stops. With it off the node just stops, as
+    /// if the process had crashed, and stays a member: it resumes on the next start with the same
+    /// id and storage.
     /// </summary>
-    public bool LeaveOnShutdown { get; set; } = true;
+    /// <remarks>
+    /// The default, <see langword="null"/>, chooses by the storage: a node whose storage outlives
+    /// the process (<see cref="Storage.IRaftStorage.IsDurable"/>, such as
+    /// <see cref="Storage.FileStorage"/>) stays a member, so that it resumes after a restart; a node
+    /// whose storage does not (<see cref="Storage.InMemoryStorage"/>) leaves, since it comes back
+    /// as a new node anyway. A node that is the cluster's only voter never leaves, whatever this
+    /// says: there is no one to hand the cluster to.
+    /// </remarks>
+    public bool? LeaveOnShutdown { get; set; }
 
     /// <summary>
     /// Gets the key/values the node announces on the control channel, such as its host or zone.

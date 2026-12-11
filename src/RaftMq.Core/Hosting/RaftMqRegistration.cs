@@ -20,4 +20,11 @@ internal sealed class RaftMqRegistration : IRaftMqBuilder
     public Func<IServiceProvider, IRaftStorage> StorageFactory { get; set; } = static _ => new InMemoryStorage();
 
     public Func<IServiceProvider, IStateMachine>? StateMachineFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets the file in which the host keeps the node's id (<see cref="NodeIdFile"/>), or
+    /// <see langword="null"/> if the storage keeps no id. <c>UseFileStorage</c> sets it, and every
+    /// other storage choice clears it.
+    /// </summary>
+    public string? NodeIdPath { get; set; }
 }

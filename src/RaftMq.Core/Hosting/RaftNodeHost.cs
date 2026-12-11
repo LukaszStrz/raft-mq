@@ -28,6 +28,11 @@ namespace RaftMq.Hosting;
 /// shutdown, then leaves the cluster with the current node (<see cref="RaftMqOptions.LeaveOnShutdown"/>)
 /// and disposes it.
 /// </para>
+/// <para>
+/// With <c>UseFileStorage</c> the host keeps the node's id in the storage directory
+/// (<see cref="NodeIdFile"/>): it stores the first node's id, and a replacement node's id before
+/// that node starts, so that the next process resumes as the node the storage belongs to.
+/// </para>
 /// </remarks>
 internal sealed partial class RaftNodeHost : IHostedService
 {
@@ -90,7 +95,13 @@ internal sealed partial class RaftNodeHost : IHostedService
             }
 
             var options = _options.Value;
-            var first = await StartNodeAsync(options, options.NodeId, cancellationToken).ConfigureAwait(false);
+            var id = options.NodeId;
+            if (_registration.NodeIdPath is { } path)
+            {
+                id = await ChooseStoredIdAsync(path, id, cancellationToken).ConfigureAwait(false);
+            }
+
+            var first = await StartNodeAsync(options, id, cancellationToken).ConfigureAwait(false);
             Attach(first);
             _supervisor = Task.Run(() => SuperviseAsync(first), CancellationToken.None);
         }
@@ -114,7 +125,7 @@ internal sealed partial class RaftNodeHost : IHostedService
             return;
         }
 
-        if (_options.Value.LeaveOnShutdown && !current.Node.IsRemoved && !current.Node.Completion.IsCompleted)
+        if (ShouldLeave(current))
         {
             try
             {
@@ -128,6 +139,70 @@ internal sealed partial class RaftNodeHost : IHostedService
         }
 
         await StopNodeAsync(current).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Chooses the first node's id when the storage keeps it in <paramref name="path"/>, and stores
+    /// it there before the node starts: the stored id, else the configured one, else a new id.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// Neither id exists but the storage holds an earlier node's state, which a new id must not take over.
+    /// </exception>
+    private async Task<NodeId> ChooseStoredIdAsync(string path, NodeId? configured, CancellationToken cancellationToken)
+    {
+        if (NodeIdFile.Read(path) is { } stored)
+        {
+            if (configured is { } other && other != stored)
+            {
+                LogStoredIdUsed(_logger, stored, other);
+            }
+
+            return stored;
+        }
+
+        if (configured is not { } id)
+        {
+            // Stored before the node starts, so a crash never leaves state without its id; so the
+            // storage is checked here, as the builder would check it for a node with no id.
+            var storage = _registration.StorageFactory(_services);
+            try
+            {
+                var state = await storage.LoadAsync(cancellationToken).ConfigureAwait(false);
+                if (RaftNode.HoldsNodeState(state))
+                {
+                    throw new InvalidOperationException(
+                        $"The storage holds the state of an earlier node, but '{path}' does not name it. Set that node's id in RaftMqOptions.NodeId.");
+                }
+            }
+            finally
+            {
+                await storage.DisposeAsync().ConfigureAwait(false);
+            }
+
+            id = NodeId.New();
+        }
+
+        NodeIdFile.Write(path, id);
+        return id;
+    }
+
+    /// <summary>
+    /// Gets whether the host makes <paramref name="current"/> leave the cluster as it stops:
+    /// <see cref="RaftMqOptions.LeaveOnShutdown"/>, or by default only when its storage does not
+    /// outlive the process; never when the node already stopped, or when it is the only voter,
+    /// which cannot leave.
+    /// </summary>
+    private bool ShouldLeave(Current current)
+    {
+        if (!(_options.Value.LeaveOnShutdown ?? !current.DurableStorage)
+            || current.Node.IsRemoved
+            || current.Node.Completion.IsCompleted)
+        {
+            return false;
+        }
+
+        var voters = current.Node.Configuration.Voters;
+        return !(voters.Count == 1 && voters.Contains(current.Node.Id));
     }
 
     /// <summary>
@@ -204,6 +279,15 @@ internal sealed partial class RaftNodeHost : IHostedService
                 LogRestarting(_logger, previous.Node.Id, id);
                 try
                 {
+                    // Stored before the start, so the new node's state is never left under the
+                    // removed id. A crash after the old node's wipe but before this write leaves
+                    // the removed id with empty storage: the next start runs under it, the cluster
+                    // answers Removed, and the host replaces that node and stores the new id.
+                    if (_registration.NodeIdPath is { } path)
+                    {
+                        NodeIdFile.Write(path, id);
+                    }
+
                     var next = await StartNodeAsync(_options.Value, id, stopping).ConfigureAwait(false);
                     Attach(next);
                     return next;
@@ -281,10 +365,11 @@ internal sealed partial class RaftNodeHost : IHostedService
                 throw;
             }
 
+            var durable = storage.IsDurable;
             builder.UseTransport(transport).UseStorage(storage);
             var node = (RaftNode)await builder.StartAsync(cancellationToken).ConfigureAwait(false);
             LogStarted(_logger, node.Id, options.ClusterName);
-            return new Current(node, stateMachine);
+            return new Current(node, stateMachine, durable);
         }
         catch
         {
@@ -335,13 +420,16 @@ internal sealed partial class RaftNodeHost : IHostedService
     /// <summary>
     /// A node the host started, with the state machine created for it.
     /// </summary>
-    private sealed class Current(RaftNode node, IStateMachine stateMachine)
+    private sealed class Current(RaftNode node, IStateMachine stateMachine, bool durableStorage)
     {
         public int Disposed;
 
         public RaftNode Node { get; } = node;
 
         public IStateMachine StateMachine { get; } = stateMachine;
+
+        /// <summary>Gets whether the node's storage outlives the process.</summary>
+        public bool DurableStorage { get; } = durableStorage;
     }
 
     [LoggerMessage(EventId = 5001, Level = LogLevel.Information, Message = "Started Raft node {Node} of cluster {Cluster}.")]
@@ -364,6 +452,9 @@ internal sealed partial class RaftNodeHost : IHostedService
 
     [LoggerMessage(EventId = 5007, Level = LogLevel.Information, Message = "Node {Node} left the cluster; no new node is started.")]
     private static partial void LogNodeLeft(ILogger logger, NodeId node);
+
+    [LoggerMessage(EventId = 5009, Level = LogLevel.Information, Message = "Starting as node {Stored}, the id stored with the node's file storage, instead of the configured id {Configured}.")]
+    private static partial void LogStoredIdUsed(ILogger logger, NodeId stored, NodeId configured);
 
     [LoggerMessage(EventId = 5008, Level = LogLevel.Critical, Message = "The Raft node supervisor failed; nodes that give up their identity are no longer replaced.")]
     private static partial void LogSupervisorFailed(ILogger logger, Exception exception);

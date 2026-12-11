@@ -771,7 +771,7 @@ RaftMq.Hosting.RaftMqOptions.ElectionTimeoutMin.get -> System.TimeSpan
 RaftMq.Hosting.RaftMqOptions.ElectionTimeoutMin.set -> void
 RaftMq.Hosting.RaftMqOptions.HeartbeatInterval.get -> System.TimeSpan
 RaftMq.Hosting.RaftMqOptions.HeartbeatInterval.set -> void
-RaftMq.Hosting.RaftMqOptions.LeaveOnShutdown.get -> bool
+RaftMq.Hosting.RaftMqOptions.LeaveOnShutdown.get -> bool?
 RaftMq.Hosting.RaftMqOptions.LeaveOnShutdown.set -> void
 RaftMq.Hosting.RaftMqOptions.LeaveTimeout.get -> System.TimeSpan
 RaftMq.Hosting.RaftMqOptions.LeaveTimeout.set -> void
