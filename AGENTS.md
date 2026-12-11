@@ -4,7 +4,7 @@ Instructions for AI coding agents working in this repository. Details for humans
 
 ## Project
 
-`raft-mq` is a .NET library that implements Raft consensus over a message queue (RabbitMQ, Kafka, ...). The core engine is `src/RaftMq.Core`; each queue transport is a separate plugin project, such as `src/RaftMq.Transport.RabbitMQ`.
+`raft-mq` is a .NET library that implements Raft consensus over a message queue (RabbitMQ, Kafka, ...). The core engine is `src/RaftMq.Core`; each queue transport is a separate plugin project, such as `src/RaftMq.Transport.RabbitMQ`. `samples/` holds the sample apps (`net11.0` only, not packed); CI builds and tests them through `RaftMq.CI.slnf`.
 
 ## Build and test
 
