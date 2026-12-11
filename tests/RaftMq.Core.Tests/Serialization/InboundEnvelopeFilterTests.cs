@@ -110,6 +110,8 @@ public sealed class InboundEnvelopeFilterTests
         filter.TryAccept(Payload(Other, version: version), out _);
         for (var i = 1; i < InboundEnvelopeFilter.MaxRememberedSenders; i++)
         {
+            // A new minute each time, so that the global limit lets every sender's warning out.
+            time.Advance(TimeSpan.FromMinutes(1));
             filter.TryAccept(Payload(NodeId.New(), version: version), out _);
         }
 
@@ -140,6 +142,26 @@ public sealed class InboundEnvelopeFilterTests
         filter.TryAccept(Payload(NodeId.New(), version: version), out _);
 
         logger.Entries[^1].Level.Should().Be(LogLevel.Warning, "a new minute allows warnings again");
+    }
+
+    [Fact]
+    public void A_sender_held_back_by_the_global_limit_warns_on_its_next_drop_after_the_window()
+    {
+        var version = new ProtocolVersion(9, 9);
+        for (var i = 0; i < InboundEnvelopeFilter.MaxWarningsPerMinute; i++)
+        {
+            filter.TryAccept(Payload(NodeId.New(), version: version), out _);
+        }
+
+        filter.TryAccept(Payload(Other, version: version), out _);
+        logger.Entries[^1].Level.Should().Be(LogLevel.Debug, "the limit is spent");
+
+        time.Advance(TimeSpan.FromMinutes(1));
+        filter.TryAccept(Payload(Other, version: version), out _);
+
+        logger.Entries[^1].Level.Should().Be(LogLevel.Warning, "the held-back warning is not lost");
+        filter.TryAccept(Payload(Other, version: version), out _);
+        logger.Entries[^1].Level.Should().Be(LogLevel.Debug, "each sender warns once");
     }
 
     [Fact]

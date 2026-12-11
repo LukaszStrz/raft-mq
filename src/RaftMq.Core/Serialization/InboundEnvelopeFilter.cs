@@ -144,8 +144,13 @@ internal sealed partial class InboundEnvelopeFilter
         }
     }
 
+    /// <summary>
+    /// Warns for the first drop of each (reason, sender) pair while the global limit allows it.
+    /// A pair is remembered only once it was warned about, so a warning the limit held back comes
+    /// with that sender's next drop after the window.
+    /// </summary>
     private LogLevel Level(DropReason reason, NodeId sender) =>
-        ShouldWarn(reason, sender) && TakeWarning() ? LogLevel.Warning : LogLevel.Debug;
+        !warned.ContainsKey((reason, sender)) && TakeWarning() && ShouldWarn(reason, sender) ? LogLevel.Warning : LogLevel.Debug;
 
     /// <summary>
     /// Counts a warning against the global limit, and returns whether it may be written.
