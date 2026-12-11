@@ -10,6 +10,9 @@ keep a replicated state machine in step, without a list of peers.
 - [Concepts](docs/concepts.md): how raft-mq works and what your state machine must do.
 - [Configuration](docs/configuration.md): every option, with defaults and rules.
 - [Membership](docs/membership.md): bootstrap, joining, leaving and stale and removed nodes.
+- [Observability](docs/observability.md): logs, metrics, traces and the health check.
+- [Writing a transport plugin](docs/plugin-authoring.md): support another broker.
+- [Wire protocol](docs/protocol.md): the messages nodes exchange.
 - [Specification](spec/SPEC.md): the V1 design.
 
 ## Contributing
