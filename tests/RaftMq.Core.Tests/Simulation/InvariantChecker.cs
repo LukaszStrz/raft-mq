@@ -276,13 +276,14 @@ internal sealed class InvariantChecker(Simulation simulation)
 
     /// <summary>
     /// A member that gives up its identity on its own, without a Dissolve, holds no data: it
-    /// applied no command and recorded no split.
+    /// applied no command, holds none in its log (its cluster may have committed one it has not
+    /// applied, such as after a restart) and recorded no split.
     /// </summary>
-    public void OnIdentityGivenUp(SimNode node, SplitBootstrapState split)
+    public void OnIdentityGivenUp(SimNode node, SplitBootstrapState split, bool logHoldsCommand)
     {
-        if (split.CommandApplied || !split.Recorded.IsEmpty)
+        if (split.CommandApplied || logHoldsCommand || !split.Recorded.IsEmpty)
         {
-            simulation.Fail(DataKeepsIdentity, $"{node.Id} gave up its identity holding data (command applied {split.CommandApplied}, splits recorded {split.Recorded.Count}).");
+            simulation.Fail(DataKeepsIdentity, $"{node.Id} gave up its identity holding data (command applied {split.CommandApplied}, command in log {logHoldsCommand}, splits recorded {split.Recorded.Count}).");
         }
 
         Orphans++;

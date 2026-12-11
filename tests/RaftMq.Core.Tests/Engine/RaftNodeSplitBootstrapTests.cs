@@ -122,8 +122,54 @@ public sealed class RaftNodeSplitBootstrapTests
         await propose.Should().ThrowAsync<InvalidOperationException>().WithMessage("*dissolved*");
     }
 
+    [Fact]
+    public async Task Member_that_restarts_cut_off_with_a_command_in_its_log_keeps_its_identity()
+    {
+        await using var kit = new NodeTestKit();
+        kit.Hub.Partition(First.Voters, Second.Voters);
+        var storages = await StartBothAsync(kit, seed: 4);
+        var second = kit.Nodes.Where(n => Second.IsVoter(n.Id)).ToList();
+
+        // The second cluster commits a command before it hears the first.
+        await kit.RunUntilAsync(() => second.Count(n => n.IsLeader) == 1, Limit, "the second cluster elects a leader");
+        var leader = second.Single(n => n.IsLeader);
+        var command = leader.ProposeAsync(KeyValueStateMachine.SetCommand("k", "v"u8), Ct);
+        await kit.RunUntilAsync(() => command.IsCompleted && second.All(n => n.AppliedIndex == leader.CommitIndex), Limit, "the command applies on every member");
+        await command;
+
+        // A member restarts cut off from its own cluster: the command is in its log, but it does not
+        // know the commit index, so it applied nothing yet. It still holds data and must keep its identity.
+        var member = second.First(n => !n.IsLeader);
+        await kit.StopAsync(member);
+        kit.Hub.HealPartitions();
+        foreach (var peer in second.Where(n => n != member))
+        {
+            kit.Hub.BlockLink(member.Id, peer.Id);
+            kit.Hub.BlockLink(peer.Id, member.Id);
+        }
+
+        var restarted = await kit.StartAsync(member.Id, Second, storages[member.Id], seed: 49, configure: b => b.WithTiming(RaftTimingOptions.Default with { StaleNodeTimeout = StaleNodeTimeout }));
+        await kit.RunForAsync(StaleNodeTimeout * 3, TimeSpan.FromMilliseconds(200));
+        restarted.AppliedIndex.Should().Be(0, "the node never learned the commit index");
+        restarted.IsRemoved.Should().BeFalse("its log holds a command its cluster may have committed");
+
+        // Once it can reach its own cluster again, it learns the rejected Dissolve and records the split.
+        foreach (var peer in second.Where(n => n != member))
+        {
+            kit.Hub.UnblockLink(member.Id, peer.Id);
+            kit.Hub.UnblockLink(peer.Id, member.Id);
+        }
+
+        await kit.RunUntilAsync(
+            () => restarted.GetStatus().SplitBootstrapIncarnations.SequenceEqual([FirstIncarnation]),
+            Limit,
+            "the restarted member learns the rejected Dissolve and records the split");
+        restarted.IsRemoved.Should().BeFalse();
+    }
+
     /// <summary>
     /// Starts the first cluster on {A, B, C} and the second on {D, E, F}, under the same cluster name.
+    /// Each node's storage survives its disposal, so that a test can restart it.
     /// </summary>
     private static async Task<Dictionary<NodeId, GatedStorage>> StartBothAsync(NodeTestKit kit, int seed)
     {
@@ -134,7 +180,7 @@ public sealed class RaftNodeSplitBootstrapTests
         {
             foreach (var id in configuration.Voters)
             {
-                storages[id] = new GatedStorage();
+                storages[id] = new GatedStorage(keptOnDispose: true);
                 await kit.StartAsync(id, configuration, storages[id], seed: (seed * 10) + i++, configure: b => b.WithTiming(RaftTimingOptions.Default with { StaleNodeTimeout = StaleNodeTimeout }));
             }
         }
