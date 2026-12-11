@@ -266,7 +266,6 @@ public sealed class HostedNodeTests : IAsyncLifetime
             {
                 options.Bootstrap = BootstrapMode.Single;
                 options.NodeId = id;
-                options.LeaveOnShutdown = false;
             }
 
             var first = await _cluster.StartAsync(Configure, raft => raft.UseFileStorage(directory));

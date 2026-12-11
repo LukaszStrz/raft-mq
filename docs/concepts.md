@@ -159,7 +159,7 @@ depends on them surviving a restart.
 | Storage | Use with |
 | --- | --- |
 | `InMemoryStorage` (the default) | Tests, demos, and nodes that can rejoin as new nodes. Leave `NodeId` unset so the node gets a **new id on every start**: a node that restarts under the same id with its memory wiped can vote twice in one term or lose entries it acknowledged. |
-| `FileStorage` (`UseFileStorage(directory)`) | Production nodes that should resume after a restart. Give the node the **same id on every start**, for example with `NodeId.FromEnvironmentOrNew()` and the `RAFTMQ_NODE_ID` environment variable, because the id is not stored in the directory. One directory belongs to one node. |
+| `FileStorage` (`UseFileStorage(directory)`) | Production nodes that should resume after a restart. The node must come back under the **same id on every start**. The hosted service takes care of that: it keeps the id in a `node-id` file in the directory. With `RaftNodeBuilder`, which does not, pass the same id to `WithNodeId` every time, for example with `NodeId.FromEnvironmentOrNew()` and the `RAFTMQ_NODE_ID` environment variable. One directory belongs to one node. |
 
 `FileStorage` writes append-only segment files with a CRC-32C per record and forces writes to the
 disk (`FlushMode.Always`). `FlushMode.MetadataOnly` is faster but can lose acknowledged entries on

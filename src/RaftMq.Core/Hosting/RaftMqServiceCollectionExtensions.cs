@@ -13,7 +13,8 @@ public static class RaftMqServiceCollectionExtensions
 {
     /// <summary>
     /// Registers one Raft node, run by a hosted service: the host starts the node when it starts,
-    /// and leaves the cluster gracefully when it stops (<see cref="RaftMqOptions.LeaveOnShutdown"/>).
+    /// and, unless its storage outlives the process, leaves the cluster gracefully when it stops
+    /// (<see cref="RaftMqOptions.LeaveOnShutdown"/>).
     /// Configure its transport, storage and state machine with the returned builder; a transport
     /// and a state machine are required, and the storage defaults to
     /// <see cref="RaftMq.Storage.InMemoryStorage"/>.

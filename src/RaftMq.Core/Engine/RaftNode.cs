@@ -575,6 +575,14 @@ internal sealed partial class RaftNode : IRaftNode
         return new RaftNode(settings, machine, persisted, state, sessions, split);
     }
 
+    /// <summary>
+    /// Gets whether <paramref name="state"/> belongs to a node that ran before, so that only that
+    /// node's id may use it.
+    /// </summary>
+    internal static bool HoldsNodeState(RaftStorageState state) =>
+        state.CurrentTerm > 0 || state.LastLogIndex > 0 || state.Configuration is not null || state.Snapshot is not null
+        || state.BootstrapLock is not null;
+
     private static NodeId ChooseId(RaftNodeSettings settings, RaftStorageState state)
     {
         if (settings.NodeId is { } configured)
@@ -587,8 +595,7 @@ internal sealed partial class RaftNode : IRaftNode
             throw new InvalidOperationException("A static configuration needs the node's id.");
         }
 
-        if (state.CurrentTerm > 0 || state.LastLogIndex > 0 || state.Configuration is not null || state.Snapshot is not null
-            || state.BootstrapLock is not null)
+        if (HoldsNodeState(state))
         {
             throw new InvalidOperationException("The storage holds the state of an earlier node. Set that node's id with WithNodeId.");
         }
