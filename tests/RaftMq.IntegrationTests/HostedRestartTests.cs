@@ -81,6 +81,39 @@ public sealed class HostedRestartTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_restart_after_a_crash_between_the_wipe_and_storing_the_replacement_id_still_ends_under_a_new_id()
+    {
+        await _cluster.StartClusterAsync(3, SlowStaleness);
+        var directory = NewDirectory();
+        var removed = NodeId.New();
+        var first = await _cluster.StartAsync(
+            options =>
+            {
+                SlowStaleness(options);
+                options.NodeId = removed;
+            },
+            raft => raft.UseFileStorage(directory));
+        await HostedCluster.WaitUntilAsync(() => LeaderOf(_cluster)?.Node.Configuration.IsVoter(removed) == true, "the file storage node to become a voter");
+        await RemoveAsync(removed);
+        await HostedCluster.WaitUntilAsync(() => first.Node.Id != removed, "the host to start a replacement");
+        await first.StopAsync();
+        await first.DisposeAsync();
+
+        // What a crash right after the wipe leaves: empty storage, and the removed id still stored.
+        Directory.Delete(directory, recursive: true);
+        Directory.CreateDirectory(directory);
+        await File.WriteAllTextAsync(Path.Combine(directory, "node-id"), removed.ToString(), TestContext.Current.CancellationToken);
+
+        var second = await _cluster.StartAsync(SlowStaleness, raft => raft.UseFileStorage(directory));
+
+        await HostedCluster.WaitUntilAsync(
+            () => second.Node.Id != removed && LeaderOf(_cluster)?.Node.Configuration.IsVoter(second.Node.Id) == true,
+            "the cluster to turn the removed id away and the host to start a new node that joins");
+        var stored = await File.ReadAllTextAsync(Path.Combine(directory, "node-id"), TestContext.Current.CancellationToken);
+        stored.Should().Be(second.Node.Id.ToString());
+    }
+
+    [Fact]
     public async Task A_new_id_is_not_given_to_file_storage_that_holds_state_without_a_stored_id()
     {
         var directory = NewDirectory();

@@ -279,8 +279,10 @@ internal sealed partial class RaftNodeHost : IHostedService
                 LogRestarting(_logger, previous.Node.Id, id);
                 try
                 {
-                    // Stored first: a process that crashes once the new node runs must resume as
-                    // the new node, not as the one the cluster removed.
+                    // Stored before the start, so the new node's state is never left under the
+                    // removed id. A crash after the old node's wipe but before this write leaves
+                    // the removed id with empty storage: the next start runs under it, the cluster
+                    // answers Removed, and the host replaces that node and stores the new id.
                     if (_registration.NodeIdPath is { } path)
                     {
                         NodeIdFile.Write(path, id);
