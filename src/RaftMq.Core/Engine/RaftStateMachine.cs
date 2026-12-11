@@ -210,6 +210,15 @@ internal sealed partial class RaftStateMachine
             case NodeHeard heard:
                 HandleNodeHeard(heard, now);
                 break;
+            case StartLeave:
+                HandleStartLeave(now);
+                break;
+            case StopLeave:
+                IsLeaving = false;
+                break;
+            case LeaveHeard heard:
+                HandleLeaveHeard(heard, now);
+                break;
             case AppendDissolve dissolve:
                 HandleAppendDissolve(dissolve, now);
                 break;
@@ -239,6 +248,9 @@ internal sealed partial class RaftStateMachine
                 SendHeartbeats(now);
             }
 
+            // A leave goes before promotions: the node asked for it and waits.
+            ContinueLeaving(now);
+            RemoveLeavers(now);
             CheckPromotions(now);
             return;
         }
@@ -455,6 +467,8 @@ internal sealed partial class RaftStateMachine
         Leader = Self;
         ResetFollowerContacts(now);
         _votesGranted.Clear();
+        _leavers.Clear();
+        _leaveTransferTried = false;
         StartReplication(now);
 
         // §5.2: announce leadership at once. The first round probes each member with the no-op.

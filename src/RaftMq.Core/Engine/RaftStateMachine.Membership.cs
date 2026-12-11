@@ -236,7 +236,7 @@ internal sealed partial class RaftStateMachine
         }
 
         var current = Configuration;
-        if (current.IsVoter(node) || current.IsTombstoned(node))
+        if (current.IsVoter(node) || current.IsTombstoned(node) || _leavers.ContainsKey(node))
         {
             return;
         }

@@ -13,7 +13,7 @@ namespace RaftMq.Tests.Simulation;
 /// read barriers on random nodes, with snapshots, log compaction and snapshot transfers. Leaders
 /// add the nodes they hear on their own (automatic membership), and also add nodes that are not members (as learners, promoted once caught up) and remove members, the
 /// leader itself included, one change at a time; a removed node, often down when its removal
-/// commits, learns of it when it comes back, wipes its disk and starts again under a new id. Simulated clients retry proposals with the same id, possibly through another
+/// commits, learns of it when it comes back, wipes its disk and starts again under a new id. Nodes also leave gracefully, leaders included, which hand leadership over first, and come back under a new id once removed. Simulated clients retry proposals with the same id, possibly through another
 /// leader, as a duplicated or reordered forward or a caller's retry would, give up on some, and
 /// come and go so their sessions expire. The
 /// <see cref="InvariantChecker"/> checks the Raft safety properties after every step, and the run
@@ -43,6 +43,7 @@ internal sealed class Simulation : IDisposable
     private int _reads;
     private int _retries;
     private int _membershipChanges;
+    private int _leaves;
     private int _lastNodeId;
     private readonly List<SimClient> _clients = [];
     private readonly Dictionary<Guid, SimClient> _allClients = [];
@@ -128,6 +129,18 @@ internal sealed class Simulation : IDisposable
     public ClusterConfiguration ConfigurationOf(string incarnation) =>
         new[] { Configuration, SecondConfiguration }.Single(c => c is not null && RaftNode.IncarnationOf(c) == incarnation)!;
 
+    /// <summary>
+    /// Gets how many nodes left the cluster gracefully, and how many of them led when they started.
+    /// </summary>
+    public int LeavesDone { get; private set; }
+
+    public int LeaderLeavesDone { get; private set; }
+
+    /// <summary>
+    /// Gets how many leaders that left handed leadership to another node before they were removed.
+    /// </summary>
+    public int LeaderHandovers { get; private set; }
+
     public DateTimeOffset Now => _time.GetUtcNow();
 
     /// <summary>
@@ -166,7 +179,7 @@ internal sealed class Simulation : IDisposable
             ? string.Empty
             : $"split bootstrap with {SecondConfiguration.Voters.Count} voters{(_quietIncarnation is null ? string.Empty : ", the later set quiet")}: "
                 + $"{_checkers.Values.Sum(c => c.Dissolved)} members dissolved, {_checkers.Values.Sum(c => c.SplitsRecorded)} recorded the split, {_checkers.Values.Sum(c => c.Orphans)} gave up alone; ";
-        return $"seed {Options.Seed}: {split}{Configuration.Voters.Count} voters and {Nodes.Count - Configuration.Voters.Count} spares, {_membershipChanges} membership changes, {Checker.Wipes} removed nodes wiped, {Checker.LeadersElected} terms with a leader, "
+        return $"seed {Options.Seed}: {split}{Configuration.Voters.Count} voters and {Nodes.Count - Configuration.Voters.Count} spares, {_membershipChanges} membership changes, {LeavesDone} of {_leaves} leaves done ({LeaderLeavesDone} by leaders, {LeaderHandovers} handed over), {Checker.Wipes} removed nodes wiped, {Checker.LeadersElected} terms with a leader, "
             + $"{Checker.CommittedCount} entries committed of {_proposals} proposed ({_retries} retries, {Checker.Duplicates} skipped, "
             + $"{Checker.Expirations} sessions expired), "
             + $"{Checker.ReadsDone} reads passed and {Checker.ReadsFailed} failed of {_reads}, {_crashes} crashes, {_partitions} partitions, {_transfers} leadership transfers, "
@@ -325,6 +338,11 @@ internal sealed class Simulation : IDisposable
             ChangeMembership(changer);
         }
 
+        if (_random.NextDouble() < 1.0 / 600)
+        {
+            Leave();
+        }
+
         if (_healAt is null && _random.NextDouble() < 1.0 / 400)
         {
             var side = Nodes.Where(_ => _random.NextDouble() < 0.5).Select(n => n.Id).ToList();
@@ -414,6 +432,44 @@ internal sealed class Simulation : IDisposable
             node.RestartAt = Now + downtime;
             _crashes++;
         }
+    }
+
+    /// <summary>
+    /// Has a node leave the cluster gracefully: the leader half the time, so it must hand
+    /// leadership over first, otherwise any node that runs, member or not. A node that is the only
+    /// voter it knows of cannot leave, as <see cref="RaftNode.LeaveAsync"/> refuses it.
+    /// </summary>
+    private void Leave()
+    {
+        var candidates = Nodes.Where(n => n.Machine is { IsLeaving: false } machine
+            && !(machine.Configuration.Voters.Count == 1 && machine.Configuration.IsVoter(n.Id))).ToList();
+        var leaders = candidates.Where(n => n.Machine!.Role == RaftRole.Leader).ToList();
+        if (candidates.Count == 0)
+        {
+            return;
+        }
+
+        var node = leaders.Count > 0 && _random.NextDouble() < 0.5
+            ? leaders[_random.Next(leaders.Count)]
+            : candidates[_random.Next(candidates.Count)];
+        Trace($"{node.Id} ({node.Machine!.Role}) starts leaving");
+        node.StartLeaving(Now);
+        _leaves++;
+    }
+
+    /// <summary>
+    /// A leaving node learned that its removal committed.
+    /// </summary>
+    public void OnLeft(SimNode node)
+    {
+        LeavesDone++;
+        if (node.LeftAsLeader)
+        {
+            LeaderLeavesDone++;
+            LeaderHandovers += node.HandedOver ? 1 : 0;
+        }
+
+        Trace($"{node.Id} left the cluster{(node.LeftAsLeader ? " after leading" : string.Empty)}");
     }
 
     private void AddClient()

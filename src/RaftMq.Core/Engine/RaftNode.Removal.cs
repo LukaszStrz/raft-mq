@@ -16,6 +16,9 @@ internal sealed partial class RaftNode
     private const string RemovedMessage =
         "The node was removed from the cluster: it wiped its storage and stopped. Start a new node, with a new id, to rejoin.";
 
+    private const string LeftUnjoinedMessage =
+        "The node left before it joined a cluster: it wiped its storage and stopped. Start a new node, with a new id, to rejoin.";
+
     // The ids the committed configuration tombstones, for the transport's thread.
     private ImmutableSortedSet<NodeId> _tombstones;
     private int _removed;
@@ -29,7 +32,7 @@ internal sealed partial class RaftNode
     /// Gets whether the loop must stop and wipe the storage: the node was removed, or gave up its
     /// identity after a bootstrap that timed out or a split bootstrap.
     /// </summary>
-    private bool MustWipe => _machine.IsRemoved || _abandoned || _dissolved;
+    private bool MustWipe => _machine.IsRemoved || _abandoned || _dissolved || _leftUnjoined;
 
     /// <summary>
     /// Stops the node after its removal: refuses further inputs, fails what waits, stops the
@@ -41,6 +44,10 @@ internal sealed partial class RaftNode
         if (_abandoned)
         {
             LogAbandoned(_logger, Id, _handshake?.Lock);
+        }
+        else if (_leftUnjoined)
+        {
+            LogLeftUnjoined(_logger, Id);
         }
         else if (!_dissolved)
         {
@@ -60,6 +67,7 @@ internal sealed partial class RaftNode
         await _writer.DisposeAsync().ConfigureAwait(false);
         await _storage.WipeAsync(CancellationToken.None).ConfigureAwait(false);
         LogWiped(_logger, Id);
+        FinishLeaveWaiters();
     }
 
     [LoggerMessage(EventId = 2011, Level = LogLevel.Warning, Message = "Node {Node} was removed from the cluster; it stops and wipes its storage.")]

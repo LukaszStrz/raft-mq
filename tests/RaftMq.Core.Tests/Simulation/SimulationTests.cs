@@ -73,6 +73,25 @@ public sealed class SimulationTests
     }
 
     [Fact]
+    public void Leaving_leaders_hand_over_and_are_removed_while_the_cluster_keeps_serving()
+    {
+        // Every run ends by checking that the cluster commits and applies again (liveness), and
+        // leaving nodes come back under new ids, so leaves never wear the cluster down.
+        var leaderLeaves = 0;
+        var handovers = 0;
+        for (var seed = 1; seed <= 10; seed++)
+        {
+            using var simulation = new Simulation(new SimulationOptions(seed));
+            simulation.Run();
+            leaderLeaves += simulation.LeaderLeavesDone;
+            handovers += simulation.LeaderHandovers;
+        }
+
+        leaderLeaves.Should().BePositive();
+        handovers.Should().BePositive("a leaving leader hands leadership over first");
+    }
+
+    [Fact]
     public void The_same_seed_replays_the_same_run()
     {
         static string[] RunOnce()
