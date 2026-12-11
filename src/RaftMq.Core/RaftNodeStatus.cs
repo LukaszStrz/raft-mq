@@ -90,7 +90,11 @@ public sealed class RaftNodeStatus
     /// Gets the incarnations of the other clusters of the same name that this cluster formed beside
     /// (a split bootstrap) and could not dissolve into, because application commands were applied
     /// first. Empty for a healthy cluster. A non-empty set means the cluster is unhealthy and an
-    /// operator has to merge the clusters by hand.
+    /// operator has to merge the clusters by hand. A member cut off from its own leader for the
+    /// stale node timeout, while it hears the leader of a cluster its own gives way to, also lists
+    /// that cluster here when it may hold data and so can't give up its identity on its own: it
+    /// can't tell whether its cluster dissolved without it. It stops listing it once it hears its
+    /// own leader again, unless the cluster recorded the split.
     /// </summary>
     public ImmutableSortedSet<string> SplitBootstrapIncarnations { get; }
 

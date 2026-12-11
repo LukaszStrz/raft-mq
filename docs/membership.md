@@ -69,6 +69,14 @@ If a command was already applied, the cluster cannot dissolve without losing dat
 running, logs a `SplitBootstrap` error, and `RaftNodeStatus.SplitBootstrapIncarnations` lists the
 other instance. An operator must then merge the two clusters by hand.
 
+A member cut off from its own cluster when the `Dissolve` committed can't learn the outcome once
+its peers have wiped. After `StaleNodeTimeout` with no leader of its own, while it hears the other
+cluster's leader, it gives up its identity too if it holds no command at all. If it holds one, even
+one that was never applied, it can't tell whether its cluster still runs or dissolved without it,
+so it keeps its identity and reports the split the same way (`SplitBootstrapIncarnations`, a
+`SplitBootstrap` error, health check `Unhealthy`) until it hears its own leader again. If its
+cluster is gone, wipe the node so that it joins the other cluster.
+
 ## Joining
 
 With automatic membership (`AutoMembership = true`, the default), a running cluster grows by

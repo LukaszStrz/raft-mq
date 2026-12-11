@@ -19,6 +19,19 @@ public sealed class SplitBootstrapSimulationTests
         TestContext.Current.SendDiagnosticMessage(summary);
     }
 
+    /// <summary>
+    /// Random seeds that found a bug, replayed on every run.
+    /// </summary>
+    [Theory]
+    [InlineData(503728580)] // A dissolve wiped most of the voters that committed an entry: a false alarm.
+    [InlineData(1011402822)] // A member held an uncommitted command when its cluster dissolved without it.
+    public void Seeds_that_found_bugs_hold_every_invariant(int seed)
+    {
+        using var simulation = new Simulation(new SimulationOptions(seed) { SplitBootstrap = true });
+        var summary = simulation.Run();
+        TestContext.Current.SendDiagnosticMessage(summary);
+    }
+
     [Fact]
     public void The_seeds_cover_dissolved_and_recorded_splits_and_members_giving_up_alone()
     {

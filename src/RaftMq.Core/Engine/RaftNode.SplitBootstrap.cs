@@ -20,6 +20,10 @@ namespace RaftMq.Engine;
 /// identity on its own once it has had no leader of its own incarnation for
 /// <see cref="RaftTimingOptions.StaleNodeTimeout"/>, if it applied no application command, holds
 /// none in its log (applied or not) and holds no recorded split.</item>
+/// <item>A member in that position that keeps its identity, because it may hold data, can't tell
+/// on its own whether its cluster dissolved or still runs cut off from it, so it reports the split
+/// in <see cref="RaftNodeStatus.SplitBootstrapIncarnations"/> until it hears a leader of its own
+/// incarnation again; an operator resolves it.</item>
 /// </list>
 /// </content>
 internal sealed partial class RaftNode
@@ -30,6 +34,11 @@ internal sealed partial class RaftNode
     // The last time the node knew of a leader of its own incarnation, in UTC ticks; written from
     // the transport's thread and the loop.
     private long _ownLeaderSeen;
+
+    // The incarnation of the other cluster that a member cut off from its own leader reports,
+    // because it keeps its identity and can't learn the decision; null while it has a leader.
+    // Written by the loop, cleared from any thread when a leader of its own is heard.
+    private volatile string? _undecidedSplit;
 
     // The index of the last Dissolve entry the applier decided. Loop-owned.
     private long _lastDissolveDecided;
@@ -56,7 +65,25 @@ internal sealed partial class RaftNode
     /// <summary>
     /// Notes a leader of the node's own incarnation, heard now. Runs on any thread.
     /// </summary>
-    private void NoteOwnLeader() => Volatile.Write(ref _ownLeaderSeen, _time.GetUtcNow().UtcTicks);
+    private void NoteOwnLeader()
+    {
+        Volatile.Write(ref _ownLeaderSeen, _time.GetUtcNow().UtcTicks);
+        _undecidedSplit = null;
+    }
+
+    /// <summary>
+    /// Gets the incarnations of the other clusters this node reports a split from: those a
+    /// rejected <see cref="LogEntryKind.Dissolve"/> recorded, and the one a member cut off from its
+    /// own leader for <see cref="RaftTimingOptions.StaleNodeTimeout"/> heard but could not decide.
+    /// </summary>
+    private ImmutableSortedSet<string> SplitBootstrapIncarnations(RaftRole role)
+    {
+        var recorded = _applier.SplitState.Recorded;
+        var lastLeader = new DateTimeOffset(Volatile.Read(ref _ownLeaderSeen), TimeSpan.Zero);
+        return role != RaftRole.Leader && _undecidedSplit is { } undecided && _time.GetUtcNow() - lastLeader >= _staleNodeTimeout
+            ? recorded.Add(undecided)
+            : recorded;
+    }
 
     /// <summary>
     /// Looks at a discovery heartbeat for split bootstrap: notes a leader of the node's own
@@ -131,11 +158,25 @@ internal sealed partial class RaftNode
         // command in its log counts as data even if it is not applied yet: after a restart the node
         // does not know the commit index, and its cluster may have committed the command.
         var lastLeader = new DateTimeOffset(Volatile.Read(ref _ownLeaderSeen), TimeSpan.Zero);
-        if (_time.GetUtcNow() - lastLeader >= _staleNodeTimeout && !split.CommandApplied && split.Recorded.IsEmpty
-            && !LogHoldsCommand())
+        if (_time.GetUtcNow() - lastLeader < _staleNodeTimeout || split.Recorded.Contains(heard.Incarnation))
+        {
+            return;
+        }
+
+        if (!split.CommandApplied && split.Recorded.IsEmpty && !LogHoldsCommand())
         {
             LogOrphaned(_logger, Id, _incarnation, heard.Incarnation, _staleNodeTimeout);
             _dissolved = true;
+            return;
+        }
+
+        // It may hold data, so it keeps its identity, but it can't tell whether its cluster still
+        // runs (cut off from it) or dissolved without it: it reports the split until its own
+        // leader is back, so that the split never goes unreported.
+        if (_undecidedSplit != heard.Incarnation)
+        {
+            LogSplitUndecided(_logger, Id, _incarnation, _staleNodeTimeout, heard.Incarnation);
+            _undecidedSplit = heard.Incarnation;
         }
     }
 
@@ -186,6 +227,9 @@ internal sealed partial class RaftNode
 
     [LoggerMessage(EventId = 2019, Level = LogLevel.Warning, Message = "Node {Node} of cluster incarnation {Incarnation} has had no leader for {Timeout} while it hears the leader of incarnation {Other}, which its cluster gives way to, and holds no data: it gives up its identity, stops and wipes its storage.")]
     private static partial void LogOrphaned(ILogger logger, NodeId node, string incarnation, string other, TimeSpan timeout);
+
+    [LoggerMessage(EventId = 2023, Level = LogLevel.Error, Message = "SplitBootstrap: node {Node} of cluster incarnation {Incarnation} has had no leader for {Timeout} while it hears the leader of incarnation {Other}, which its cluster gives way to. It may hold data, so it keeps its identity, but it can't learn whether its cluster dissolved: it reports the split until a leader of its own incarnation is back. If its cluster is gone, wipe the node so that it joins the other cluster.")]
+    private static partial void LogSplitUndecided(ILogger logger, NodeId node, string incarnation, TimeSpan timeout, string other);
 
     private sealed record OtherClusterHeard(NodeId Leader, string Incarnation, ImmutableSortedSet<NodeId> Set);
 }

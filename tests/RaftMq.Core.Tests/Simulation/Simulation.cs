@@ -622,7 +622,8 @@ internal sealed class Simulation : IDisposable
     /// <summary>
     /// Checks that a split bootstrap ends within <paramref name="limit"/>: either one cluster is
     /// left, with every node a voter of its leader's committed configuration, or every node of the
-    /// cluster whose set sorts last has recorded the split from the first one.
+    /// cluster whose set sorts last reports the split from the first one: its cluster recorded it,
+    /// or the node is cut off from its own leader and may hold data, so it can't decide alone.
     /// </summary>
     private void RecoverSplit(DateTimeOffset limit)
     {
@@ -641,7 +642,7 @@ internal sealed class Simulation : IDisposable
             }
 
             var first = incarnations.OrderBy(i => ConfigurationOf(i).Voters, NodeIdSetComparer.Instance).First();
-            if (Nodes.Where(n => n.Incarnation != first).All(n => n.SplitState.Recorded.Contains(first)))
+            if (Nodes.Where(n => n.Incarnation != first).All(n => n.ReportsSplitFrom(first)))
             {
                 return;
             }

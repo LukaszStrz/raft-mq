@@ -465,14 +465,18 @@ internal sealed class InvariantChecker(Simulation simulation)
     /// <summary>
     /// Checks that a majority of the voters that committed the entry store it durably, or else a
     /// majority of the voters that committed the latest committed entry: a removed node wipes its
-    /// disk, and then only the later majorities still hold the earlier entries.
+    /// disk, and then only the later majorities still hold the earlier entries. A voter that wiped
+    /// its disk and gave up its id (removed, or dissolved after a split bootstrap) counts as a
+    /// holder: its id never votes again, so every majority of the voters that are left still
+    /// meets a holder, and no leader without the entry can be elected.
     /// </summary>
     private void CheckStoredByMajority(long index, long term, string when)
     {
         var voters = _committedBy[index];
         var holders = HoldersAmong(voters, index, term);
-        if (holders < (voters.Count / 2) + 1
-            && HoldersAmong(_committedBy[_highestCommitted], index, term) < (_committedBy[_highestCommitted].Count / 2) + 1)
+        if (holders + GoneAmong(voters) < (voters.Count / 2) + 1
+            && HoldersAmong(_committedBy[_highestCommitted], index, term) + GoneAmong(_committedBy[_highestCommitted])
+                < (_committedBy[_highestCommitted].Count / 2) + 1)
         {
             simulation.Fail(
                 CommittedNeverLost,
@@ -482,4 +486,8 @@ internal sealed class InvariantChecker(Simulation simulation)
 
     private int HoldersAmong(IReadOnlyCollection<NodeId> voters, long index, long term) =>
         simulation.Nodes.Count(n => voters.Contains(n.Id) && n.DurableTermAt(index) == term);
+
+    // Ids that no node holds any more: a node that wipes its disk starts again under a new id.
+    private int GoneAmong(IReadOnlyCollection<NodeId> voters) =>
+        voters.Count(id => !simulation.Nodes.Any(n => n.Id == id));
 }
