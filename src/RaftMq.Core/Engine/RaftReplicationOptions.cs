@@ -2,7 +2,8 @@ namespace RaftMq.Engine;
 
 /// <summary>
 /// How the leader batches and pipelines log entries to each follower, when and in what pieces
-/// snapshots are taken and sent, and when a learner has caught up.
+/// snapshots are taken and sent, when a learner has caught up, and whether the leader adds and
+/// promotes nodes on its own.
 /// </summary>
 internal sealed record RaftReplicationOptions
 {
@@ -47,6 +48,14 @@ internal sealed record RaftReplicationOptions
     /// to count it as caught up and promote it. The spec's default is 100.
     /// </summary>
     public long PromotionLag { get; init; } = 100;
+
+    /// <summary>
+    /// Gets whether the leader adds the nodes it hears on the control channel as learners and
+    /// promotes learners once they have caught up, on its own (<see cref="NodeHeard"/>). The spec's
+    /// <c>AutoMembership</c>, on by default; with it off, only
+    /// <see cref="ChangeMembership"/> changes the membership.
+    /// </summary>
+    public bool AutoMembership { get; init; } = true;
 
     /// <summary>
     /// Throws if a value cannot work.

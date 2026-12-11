@@ -144,6 +144,7 @@ internal sealed partial class RaftNode : IRaftNode
         _logBaseIndex = machine.Log.BaseIndex;
         _maxBatchBytes = settings.Replication.MaxBatchBytes;
         _forwardProposals = settings.ForwardProposals;
+        _autoMembership = settings.Replication.AutoMembership;
         _forwardTimeout = settings.Timing.ElectionTimeoutMax * 2;
         _retryWindow = settings.Timing.ProposalRetryWindow;
         _client = new ProposalClient(_retryWindow, settings.TimeProvider);
@@ -600,7 +601,7 @@ internal sealed partial class RaftNode : IRaftNode
             if (envelope.IsBroadcast)
             {
                 ObserveDiscovery(envelope);
-                AnswerIfTombstoned(envelope);
+                OnNodeHeard(envelope);
             }
 
             return default;
@@ -724,9 +725,6 @@ internal sealed partial class RaftNode : IRaftNode
                 break;
             case ForwardExpired expired:
                 ExpireForward(expired.Id);
-                break;
-            case AnswerRemoved answer:
-                await AnswerRemovedAsync(answer.Node, ct).ConfigureAwait(false);
                 break;
             case WriteCompleted { Error: { } error }:
                 throw new InvalidOperationException("A storage write failed, so the node stopped.", error);

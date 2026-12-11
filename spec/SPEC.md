@@ -353,7 +353,7 @@ public interface IRaftNode
 
     RaftNodeStatus GetStatus();                       // snapshot for health checks and dashboards
 
-    // Manual membership mode only (AutoMembership = false).
+    // For manual membership mode (AutoMembership = false); they also work with it on.
     Task AddMemberAsync(NodeId node, CancellationToken ct);   // adds as learner, promotes when caught up
     Task RemoveMemberAsync(NodeId node, CancellationToken ct);
 }
@@ -421,7 +421,11 @@ removed ─► wipe storage, stop ─► host starts a new node with a new NodeI
    64 metadata entries or 8192 characters of metadata; the builder rejects such metadata.
 2. **Join.** A leader that sees an `Announce` or `Heartbeat` from an unknown node, whose id is not
    tombstoned (see below), appends a configuration entry adding it as a **learner** (non-voting). The learner receives log entries
-   or a snapshot.
+   or a snapshot. Only a node that is discovering (empty incarnation) or already of the leader's
+   incarnation is added: a node of another incarnation formed a cluster of its own, which only
+   split-bootstrap detection (below) may merge. While another configuration change is not
+   committed yet, the leader adds the node on one of its next heartbeats. A new leader also
+   promotes the learners it inherited once it hears them.
 3. **Promote.** When the learner's match index is within `PromotionLag` entries of the commit
    index (default 100) for one full election timeout (the longest, `ElectionTimeoutMax`), the
    leader appends an entry promoting it to voter. Caught up also means the learner answered the

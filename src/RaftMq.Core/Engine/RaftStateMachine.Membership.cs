@@ -10,7 +10,9 @@ namespace RaftMq.Engine;
 /// and each entry adds or removes one voter or learner. Learners receive the log but do not vote
 /// and do not count toward any majority. A new node joins as a learner and the leader promotes it
 /// once its match index has stayed within <see cref="RaftReplicationOptions.PromotionLag"/> of the
-/// commit index for a whole <see cref="RaftTimingOptions.ElectionTimeoutMax"/>. A leader that
+/// commit index for a whole <see cref="RaftTimingOptions.ElectionTimeoutMax"/>. With
+/// <see cref="RaftReplicationOptions.AutoMembership"/> the leader does this on its own for every
+/// node it hears on the control channel (<see cref="NodeHeard"/>). A leader that
 /// removes or demotes itself keeps leading, without counting itself toward majorities, until that
 /// entry commits, and then steps down.
 /// <para>
@@ -187,6 +189,40 @@ internal sealed partial class RaftStateMachine
         if (LastMembershipOutcome == MembershipOutcome.Accepted)
         {
             CheckPromotions(now);
+        }
+    }
+
+    /// <summary>
+    /// The leader heard a discovery message from <paramref name="heard"/>'s node: it answers a node
+    /// whose removal committed with <see cref="Removed"/> and, with automatic membership, adds an
+    /// unknown node as a learner and promotes a learner once it has caught up. A node it cannot add
+    /// now, because another change is not committed yet, is added on one of its next heartbeats.
+    /// </summary>
+    private void HandleNodeHeard(NodeHeard heard, DateTimeOffset now)
+    {
+        var node = heard.Node;
+        if (Role != RaftRole.Leader || node == Self || AnswerTombstoned(node) || !_replication.AutoMembership)
+        {
+            return;
+        }
+
+        var current = Configuration;
+        if (current.IsVoter(node) || current.IsTombstoned(node))
+        {
+            return;
+        }
+
+        if (current.IsLearner(node))
+        {
+            // A learner left by an earlier leader, or added by hand: promote it once it has caught up.
+            _promotions.TryAdd(node, null);
+            return;
+        }
+
+        if (CanChangeConfiguration)
+        {
+            _promotions[node] = null;
+            AppendConfiguration(new ClusterConfiguration(current.Voters, current.Learners.Add(node), current.Tombstones), now);
         }
     }
 

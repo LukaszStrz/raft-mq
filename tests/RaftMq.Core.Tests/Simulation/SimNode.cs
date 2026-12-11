@@ -22,6 +22,8 @@ namespace RaftMq.Tests.Simulation;
 /// Snapshots follow the <see cref="Applier"/>: once enough entries are applied and durable, the
 /// node stores a snapshot of its sessions (the simulated state machine has no other state) with
 /// the configuration as of its last applied entry, and compacts its log; a leader sends it in chunks read from the disk to a follower too far behind.
+/// Every node broadcasts a discovery heartbeat each discovery interval, and a leader steps
+/// <see cref="NodeHeard"/> for each one it receives, so it adds and promotes the nodes it hears.
 /// A crash loses the machine, the writes in flight, the held messages and what was applied; a
 /// restart loads the disk and its snapshot, as <see cref="RaftNode"/> does on start.
 /// </remarks>
@@ -53,6 +55,7 @@ internal sealed class SimNode : IDisposable
     private readonly List<(long Sequence, long Floor)> _pendingReplacements = [];
     private SnapshotMetadata? _pendingCompaction;
     private ClusterConfiguration _appliedConfiguration = ClusterConfiguration.Empty;
+    private DateTimeOffset _nextDiscovery;
 
     public SimNode(Simulation simulation, NodeId id)
     {
@@ -129,6 +132,7 @@ internal sealed class SimNode : IDisposable
         }
 
         _simulation.Checker.OnStarted(this);
+        _nextDiscovery = now;
         _transport = new InMemoryTransport(_simulation.Hub);
         _transport.StartAsync(new TransportContext(Simulation.ClusterName, Id, OnMessage), CancellationToken.None)
             .GetAwaiter().GetResult();
@@ -176,8 +180,21 @@ internal sealed class SimNode : IDisposable
 
         while (_inbox.TryDequeue(out var envelope))
         {
-            Handle(Machine.Step(ReceivedMessage.FromEnvelope(envelope), now), now);
+            if (envelope.Body is Heartbeat)
+            {
+                // As the node does, only a leader looks at discovery heartbeats.
+                if (Machine.Role == RaftRole.Leader)
+                {
+                    Handle(Machine.Step(new NodeHeard(envelope.From), now), now);
+                }
+            }
+            else
+            {
+                Handle(Machine.Step(ReceivedMessage.FromEnvelope(envelope), now), now);
+            }
         }
+
+        BroadcastDiscovery(now);
 
         while (_writes.TryPeek(out var write) && write.Due <= now)
         {
@@ -278,10 +295,31 @@ internal sealed class SimNode : IDisposable
         Handle(Machine!.Step(new ReadRequest(id), now), now);
     }
 
+    /// <summary>
+    /// Broadcasts a discovery heartbeat every discovery interval, as the node does, unless a
+    /// term-and-vote write is pending: a heartbeat reveals the term, so the round waits for it.
+    /// </summary>
+    private void BroadcastDiscovery(DateTimeOffset now)
+    {
+        if (now < _nextDiscovery || _lastTermAndVoteWrite > _durableWrite)
+        {
+            return;
+        }
+
+        _nextDiscovery = now + _simulation.Options.Timing.DiscoveryHeartbeatInterval;
+        var heartbeat = new Heartbeat(Machine!.Role == RaftRole.Leader, [], [], []);
+        var envelope = new Envelope(ProtocolVersion.Current, Simulation.ClusterName, Id, null, Machine.CurrentTerm, Incarnation, heartbeat);
+        Sync(_transport!.BroadcastAsync(JsonMessageSerializer.Default.Serialize(envelope), CancellationToken.None));
+    }
+
     private ValueTask OnMessage(InboundMessage message)
     {
         var envelope = JsonMessageSerializer.Default.Deserialize(message.Payload);
-        if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or TimeoutNow or ReadIndex or ReadIndexResult
+        if (envelope.To is null && envelope.From != Id && envelope.Body is Heartbeat)
+        {
+            _inbox.Enqueue(envelope);
+        }
+        else if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or TimeoutNow or ReadIndex or ReadIndexResult
             or InstallSnapshot or InstallSnapshotResult or Removed)
         {
             _inbox.Enqueue(envelope);
