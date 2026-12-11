@@ -52,29 +52,27 @@ internal sealed partial class RaftNodeHost : IRaftNode
         Node().Node.ReadBarrierAsync(cancellationToken);
 
     /// <summary>
-    /// Leaves the cluster gracefully, as <see cref="IRaftNode.LeaveAsync"/> does. The host then
-    /// does not start a new node in place of this one.
+    /// Leaves the cluster gracefully, as <see cref="IRaftNode.LeaveAsync"/> does. Once the leave
+    /// completes the host does not start a new node in place of this one.
     /// </summary>
+    /// <remarks>
+    /// Cancelling only stops the wait: the leave goes on, so the host watches the leave itself
+    /// rather than this call. If the leave fails (it times out, the node is the only voter, or it
+    /// stopped), the node is still a member and is replaced as usual if it loses its identity later.
+    /// </remarks>
     public Task LeaveAsync(CancellationToken cancellationToken = default)
     {
-        var current = Node();
+        cancellationToken.ThrowIfCancellationRequested();
+        var node = Node().Node;
         Volatile.Write(ref _left, 1);
-        return LeaveAsync(current.Node, cancellationToken);
-    }
-
-    private async Task LeaveAsync(Engine.RaftNode node, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await node.LeaveAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            // The node gave up leaving and stays a member, so it is replaced as usual if it loses
-            // its identity later.
-            Volatile.Write(ref _left, 0);
-            throw;
-        }
+        var leave = node.LeaveAsync(CancellationToken.None);
+        _ = leave.ContinueWith(
+            static (task, state) => Volatile.Write(ref ((RaftNodeHost)state!)._left, 0),
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.NotOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return leave.WaitAsync(cancellationToken);
     }
 
     /// <inheritdoc/>

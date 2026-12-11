@@ -159,6 +159,48 @@ public sealed class HostedNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_node_told_to_leave_is_not_replaced_even_when_the_wait_is_cancelled()
+    {
+        var nodes = await _cluster.StartClusterAsync(3);
+        var leader = HostedCluster.Leader(nodes)!;
+        var leaver = nodes.First(node => node != leader);
+        var id = leaver.Node.Id;
+        using var cancel = new CancellationTokenSource();
+
+        var leave = leaver.Node.LeaveAsync(cancel.Token);
+        await cancel.CancelAsync();
+
+        var wait = () => leave;
+        await wait.Should().ThrowAsync<OperationCanceledException>();
+        await HostedCluster.WaitUntilAsync(() => leader.Node.Configuration.IsTombstoned(id), "the leave to go on and remove the node");
+        await Task.Delay(TimeSpan.FromMilliseconds(500), TestContext.Current.CancellationToken);
+        leaver.Node.Id.Should().Be(id, "the host does not replace a node the application told to leave");
+    }
+
+    [Fact]
+    public async Task A_node_whose_leave_failed_is_still_replaced_when_removed_later()
+    {
+        var nodes = await _cluster.StartClusterAsync(3, options => options.LeaveTimeout = TimeSpan.FromSeconds(1));
+        var leader = HostedCluster.Leader(nodes)!;
+        var leaver = nodes.First(node => node != leader);
+        var id = leaver.Node.Id;
+        var others = nodes.Where(node => node != leaver).Select(node => node.Node.Id).ToList();
+        _cluster.Hub.Partition([id], others);
+        using var cancel = new CancellationTokenSource();
+
+        // The caller stops waiting at once; the leave goes on and times out (after 1 s), cut off from the leader.
+        var leave = leaver.Node.LeaveAsync(cancel.Token);
+        await cancel.CancelAsync();
+        var wait = () => leave;
+        await wait.Should().ThrowAsync<OperationCanceledException>();
+        await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        _cluster.Hub.HealPartitions();
+        await HostedCluster.WaitUntilAsync(() => HostedCluster.Leader(nodes) is not null, "the cluster to settle after the partition");
+        await HostedCluster.Leader(nodes)!.Node.RemoveMemberAsync(id, TestContext.Current.CancellationToken);
+        await HostedCluster.WaitUntilAsync(() => leaver.Node.Id != id, "the host to replace the removed node");
+    }
+
+    [Fact]
     public async Task A_node_on_file_storage_resumes_after_a_restart_without_leaving()
     {
         var directory = Path.Combine(Path.GetTempPath(), "raftmq-it-" + Guid.NewGuid().ToString("N"));
