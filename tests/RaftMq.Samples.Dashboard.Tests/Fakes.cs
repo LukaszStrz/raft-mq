@@ -82,10 +82,13 @@ internal sealed class FakeControlClient : INodeControlClient
 
     public ConcurrentDictionary<Uri, Dictionary<string, string>> Items { get; } = new();
 
+    /// <summary>Control URLs whose status call throws this instead, as a malformed answer would.</summary>
+    public ConcurrentDictionary<Uri, Exception> StatusFailures { get; } = new();
+
     public Task<NodeStatusReport> GetStatusAsync(Uri controlUrl, CancellationToken ct) =>
-        Statuses.TryGetValue(controlUrl, out var status)
-            ? Task.FromResult(status)
-            : Task.FromException<NodeStatusReport>(new HttpRequestException("Connection refused"));
+        StatusFailures.TryGetValue(controlUrl, out var failure) ? Task.FromException<NodeStatusReport>(failure)
+        : Statuses.TryGetValue(controlUrl, out var status) ? Task.FromResult(status)
+        : Task.FromException<NodeStatusReport>(new HttpRequestException("Connection refused"));
 
     public Task<IReadOnlyDictionary<string, string>> GetItemsAsync(Uri controlUrl, CancellationToken ct) =>
         Task.FromResult<IReadOnlyDictionary<string, string>>(Items.GetValueOrDefault(controlUrl) ?? []);

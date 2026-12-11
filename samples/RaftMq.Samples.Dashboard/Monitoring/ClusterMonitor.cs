@@ -270,8 +270,9 @@ internal sealed partial class ClusterMonitor : BackgroundService
                 CultureInfo.InvariantCulture,
                 $"No answer within {PollTimeout.TotalSeconds:0} s"));
         }
-        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            // Whatever one node answers (or fails to), it stays that node's row: the round goes on.
             return new PolledNode(url, null, null, ex.Message);
         }
     }
