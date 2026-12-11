@@ -48,8 +48,9 @@ internal sealed record SimulationOptions(int Seed)
     public int? NodeCount { get; init; }
 
     /// <summary>
-    /// Gets the number of nodes that run but start outside the configuration, for leaders to add,
-    /// or <see langword="null"/> to draw 1 or 2 from the seed.
+    /// Gets the number of nodes that run but start outside the configuration, for leaders to add
+    /// on their own (automatic membership) or when the run asks them to, or <see langword="null"/>
+    /// to draw 1 or 2 from the seed.
     /// </summary>
     public int? SpareNodes { get; init; }
 
@@ -89,6 +90,7 @@ internal sealed record SimulationOptions(int Seed)
         ElectionTimeoutMin = TimeSpan.FromMilliseconds(300),
         ElectionTimeoutMax = TimeSpan.FromMilliseconds(600),
         HeartbeatInterval = TimeSpan.FromMilliseconds(50),
+        DiscoveryHeartbeatInterval = TimeSpan.FromMilliseconds(200),
         ClientSessionTimeout = TimeSpan.FromSeconds(2),
         ProposalRetryWindow = TimeSpan.FromSeconds(1),
     };
@@ -96,6 +98,7 @@ internal sealed record SimulationOptions(int Seed)
     /// <summary>
     /// Gets the replication limits. Snapshots are taken every few entries and sent in small chunks,
     /// so a run compacts often and a node that was down or cut off catches up by snapshot.
+    /// Automatic membership is on, as by default: leaders add every node they hear.
     /// </summary>
     public RaftReplicationOptions Replication { get; init; } = new()
     {

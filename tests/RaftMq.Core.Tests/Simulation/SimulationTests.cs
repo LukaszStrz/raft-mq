@@ -1,4 +1,5 @@
 using System.Globalization;
+using RaftMq.Engine;
 
 namespace RaftMq.Tests.Simulation;
 
@@ -53,6 +54,22 @@ public sealed class SimulationTests
         }
 
         installed.Should().BePositive();
+    }
+
+    [Fact]
+    public void Fourth_and_fifth_nodes_become_voters_without_configuration()
+    {
+        // Three voters and two nodes outside the configuration: leaders hear the two on the control
+        // channel, add them as learners and promote them, through crashes, partitions and changes.
+        for (var seed = 1; seed <= 10; seed++)
+        {
+            using var simulation = new Simulation(new SimulationOptions(seed) { NodeCount = 3, SpareNodes = 2 });
+            simulation.Run();
+
+            var leader = simulation.Nodes.Single(n => n.Machine!.Role == RaftRole.Leader);
+            leader.Machine!.CommittedConfiguration.Voters.Should().HaveCount(5)
+                .And.BeEquivalentTo(simulation.Nodes.Select(n => n.Id));
+        }
     }
 
     [Fact]

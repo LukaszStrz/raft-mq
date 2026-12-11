@@ -42,6 +42,7 @@ public sealed class RaftNodeBuilder
     private Random? _random;
     private ImmutableDictionary<string, string> _metadata = ImmutableDictionary.Create<string, string>(StringComparer.Ordinal);
     private bool _forwardProposals = true;
+    private bool _autoMembership = true;
     private bool _started;
 
     /// <summary>
@@ -195,6 +196,21 @@ public sealed class RaftNodeBuilder
     }
 
     /// <summary>
+    /// Sets whether membership is automatic. It is on by default: the leader adds every node it
+    /// hears on the control channel (one that is not a member and was never removed) as a learner,
+    /// and promotes it to voter once it has caught up. With it off (manual mode) discovery still
+    /// reports nodes in <see cref="IRaftNode.DiscoveredNodes"/>, and the application changes the
+    /// membership with <see cref="IRaftNode.AddMemberAsync"/> and <see cref="IRaftNode.RemoveMemberAsync"/>.
+    /// </summary>
+    /// <param name="enabled">Whether the leader adds and promotes nodes on its own.</param>
+    /// <returns>This builder.</returns>
+    public RaftNodeBuilder WithAutoMembership(bool enabled)
+    {
+        _autoMembership = enabled;
+        return this;
+    }
+
+    /// <summary>
     /// Starts the node: loads its storage, joins the transport and starts its event loop.
     /// </summary>
     /// <param name="cancellationToken">Cancels the start.</param>
@@ -236,7 +252,7 @@ public sealed class RaftNodeBuilder
             _timeProvider,
             _loggerFactory,
             _timing,
-            _replication,
+            _replication with { AutoMembership = _autoMembership },
             _random ?? new Random(),
             JsonMessageSerializer.Default,
             _stateMachine,

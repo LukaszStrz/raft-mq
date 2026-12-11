@@ -11,7 +11,7 @@ namespace RaftMq.Tests.Simulation;
 /// fault-injecting InMemory transport, on a <see cref="FakeTimeProvider"/>, with random proposals,
 /// message loss, delay, duplication and reordering, partitions, slow disks, crashes, restarts and
 /// read barriers on random nodes, with snapshots, log compaction and snapshot transfers. Leaders
-/// add nodes that are not members (as learners, promoted once caught up) and remove members, the
+/// add the nodes they hear on their own (automatic membership), and also add nodes that are not members (as learners, promoted once caught up) and remove members, the
 /// leader itself included, one change at a time; a removed node, often down when its removal
 /// commits, learns of it when it comes back, wipes its disk and starts again under a new id. Simulated clients retry proposals with the same id, possibly through another
 /// leader, as a duplicated or reordered forward or a caller's retry would, give up on some, and
@@ -347,7 +347,8 @@ internal sealed class Simulation : IDisposable
     /// <summary>
     /// Heals the network, restarts every node and checks liveness: within
     /// <see cref="SimulationOptions.RecoveryLimit"/> a leader commits one more command and every
-    /// member of its configuration applies it.
+    /// member of its configuration applies it, and, with automatic membership, every node is a
+    /// voter of the leader's committed configuration.
     /// </summary>
     private void Recover()
     {
@@ -373,7 +374,14 @@ internal sealed class Simulation : IDisposable
                 if (Nodes.Where(n => members!.IsMember(n.Id)).All(n => n.AppliedIndex >= marker.Index
                     && (n.Machine!.Log.TermAt(marker.Index) ?? Checker.CommittedTermAt(marker.Index)) == marker.Term))
                 {
-                    return;
+                    // With automatic membership, every node also ends up a voter: spares and nodes
+                    // that rejoined under a new id after their removal were added on their own.
+                    if (!Options.Replication.AutoMembership || AllVoters())
+                    {
+                        return;
+                    }
+
+                    continue;
                 }
 
                 // A new leader may have replaced the command before it committed: propose it again.
@@ -391,9 +399,17 @@ internal sealed class Simulation : IDisposable
             }
         }
 
+        var unjoined = Options.Replication.AutoMembership && !AllVoters() ? " Not every node became a voter on its own." : string.Empty;
         var states = string.Join("; ", Nodes.Select(n => $"{n.Id}: {n.Machine!.Role} term {n.Machine.CurrentTerm}, log {n.Machine.Log.LastIndex}, applied {n.AppliedIndex}, {n.Machine.Configuration}"));
-        Fail(InvariantChecker.Liveness, $"the healed cluster did not apply a new command on every member within {Options.RecoveryLimit.TotalSeconds} s (marker {marker}). {states}");
+        Fail(InvariantChecker.Liveness, $"the healed cluster did not apply a new command on every member within {Options.RecoveryLimit.TotalSeconds} s (marker {marker}).{unjoined} {states}");
     }
+
+    /// <summary>
+    /// Gets whether there is one leader and every node is a voter of its committed configuration.
+    /// </summary>
+    private bool AllVoters() =>
+        Nodes.Where(n => n.Machine!.Role == RaftRole.Leader).ToList() is [var leader]
+        && Nodes.All(n => leader.Machine!.CommittedConfiguration.IsVoter(n.Id));
 
     private void WaitForDeliveries()
     {

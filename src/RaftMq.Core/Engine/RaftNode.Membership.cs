@@ -1,15 +1,19 @@
 using Microsoft.Extensions.Logging;
+using RaftMq.Messages;
 
 namespace RaftMq.Engine;
 
 /// <content>
-/// Manual membership changes and the <see cref="MembershipChanged"/> event. A request goes to the
+/// Automatic and manual membership changes, and the <see cref="MembershipChanged"/> event. With
+/// automatic membership the leader adds the nodes it hears on the control channel and promotes
+/// them once caught up (<see cref="NodeHeard"/>). A request goes to the
 /// loop, which steps the state machine with <see cref="ChangeMembership"/>; an accepted change
 /// waits until the committed configuration shows it, and fails with
 /// <see cref="NotLeaderException"/> if the node stops leading first.
 /// </content>
 internal sealed partial class RaftNode
 {
+    private readonly bool _autoMembership;
     private readonly List<MembershipWaiter> _membershipWaiters = [];
     private ClusterConfiguration _configuration;
 
@@ -70,6 +74,32 @@ internal sealed partial class RaftNode
             default:
                 request.Completion.TrySetException(NotLeader(_machine.Leader));
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Has the leader step <see cref="NodeHeard"/> for a discovery message that may need it: one
+    /// from a node whose removal committed, which it answers with <see cref="Removed"/>, or, with
+    /// automatic membership, from a node that is not a voter of the configuration in effect and is
+    /// discovering (empty incarnation) or of this cluster's incarnation. A node of another
+    /// incarnation formed a cluster of its own, which only split-bootstrap detection may merge.
+    /// Runs on the transport's thread.
+    /// </summary>
+    private void OnNodeHeard(Envelope envelope)
+    {
+        if (!IsLeader)
+        {
+            return;
+        }
+
+        var from = envelope.From;
+        var tombstoned = Volatile.Read(ref _tombstones).Contains(from);
+        var joining = _autoMembership
+            && !Configuration.IsVoter(from)
+            && (envelope.Incarnation.Length == 0 || envelope.Incarnation == _incarnation);
+        if (tombstoned || joining)
+        {
+            Enqueue(new NodeHeard(from));
         }
     }
 

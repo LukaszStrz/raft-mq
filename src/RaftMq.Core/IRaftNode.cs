@@ -182,7 +182,9 @@ public interface IRaftNode : IAsyncDisposable
     /// The call is idempotent, so it is safe to call again after any failure: on a learner it
     /// only promotes, and on a voter it does nothing. The node must be running and reachable
     /// through the transport, and must not have been removed before (removed ids never return).
-    /// Every membership change goes through the leader, one at a time.
+    /// Every membership change goes through the leader, one at a time. It is meant for manual
+    /// mode (<see cref="RaftNodeBuilder.WithAutoMembership"/> off); with automatic membership the
+    /// leader adds every node it hears on its own, but the call works too.
     /// </remarks>
     /// <param name="node">The node to add.</param>
     /// <param name="cancellationToken">Stops waiting. The change goes on.</param>
