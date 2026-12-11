@@ -52,7 +52,7 @@ public sealed class RaftNodeBootstrapTests
     }
 
     [Fact]
-    public async Task A_node_outside_the_initial_set_joins_the_existing_cluster_and_can_be_added()
+    public async Task A_node_outside_the_initial_set_joins_the_existing_cluster_and_is_promoted()
     {
         await using var kit = new NodeTestKit();
         foreach (var (id, i) in new[] { A, B, C, D }.Select((id, i) => (id, i)))
@@ -62,15 +62,11 @@ public sealed class RaftNodeBootstrapTests
 
         var late = kit.Nodes.Single(n => n.Id == D);
         await kit.RunUntilAsync(() => kit.Leaders.Count() == 1 && !late.IsBootstrapping, Limit, "A, B and C form the cluster and D joins it");
-        late.Configuration.Should().Be(ThreeVoters, "a joining node starts from the cluster's first configuration");
-        late.Role.Should().Be(RaftRole.Follower);
+        late.Configuration.Voters.Should().Equal(A, B, C);
 
+        // The leader adds the joined node as a learner and promotes it once it caught up from index 1.
+        await kit.RunUntilAsync(() => kit.Nodes.All(n => n.Configuration.IsVoter(D)), Limit, "the joined node is promoted");
         var leader = kit.Leaders.Single();
-        var add = leader.AddMemberAsync(D, Ct);
-        await kit.RunUntilAsync(() => add.IsCompleted, Limit, "the joined node catches up and is promoted");
-        await add;
-
-        kit.Nodes.Should().AllSatisfy(n => n.Configuration.IsVoter(D).Should().BeTrue());
         await kit.RunUntilAsync(() => late.AppliedIndex == leader.CommitIndex, Limit, "the new voter applies the log from its start");
     }
 

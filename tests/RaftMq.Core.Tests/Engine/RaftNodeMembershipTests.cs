@@ -16,12 +16,15 @@ public sealed class RaftNodeMembershipTests
     public async Task Added_node_joins_as_a_learner_catches_up_and_becomes_a_voter()
     {
         await using var kit = new NodeTestKit();
-        var (leader, _) = await StartClusterAsync(kit, seed: 1);
+
+        // Manual mode: otherwise the leader could add the joiner on hearing it, before the test
+        // subscribes to its events.
+        var (leader, _) = await StartClusterAsync(kit, seed: 1, b => b.WithAutoMembership(false));
         var before = leader.ProposeAsync(KeyValueStateMachine.SetCommand("before", "1"u8), Ct);
         await kit.RunUntilAsync(() => before.IsCompleted, TimeSpan.FromSeconds(5), "the cluster commits a command");
 
         var state = new KeyValueStateMachine();
-        var joiner = await kit.StartAsync(D, ThreeVoters, seed: 40, stateMachine: state);
+        var joiner = await kit.StartAsync(D, ThreeVoters, seed: 40, stateMachine: state, configure: b => b.WithAutoMembership(false));
         joiner.Configuration.IsMember(D).Should().BeFalse();
         var changes = new ConcurrentQueue<MembershipChangedEventArgs>();
         joiner.MembershipChanged += (_, e) => changes.Enqueue(e);
@@ -121,13 +124,13 @@ public sealed class RaftNodeMembershipTests
         await remove.Invoking(t => t).Should().ThrowAsync<NotLeaderException>();
     }
 
-    internal static async Task<(RaftNode Leader, Dictionary<NodeId, GatedStorage> Storages)> StartClusterAsync(NodeTestKit kit, int seed)
+    internal static async Task<(RaftNode Leader, Dictionary<NodeId, GatedStorage> Storages)> StartClusterAsync(NodeTestKit kit, int seed, Action<RaftNodeBuilder>? configure = null)
     {
         var storages = new Dictionary<NodeId, GatedStorage>();
         foreach (var (id, i) in new[] { A, B, C }.Select((id, i) => (id, i)))
         {
             storages[id] = new GatedStorage();
-            await kit.StartAsync(id, ThreeVoters, storages[id], seed: (seed * 10) + i);
+            await kit.StartAsync(id, ThreeVoters, storages[id], seed: (seed * 10) + i, configure: configure);
         }
 
         await kit.RunUntilAsync(() => kit.Leaders.Count() == 1, TimeSpan.FromSeconds(30), "three nodes elect a leader");

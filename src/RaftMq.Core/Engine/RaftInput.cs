@@ -146,6 +146,17 @@ internal sealed record InitializeConfiguration(ClusterConfiguration Configuratio
 internal sealed record ChangeMembership(NodeId Node, MembershipAction Action) : RaftInput;
 
 /// <summary>
+/// A discovery message (<c>Announce</c> or <c>Heartbeat</c>) from <paramref name="Node"/> reached
+/// the node. A leader answers a node whose removal committed with <c>Removed</c>. With
+/// <see cref="RaftReplicationOptions.AutoMembership"/>, it also adds a node that is not a member
+/// and not tombstoned as a learner, if it may change the configuration now, and promotes a learner
+/// once it has caught up; a node it cannot add yet is added on one of its next heartbeats. Others
+/// ignore it.
+/// </summary>
+/// <param name="Node">The node that sent the discovery message.</param>
+internal sealed record NodeHeard(NodeId Node) : RaftInput;
+
+/// <summary>
 /// A membership change the leader can make.
 /// </summary>
 internal enum MembershipAction

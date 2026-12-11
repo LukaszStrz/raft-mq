@@ -741,3 +741,4 @@ RaftMq.MembershipChangedEventArgs.MembershipChangedEventArgs(RaftMq.ClusterConfi
 RaftMq.MembershipChangedEventArgs.PreviousConfiguration.get -> RaftMq.ClusterConfiguration!
 RaftMq.MembershipChangedEventArgs.Term.get -> long
 static RaftMq.BootstrapMode.ExpectInitialMembers(int count) -> RaftMq.BootstrapMode!
+RaftMq.RaftNodeBuilder.WithAutoMembership(bool enabled) -> RaftMq.RaftNodeBuilder!

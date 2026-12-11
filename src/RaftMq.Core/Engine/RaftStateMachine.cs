@@ -207,6 +207,9 @@ internal sealed partial class RaftStateMachine
             case InitializeConfiguration initialize:
                 HandleInitializeConfiguration(initialize, now);
                 break;
+            case NodeHeard heard:
+                HandleNodeHeard(heard, now);
+                break;
         }
 
         StepDownIfRemoved(now);

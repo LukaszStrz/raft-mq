@@ -7,7 +7,7 @@ namespace RaftMq.Engine;
 /// <content>
 /// Removal from the cluster. Once a node's removal commits it is tombstoned for good: the state
 /// machine answers its messages with <see cref="Removed"/>, and so does the leader when it hears the
-/// node's discovery messages (a removed learner never sends Raft messages). A node that gets
+/// node's discovery messages (a removed learner never sends Raft messages; see <see cref="NodeHeard"/>). A node that gets
 /// <see cref="Removed"/>, or learns that its own removal committed, stops like a node whose loop
 /// failed, and then wipes its storage, so nothing of its identity can come back.
 /// </content>
@@ -29,22 +29,6 @@ internal sealed partial class RaftNode
     /// Gets whether the loop must stop and wipe the storage: the node was removed, or gave up its identity.
     /// </summary>
     private bool MustWipe => _machine.IsRemoved || _abandoned;
-
-    /// <summary>
-    /// Has the leader answer a discovery message from a tombstoned node. Runs on the transport's thread.
-    /// </summary>
-    private void AnswerIfTombstoned(Envelope envelope)
-    {
-        if (IsLeader && Volatile.Read(ref _tombstones).Contains(envelope.From))
-        {
-            Enqueue(new AnswerRemoved(envelope.From));
-        }
-    }
-
-    private ValueTask AnswerRemovedAsync(NodeId node, CancellationToken ct) =>
-        _machine.Role == RaftRole.Leader && _machine.CommittedConfiguration.IsTombstoned(node)
-            ? DispatchAsync(new OutboundMessage(node, _machine.CurrentTerm, new Removed()), ct)
-            : default;
 
     /// <summary>
     /// Stops the node after its removal: refuses further inputs, fails what waits, stops the
@@ -82,6 +66,4 @@ internal sealed partial class RaftNode
 
     [LoggerMessage(EventId = 2012, Level = LogLevel.Information, Message = "Node {Node} wiped its storage.")]
     private static partial void LogWiped(ILogger logger, NodeId node);
-
-    private sealed record AnswerRemoved(NodeId Node);
 }
