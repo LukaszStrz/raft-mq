@@ -89,6 +89,13 @@ public sealed class NodeSettingsTests
         settings.ResolvePort().Should().BePositive();
     }
 
+    [Fact]
+    public void Parent_process_id_is_read()
+    {
+        NodeSettings.From(Configuration()).ParentProcessId.Should().BeNull();
+        NodeSettings.From(Configuration("--parent-pid", "4242")).ParentProcessId.Should().Be(4242);
+    }
+
     private static IConfiguration Configuration(params string[] args) =>
         new ConfigurationBuilder().AddCommandLine(args).Build();
 }

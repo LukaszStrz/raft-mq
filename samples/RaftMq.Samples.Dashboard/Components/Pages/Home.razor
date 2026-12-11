@@ -1,0 +1,168 @@
+@page "/"
+@implements IDisposable
+@inject NodeProcessManager Manager
+
+<PageTitle>raft-mq dashboard</PageTitle>
+
+<section class="toolbar">
+    <span>Cluster <strong>@Manager.Cluster</strong></span>
+    <button class="primary" disabled="@Manager.AnyAlive" @onclick="StartCluster"
+            title="Spawns the 3 nodes ExpectInitialMembers(3) waits for">
+        Start cluster
+    </button>
+    <button @onclick="Spawn" title="Spawns one more node; it joins the running cluster">Spawn node</button>
+    <button disabled="@(!_nodes.Any(static node => !node.IsAlive))" @onclick="Manager.ClearExited">Clear exited</button>
+</section>
+
+@if (_error is not null)
+{
+    <p class="error" role="alert">@_error</p>
+}
+
+@if (_nodes.Count == 0)
+{
+    <p class="empty">No nodes yet. Start a cluster: three node processes form it on their own.</p>
+}
+else
+{
+    <table class="nodes">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Node id</th>
+                <th>PID</th>
+                <th>Control endpoint</th>
+                <th>Process</th>
+                <th>Network</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var node in _nodes)
+            {
+                <tr class="@node.State.ToString().ToLowerInvariant()">
+                    <td>@node.Name</td>
+                    <td><code title="@node.NodeId">@node.NodeId.ToString()[..8]</code></td>
+                    <td>@node.ProcessId</td>
+                    <td><a href="@(new Uri(node.ControlUrl, "status"))" target="_blank" rel="noopener">@node.ControlUrl</a></td>
+                    <td>
+                        @StateText(node)
+                        @if (node.LastError is not null)
+                        {
+                            <div class="error">@node.LastError</div>
+                        }
+                    </td>
+                    <td>@(node.IsAlive ? node.NetworkPaused ? "paused" : "up" : "")</td>
+                    <td>
+                        <div class="actions">
+                            <button disabled="@(node.State != NodeProcessState.Running)" @onclick="() => StopAsync(node)"
+                                    title="Leaves the cluster gracefully, then exits">
+                                Stop
+                            </button>
+                            <button class="danger" disabled="@(!node.IsAlive)" @onclick="() => Kill(node)" title="Kills the process, as a crash would">
+                                Kill
+                            </button>
+                            @if (node.NetworkPaused)
+                            {
+                                <button disabled="@(!node.IsAlive)" @onclick="() => SetNetworkPausedAsync(node, false)">Resume network</button>
+                            }
+                            else
+                            {
+                                <button disabled="@(!node.IsAlive)" @onclick="() => SetNetworkPausedAsync(node, true)"
+                                        title="Drops every message in and out, as in a network partition">
+                                    Pause network
+                                </button>
+                            }
+                        </div>
+                    </td>
+                </tr>
+                <tr class="output">
+                    <td colspan="7">
+                        <details>
+                            <summary>Output (@node.RecentOutput.Count lines)</summary>
+                            <pre>@string.Join('\n', node.RecentOutput)</pre>
+                        </details>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(1);
+
+    private IReadOnlyList<NodeProcessInfo> _nodes = [];
+    private string? _error;
+    private Timer? _refresh;
+
+    protected override void OnInitialized()
+    {
+        _nodes = Manager.Nodes;
+        Manager.Changed += OnChanged;
+
+        // Node output arrives line by line without a Changed event; refresh it once a second.
+        _refresh = new Timer(_ => OnChanged(null, EventArgs.Empty), null, RefreshInterval, RefreshInterval);
+    }
+
+    public void Dispose()
+    {
+        Manager.Changed -= OnChanged;
+        _refresh?.Dispose();
+    }
+
+    private void OnChanged(object? sender, EventArgs e) => _ = InvokeAsync(() =>
+    {
+        _nodes = Manager.Nodes;
+        StateHasChanged();
+    });
+
+    private static string StateText(NodeProcessInfo node) => node.State switch
+    {
+        NodeProcessState.Exited => $"exited ({node.ExitCode})",
+        NodeProcessState.Killed => "killed",
+        NodeProcessState.Stopping => "leaving",
+        _ => "running",
+    };
+
+    private void StartCluster() => Run(() => Manager.StartCluster());
+
+    private void Spawn() => Run(() => Manager.Spawn());
+
+    private void Kill(NodeProcessInfo node) => Run(() => Manager.Kill(node.Name));
+
+    private Task StopAsync(NodeProcessInfo node) => RunAsync(ct => Manager.StopAsync(node.Name, ct));
+
+    private Task SetNetworkPausedAsync(NodeProcessInfo node, bool paused) =>
+        RunAsync(ct => Manager.SetNetworkPausedAsync(node.Name, paused, ct));
+
+    private void Run(Action action)
+    {
+        _error = null;
+        try
+        {
+            action();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+        {
+            _error = ex.Message;
+        }
+
+        _nodes = Manager.Nodes;
+    }
+
+    private async Task RunAsync(Func<CancellationToken, Task> action)
+    {
+        _error = null;
+        try
+        {
+            await action(CancellationToken.None);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _error = ex.Message;
+        }
+
+        _nodes = Manager.Nodes;
+    }
+}

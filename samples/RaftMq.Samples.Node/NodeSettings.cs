@@ -31,6 +31,12 @@ internal sealed record NodeSettings
 
     public required bool LeaveOnShutdown { get; init; }
 
+    /// <summary>
+    /// The id of a process this node stops with, or <see langword="null"/>. The dashboard passes its own,
+    /// so its node processes stop when it exits, even when it crashes.
+    /// </summary>
+    public int? ParentProcessId { get; init; }
+
     public static NodeSettings From(IConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
@@ -52,6 +58,9 @@ internal sealed record NodeSettings
             LeaveOnShutdown = configuration["leave-on-shutdown"] is { Length: > 0 } leave
                 ? bool.Parse(leave)
                 : storage is null,
+            ParentProcessId = configuration["parent-pid"] is { Length: > 0 } parent
+                ? int.Parse(parent, NumberStyles.None, CultureInfo.InvariantCulture)
+                : null,
         };
     }
 

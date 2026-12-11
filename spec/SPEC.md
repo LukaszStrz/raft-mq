@@ -896,7 +896,11 @@ Two projects plus a compose file. RabbitMQ is assumed to run in Docker
   - Optionally links to the RabbitMQ management UI to show the queues the cluster created.
 
 Nodes run as child processes of the dashboard (D-9), because kill and pause are realistic only
-with process isolation.
+with process isolation. Each node gets a new id, a free control port on `127.0.0.1` and
+`--parent-pid` with the dashboard's process id, so it stops when the dashboard exits even if the
+dashboard crashes. Graceful stop calls the node's `POST /leave`; if the leave fails the node keeps
+running and the dashboard shows why, and a node that has left but not exited after a stop timeout
+(30 s) is killed. When the dashboard stops, it kills every node process still running.
 
 ## Boundaries
 
