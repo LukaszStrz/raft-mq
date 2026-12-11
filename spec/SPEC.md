@@ -402,7 +402,7 @@ start ─► Discovering ─┬─ bootstrap (member of the initial set) ──�
 
 Voter ── silent for StaleNodeTimeout ─► Learner (demoted) ── still silent ─► removed
 Voter or Learner ── LeaveAsync / shutdown ─► Leaving ─► removed ─► stopped
-removed ─► wipe storage, new NodeId ─► Discovering
+removed ─► wipe storage, stop ─► host starts a new node with a new NodeId ─► Discovering
 ```
 
 1. **Announce.** On start a node broadcasts `Announce {nodeId, version, startedAt, metadata}` on
@@ -466,13 +466,18 @@ Rules that keep this safe:
   NodeIds (every id ever removed), so it survives leader changes. The leader never adds a
   tombstoned id back. A removed node usually cannot learn of its removal from the log, because a
   configuration takes effect when appended and the leader stops replicating to it (dissertation
-  §4.2.2). So once the removal entry **commits**, the leader sends `Removed` to that node, and
-  answers any later message from a tombstoned id the same way. `Removed` is sent only for
-  committed removals, so a removal that is later truncated never makes a node wipe itself. On
-  `Removed` (or on applying its own removal, if it gets that far) the node stops voting, **wipes
-  its storage** (term, vote, log, snapshot and configuration), takes a **new** NodeId and starts
-  discovery again, so nothing from its old identity carries over. This avoids the known hazard of
-  a removed server disrupting elections. Tombstones are pruned only by a later spec (they are 16
+  §4.2.2). So once the removal entry **commits**, the leader sends `Removed` to that node. Every
+  node answers any later Raft message from an id that its committed configuration tombstones
+  with `Removed` and otherwise ignores it (no term change, no vote), and the leader answers that
+  id's discovery heartbeats the same way, since a removed learner sends no Raft messages.
+  `Removed` is sent only for committed removals, so a removal that is later truncated never makes
+  a node wipe itself. On `Removed` (or on learning that its own removal committed, if it gets that
+  far) the node stops voting, **wipes its storage** (term, vote, log, snapshot and configuration)
+  and stops: its calls fail with an error saying it was removed. Its transport and state machine
+  hold its old identity, so the node does not restart itself: the hosted service (or the
+  application) starts a **new** node with a **new** NodeId and empty state, which joins as any new
+  node does, so nothing from its old identity carries over. This avoids the known hazard of a
+  removed server disrupting elections. Tombstones are pruned only by a later spec (they are 16
   bytes each; V1 keeps them all).
 - **`AutoMembership` can be turned off** (`Manual` mode): discovery still reports nodes, and the
   app calls `AddMemberAsync` / `RemoveMemberAsync` itself. Both run on the leader only (a

@@ -149,4 +149,32 @@ internal static class EngineTestKit
 
     public static ReceivedMessage PreVoteFrom(NodeId from, long term, long lastLogIndex = 0, long lastLogTerm = 0) =>
         new(from, term, new RequestVote(lastLogIndex, lastLogTerm, PreVote: true, LeadershipTransfer: false));
+
+    /// <summary>
+    /// Makes node A of <see cref="ThreeVoters"/> leader of term 1 with its no-op committed.
+    /// </summary>
+    public static (RaftStateMachine Node, DateTimeOffset Now) CommittedLeader()
+    {
+        var (node, now) = Leader();
+        Commit(node, now);
+        node.CommitIndex.Should().Be(1);
+        return (node, now);
+    }
+
+    /// <summary>
+    /// Makes the leader's log durable and has B acknowledge all of it, which commits it in any
+    /// configuration where A and B are a majority.
+    /// </summary>
+    public static void Commit(RaftStateMachine node, DateTimeOffset now)
+    {
+        node.Step(new LogPersisted(node.Log.LastIndex, node.Log.LastTerm), now);
+        node.Step(Ack(B, node.CurrentTerm, node.Log.LastIndex), now);
+        node.CommitIndex.Should().Be(node.Log.LastIndex);
+    }
+
+    /// <summary>
+    /// Returns a configuration entry holding <paramref name="configuration"/>.
+    /// </summary>
+    public static LogEntry ConfigurationEntry(long index, long term, ClusterConfiguration configuration) =>
+        new(index, term, LogEntryKind.Configuration, T0, ConfigurationPayload.Encode(configuration));
 }

@@ -104,6 +104,13 @@ internal sealed partial class RaftStateMachine
         _persistedIndex = _log.LastIndex;
         Role = FollowerRole;
         ResetElectionDeadline(now);
+
+        // A node restarted after it learned of its own removal, before it wiped its storage.
+        IsRemoved = CommittedConfiguration.IsTombstoned(self);
+        if (IsRemoved)
+        {
+            Role = RaftRole.Follower;
+        }
     }
 
     /// <summary>
@@ -142,7 +149,9 @@ internal sealed partial class RaftStateMachine
     /// otherwise the election deadline or the moment to ask the leader again for a read index,
     /// whichever comes first.
     /// </summary>
-    public DateTimeOffset NextDeadline => Role == RaftRole.Leader
+    public DateTimeOffset NextDeadline => IsRemoved
+        ? DateTimeOffset.MaxValue
+        : Role == RaftRole.Leader
         ? Min(Min(_heartbeatDue, QuorumDeadline()), _transferTarget is null ? DateTimeOffset.MaxValue : _transferDeadline)
         : Min(_electionDeadline, ForwardedReadDeadline());
 
@@ -161,6 +170,10 @@ internal sealed partial class RaftStateMachine
     public StepResult Step(RaftInput input, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(input);
+        if (IsRemoved)
+        {
+            return StepResult.None;
+        }
 
         var before = Status;
         var commitBefore = CommitIndex;
@@ -194,6 +207,7 @@ internal sealed partial class RaftStateMachine
         }
 
         StepDownIfRemoved(now);
+        OnCommitAdvanced(commitBefore, now);
 
         FinishReads(now);
         return TakeResult(before, commitBefore);
@@ -228,6 +242,17 @@ internal sealed partial class RaftStateMachine
     private void HandleMessage(ReceivedMessage message, DateTimeOffset now)
     {
         if (message.From == Self)
+        {
+            return;
+        }
+
+        if (message.Body is Removed)
+        {
+            BecomeRemoved(now);
+            return;
+        }
+
+        if (AnswerTombstoned(message.From))
         {
             return;
         }
@@ -475,8 +500,14 @@ internal sealed partial class RaftStateMachine
     {
         var status = Status;
         var log = TakeLogWrite();
+        var removed = IsRemoved;
+        if (removed)
+        {
+            _outbox.Clear();
+            _chunkRequests.Clear();
+        }
         if (!_persistPending && _outbox.Count == 0 && status == before && log is null && CommitIndex == commitBefore && _readResults.Count == 0
-            && _chunkRequests.Count == 0 && _install is null)
+            && _chunkRequests.Count == 0 && _install is null && !removed)
         {
             return StepResult.None;
         }
@@ -497,6 +528,7 @@ internal sealed partial class RaftStateMachine
             CommitIndex == commitBefore ? null : CommitIndex,
             TakeReadResults(),
             chunks,
-            install);
+            install,
+            removed);
     }
 }

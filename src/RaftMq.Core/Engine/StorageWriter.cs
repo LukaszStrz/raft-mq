@@ -32,6 +32,7 @@ internal sealed class StorageWriter : IAsyncDisposable
 
     private readonly CancellationTokenSource _stopping = new();
     private readonly Task _run;
+    private int _disposed;
 
     /// <summary>
     /// Creates the writer and starts its loop.
@@ -59,10 +60,17 @@ internal sealed class StorageWriter : IAsyncDisposable
     }
 
     /// <summary>
-    /// Stops the writer: cancels the write in progress and drops the queued ones.
+    /// Stops the writer: cancels the write in progress and drops the queued ones. A second call
+    /// waits for the writer to stop.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            await _run.ConfigureAwait(false);
+            return;
+        }
+
         _queue.Writer.TryComplete();
         await _stopping.CancelAsync().ConfigureAwait(false);
         await _run.ConfigureAwait(false);

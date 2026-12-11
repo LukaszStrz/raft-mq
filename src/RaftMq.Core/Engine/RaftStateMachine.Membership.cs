@@ -1,3 +1,5 @@
+using RaftMq.Messages;
+
 namespace RaftMq.Engine;
 
 /// <content>
@@ -11,6 +13,13 @@ namespace RaftMq.Engine;
 /// commit index for a whole <see cref="RaftTimingOptions.ElectionTimeoutMax"/>. A leader that
 /// removes or demotes itself keeps leading, without counting itself toward majorities, until that
 /// entry commits, and then steps down.
+/// <para>
+/// A removed id is tombstoned in the configuration and never added back. Once its removal commits,
+/// the leader sends it <see cref="Removed"/>, and every node answers a later message from it with
+/// <see cref="Removed"/> instead of handling it. A node that gets <see cref="Removed"/>, or learns
+/// that its own removal committed, is <see cref="IsRemoved"/>: it never acts again, and the node
+/// runtime wipes its storage.
+/// </para>
 /// </content>
 internal sealed partial class RaftStateMachine
 {
@@ -43,6 +52,12 @@ internal sealed partial class RaftStateMachine
     /// Gets how the leader answered the last <see cref="ChangeMembership"/> it was stepped with.
     /// </summary>
     public MembershipOutcome? LastMembershipOutcome { get; private set; }
+
+    /// <summary>
+    /// Gets whether this node was removed from the cluster: it got <see cref="Removed"/>, or its
+    /// committed configuration tombstones it. A removed node ignores every input from then on.
+    /// </summary>
+    public bool IsRemoved { get; private set; }
 
     /// <summary>
     /// Gets the learners the leader will promote once they have caught up.
@@ -228,7 +243,7 @@ internal sealed partial class RaftStateMachine
         }
 
         _promotions.Remove(node);
-        AppendConfiguration(new ClusterConfiguration(current.Voters.Remove(node), current.Learners.Remove(node), current.Tombstones), now);
+        AppendConfiguration(new ClusterConfiguration(current.Voters.Remove(node), current.Learners.Remove(node), current.Tombstones.Add(node)), now);
         return MembershipOutcome.Accepted;
     }
 
@@ -313,6 +328,60 @@ internal sealed partial class RaftStateMachine
         {
             BecomeFollower(CurrentTerm, leader: null, now);
         }
+    }
+
+    /// <summary>
+    /// Answers a message from a node that a committed removal tombstoned with <see cref="Removed"/>,
+    /// so that it wipes itself instead of disrupting elections. Only committed removals count: a
+    /// removal that a new leader may still truncate never makes a node wipe itself.
+    /// </summary>
+    /// <returns>Whether the sender is tombstoned, and the message must be ignored.</returns>
+    private bool AnswerTombstoned(NodeId from)
+    {
+        if (!CommittedConfiguration.IsTombstoned(from))
+        {
+            return false;
+        }
+
+        Send(from, new Removed());
+        return true;
+    }
+
+    /// <summary>
+    /// After the commit index moved: a node whose own removal committed is removed, and a leader
+    /// tells each node whose removal just committed.
+    /// </summary>
+    private void OnCommitAdvanced(long commitBefore, DateTimeOffset now)
+    {
+        if (CommitIndex == commitBefore)
+        {
+            return;
+        }
+
+        var committed = CommittedConfiguration;
+        if (committed.IsTombstoned(Self))
+        {
+            BecomeRemoved(now);
+            return;
+        }
+
+        if (Role == RaftRole.Leader)
+        {
+            foreach (var node in committed.Tombstones.Except(ConfigurationAt(commitBefore).Tombstones))
+            {
+                Send(node, new Removed());
+            }
+        }
+    }
+
+    /// <summary>
+    /// Stops this node for good: it no longer votes, campaigns, leads or answers. What it was about
+    /// to send in this step is dropped.
+    /// </summary>
+    private void BecomeRemoved(DateTimeOffset now)
+    {
+        BecomeFollower(CurrentTerm, leader: null, now);
+        IsRemoved = true;
     }
 
     /// <summary>

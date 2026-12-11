@@ -30,6 +30,7 @@ internal sealed class StepResult
     /// <param name="reads">The node's own reads that finished.</param>
     /// <param name="snapshotChunks">The snapshot chunks to read and send.</param>
     /// <param name="installSnapshot">A snapshot received from the leader, to store and restore.</param>
+    /// <param name="removed">Whether the node was removed from the cluster in this step.</param>
     public StepResult(
         TermAndVote? persist,
         ImmutableArray<OutboundMessage> messages,
@@ -38,8 +39,10 @@ internal sealed class StepResult
         long? commitIndex = null,
         ImmutableArray<ReadResult> reads = default,
         ImmutableArray<SnapshotChunkRequest> snapshotChunks = default,
-        SnapshotInstall? installSnapshot = null)
+        SnapshotInstall? installSnapshot = null,
+        bool removed = false)
     {
+        Removed = removed;
         SnapshotChunks = snapshotChunks.IsDefault ? [] : snapshotChunks;
         InstallSnapshot = installSnapshot;
         Persist = persist;
@@ -108,10 +111,17 @@ internal sealed class StepResult
     public SnapshotInstall? InstallSnapshot { get; }
 
     /// <summary>
+    /// Gets whether the node was removed from the cluster in this step (see
+    /// <see cref="RaftStateMachine.IsRemoved"/>). The node stops and wipes its storage; the result
+    /// carries no messages.
+    /// </summary>
+    public bool Removed { get; }
+
+    /// <summary>
     /// Gets whether the step changed nothing.
     /// </summary>
     public bool IsEmpty => Persist is null && Messages.IsEmpty && StatusChanged is null && Log is null && CommitIndex is null && Reads.IsEmpty
-        && SnapshotChunks.IsEmpty && InstallSnapshot is null;
+        && SnapshotChunks.IsEmpty && InstallSnapshot is null && !Removed;
 }
 
 /// <summary>
