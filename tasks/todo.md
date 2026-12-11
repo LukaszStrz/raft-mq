@@ -80,6 +80,7 @@ Focused test runs use xUnit v3 filters, e.g.
 
 - [#50](https://github.com/LukaszStrz/raft-mq/issues/50) T38: Package metadata and content checks
 - [#51](https://github.com/LukaszStrz/raft-mq/issues/51) T39: User docs
+- [#100](https://github.com/LukaszStrz/raft-mq/issues/100) T40: Plain-language GitHub wiki
 
 ## Checkpoint 6: V1 release
 
