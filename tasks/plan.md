@@ -8,7 +8,8 @@ verification steps are in one GitHub issue per task, listed in [`tasks/todo.md`]
 V1 delivers a .NET Raft library whose only network is a message broker: a broker-agnostic core
 (`RaftMq.Core`: engine, storage, discovery and membership, hosting, InMemory transport), a RabbitMQ
 plugin (`RaftMq.Transport.RabbitMQ`), a test pyramid that ends in a deterministic simulation suite,
-and a sample with a Blazor dashboard that spawns and kills node processes. The plan has 40 tasks,
+and a sample with a Blazor dashboard that spawns and kills node processes, runnable as one Aspire
+stack. The plan has 41 tasks,
 each one pull request, grouped into 7 phases with a checkpoint after each.
 
 ## Architecture decisions
@@ -49,9 +50,9 @@ T01 build hardening
                                                         │         ├─ T17 ReadBarrier, T19 leader transfer
                                                         │         └─ phase 4 membership T21–T28 (after T18; T28 also needs T19)
                                                         │              └─ phase 5 hosting T29–T30 (also needs T20)
-                                                        │                   └─ phase 6 sample T33–T35, E2E T36–T37
+                                                        │                   └─ phase 6 sample T33–T35, Aspire T41, E2E T36–T37
                                                         └─ T20 FileStorage (track C, needs only T07 and T11)
-docs and packaging T38–T39 run alongside from phase 5; the wiki T40 comes last, after T35 and T39
+docs and packaging T38–T39 run alongside from phase 5; the wiki T40 comes last, after T35, T39 and T41
 ```
 
 ## Task list
@@ -132,12 +133,13 @@ RabbitMQ conformance passes on the Linux leg.
 - [#47](https://github.com/LukaszStrz/raft-mq/issues/47) T35 `feat: add live cluster view to the dashboard` (M)
 - [#48](https://github.com/LukaszStrz/raft-mq/issues/48) T36 `test: add RabbitMQ end-to-end tests` (M)
 - [#49](https://github.com/LukaszStrz/raft-mq/issues/49) T37 `test: add failover timing and throughput benchmark` (S)
+- [#110](https://github.com/LukaszStrz/raft-mq/issues/110) T41 `feat: run the sample and dashboard with an Aspire AppHost` (M) — after T35; adds an AppHost with a RabbitMQ resource and the dashboard, so `aspire run` starts everything
 
 ### Phase 7: Packaging, docs and release
 
 - [#50](https://github.com/LukaszStrz/raft-mq/issues/50) T38 `chore: complete package metadata and content checks` (S) — can start any time after T01
 - [#51](https://github.com/LukaszStrz/raft-mq/issues/51) T39 `docs: add getting started, configuration and plugin authoring guides` (M)
-- [#100](https://github.com/LukaszStrz/raft-mq/issues/100) T40 plain-language GitHub wiki (M) — edits the wiki repository, not a PR to `main`; done last, after the sample and dashboard (T33–T35) and T39
+- [#100](https://github.com/LukaszStrz/raft-mq/issues/100) T40 plain-language GitHub wiki (M) — edits the wiki repository, not a PR to `main`; done last, after the sample and dashboard (T33–T35), T39 and the Aspire stack (T41)
 
 **Checkpoint 6 (V1 release):** every Success Criterion in the spec is checked off with evidence
 (see [#52](https://github.com/LukaszStrz/raft-mq/issues/52)); then the owner merges the release-please PR, which tags v0.1.0 and publishes.
@@ -151,8 +153,8 @@ Up to three sessions can work at once without touching the same files:
 | A: engine | T07–T19, T21–T28 (sequential) | T02 (T07, T08 also need T03) |
 | B: transports | T05, T06, then T31, T32 | T04 |
 | C: storage | T20 | T11 |
-| D: packaging/docs | T38, then T39, then T40 | T01 (T39 needs T29 and T31; T40 needs T35 and T39) |
-| E: sample | T33 → T34 → T35, T36, T37 | T29 + T31 |
+| D: packaging/docs | T38, then T39, then T40 | T01 (T39 needs T29 and T31; T40 needs T35, T39 and T41) |
+| E: sample | T33 → T34 → T35, then T41; T36, T37 | T29 + T31 |
 
 Inside phase 3, T17 and T19 are independent of T15–T16 and can be split off to a second session.
 Engine tasks in track A all touch `RaftStateMachine`, so they stay sequential to avoid conflicts.
