@@ -23,14 +23,22 @@ namespace RaftMq.Tests.Simulation;
 /// node stores a snapshot of its sessions (the simulated state machine has no other state) with
 /// the configuration as of its last applied entry, and compacts its log; a leader sends it in chunks read from the disk to a follower too far behind.
 /// Every node broadcasts a discovery heartbeat each discovery interval, and a leader steps
-/// <see cref="NodeHeard"/> for each one it receives, so it adds and promotes the nodes it hears.
+/// <see cref="NodeHeard"/> for each one it receives, so it adds and promotes the nodes it hears; a
+/// leaving node also broadcasts <see cref="Leave"/>, which a leader steps as <see cref="LeaveHeard"/>.
 /// A crash loses the machine, the writes in flight, the held messages and what was applied; a
 /// restart loads the disk and its snapshot, as <see cref="RaftNode"/> does on start.
+/// <para>
+/// Split bootstrap follows <see cref="RaftNode"/> too: Raft messages count only within the node's
+/// incarnation; a leader that hears the leader of an incarnation whose set sorts first steps
+/// <see cref="AppendDissolve"/> unless a rejected one recorded it, and takes no proposals while a
+/// Dissolve entry is undecided; applying a Dissolve decides it as the <see cref="Applier"/> does;
+/// a member with no leader of its own for <see cref="RaftTimingOptions.StaleNodeTimeout"/> that
+/// hears such a leader and holds no data gives up its identity. A node that gives up its identity
+/// wipes its disk and starts again under a new id as a node of the other cluster.
+/// </para>
 /// </remarks>
 internal sealed class SimNode : IDisposable
 {
-    private const string Incarnation = "simulation";
-
     private readonly Simulation _simulation;
     private InMemoryStorage _disk = new();
     private readonly List<long> _durableTerms = [];
@@ -56,12 +64,35 @@ internal sealed class SimNode : IDisposable
     private SnapshotMetadata? _pendingCompaction;
     private ClusterConfiguration _appliedConfiguration = ClusterConfiguration.Empty;
     private DateTimeOffset _nextDiscovery;
+    private SplitBootstrapState _split = SplitBootstrapState.Empty;
+    private long _lastDissolveDecided;
+    private DateTimeOffset _lastOwnLeader;
+    private string? _givingWayTo;
 
-    public SimNode(Simulation simulation, NodeId id)
+    public SimNode(Simulation simulation, NodeId id, ClusterConfiguration? configuration = null)
     {
         _simulation = simulation;
         Id = id;
+        InitialConfiguration = configuration ?? simulation.Configuration;
+        Incarnation = RaftNode.IncarnationOf(InitialConfiguration);
     }
+
+    /// <summary>
+    /// Gets the static configuration the node starts with; its voters name the node's incarnation.
+    /// </summary>
+    public ClusterConfiguration InitialConfiguration { get; private set; }
+
+    /// <summary>
+    /// Gets the node's cluster incarnation.
+    /// </summary>
+    public string Incarnation { get; private set; }
+
+    /// <summary>
+    /// Gets the replicated split-bootstrap state as of the last entry the node applied.
+    /// </summary>
+    public SplitBootstrapState SplitState => _split;
+
+    private InvariantChecker Checker => _simulation.CheckerFor(Incarnation);
 
     /// <summary>
     /// Gets the node's id. A node that was removed from the cluster wipes its disk and starts again
@@ -74,6 +105,17 @@ internal sealed class SimNode : IDisposable
     public bool IsUp => Machine is not null;
 
     public long AppliedIndex { get; private set; }
+
+    /// <summary>
+    /// Gets whether the node led when it started its last leave.
+    /// </summary>
+    public bool LeftAsLeader { get; private set; }
+
+    /// <summary>
+    /// Gets whether the node, leaving as leader, saw another node lead before it was removed: it
+    /// handed leadership over instead of removing itself.
+    /// </summary>
+    public bool HandedOver { get; private set; }
 
     /// <summary>
     /// Gets when a crashed node restarts.
@@ -109,7 +151,7 @@ internal sealed class SimNode : IDisposable
 
         Machine = new RaftStateMachine(
             Id,
-            _simulation.Configuration,
+            InitialConfiguration,
             _simulation.Options.Timing,
             _simulation.Options.BrokenRule == BrokenRule.NoMinVotersFloor
                 ? _simulation.Options.Replication with { MinVoters = 1 }
@@ -123,17 +165,21 @@ internal sealed class SimNode : IDisposable
         _snapshotIndex = _commitIndex;
         _durableLogIndex = Machine.Log.LastIndex;
         _diskSnapshot = state.Snapshot;
-        _appliedConfiguration = state.Snapshot?.Configuration ?? _simulation.Configuration;
+        _appliedConfiguration = state.Snapshot?.Configuration ?? InitialConfiguration;
         _sessions = new ClientSessions(_simulation.Options.Timing.ClientSessionTimeout);
+        _split = SplitBootstrapState.Empty;
+        _lastDissolveDecided = 0;
+        _givingWayTo = null;
+        _lastOwnLeader = now;
         if (Sync(_disk.OpenSnapshotAsync()) is { } snapshot)
         {
             using (snapshot)
             {
-                _sessions = SnapshotFormat.ReadHeader(snapshot, _simulation.Options.Timing.ClientSessionTimeout);
+                _sessions = SnapshotFormat.ReadHeader(snapshot, _simulation.Options.Timing.ClientSessionTimeout, out _split);
             }
         }
 
-        _simulation.Checker.OnStarted(this);
+        Checker.OnStarted(this);
         _nextDiscovery = now;
         _transport = new InMemoryTransport(_simulation.Hub);
         _transport.StartAsync(new TransportContext(Simulation.ClusterName, Id, OnMessage), CancellationToken.None)
@@ -142,7 +188,7 @@ internal sealed class SimNode : IDisposable
 
     public void Crash()
     {
-        _simulation.Checker.OnCrashed(this, Sync(_disk.LoadAsync()));
+        Checker.OnCrashed(this, Sync(_disk.LoadAsync()));
         _transport!.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _transport = null;
         Machine = null;
@@ -182,8 +228,27 @@ internal sealed class SimNode : IDisposable
 
         while (_inbox.TryDequeue(out var envelope))
         {
-            if (envelope.Body is Heartbeat)
+            if (envelope.Body is Leave)
             {
+                // As the node does, only a leader of the same incarnation looks at leaves.
+                if (envelope.Incarnation == Incarnation && Machine.Role == RaftRole.Leader)
+                {
+                    Handle(Machine.Step(new LeaveHeard(envelope.From), now), now);
+                }
+            }
+            else if (envelope.Body is Heartbeat heartbeat)
+            {
+                if (envelope.Incarnation != Incarnation)
+                {
+                    ObserveOtherCluster(envelope, heartbeat, now);
+                    continue;
+                }
+
+                if (heartbeat.IsLeader)
+                {
+                    _lastOwnLeader = now;
+                }
+
                 // As the node does, only a leader looks at discovery heartbeats.
                 if (Machine.Role == RaftRole.Leader)
                 {
@@ -192,8 +257,24 @@ internal sealed class SimNode : IDisposable
             }
             else
             {
+                if (envelope.Body is AppendEntries or InstallSnapshot)
+                {
+                    _lastOwnLeader = now;
+                }
+
                 Handle(Machine.Step(ReceivedMessage.FromEnvelope(envelope), now), now);
             }
+
+            if (_givingWayTo is not null)
+            {
+                break;
+            }
+        }
+
+        if (_givingWayTo is not null)
+        {
+            Rejoin(now);
+            return;
         }
 
         BroadcastDiscovery(now);
@@ -209,28 +290,98 @@ internal sealed class SimNode : IDisposable
             Handle(Machine.Step(Tick.Instance, now), now);
         }
 
-        if (Machine.IsRemoved)
+        if (Machine is not null && LeftAsLeader && Machine.IsLeaving && Machine.Leader is { } leader && leader != Id)
         {
+            HandedOver = true;
+        }
+
+        if (Machine?.IsRemoved == true || _givingWayTo is not null)
+        {
+            if (Machine is { IsRemoved: true, IsLeaving: true })
+            {
+                _simulation.OnLeft(this);
+            }
+
             Rejoin(now);
         }
     }
 
     /// <summary>
-    /// After the node learned of its removal: wipes its disk, as <see cref="RaftNode"/> does, and
-    /// starts again at once as a new node that is not a member, under a new id.
+    /// After the node learned of its removal, or gave up its identity after a split bootstrap:
+    /// wipes its disk, as <see cref="RaftNode"/> does, and starts again at once as a new node that
+    /// is not a member, under a new id; a node that gave up its identity starts as a node of the
+    /// cluster it gave way to, as the bootstrap's join rule makes a new node do.
     /// </summary>
     private void Rejoin(DateTimeOffset now)
     {
         var old = Id;
+        var oldIncarnation = Incarnation;
+        var target = _givingWayTo;
         Crash();
         Sync(_disk.WipeAsync());
         _durableTerms.Clear();
         _diskSnapshot = null;
         Id = _simulation.NewNodeId();
-        _simulation.Trace($"{old} was removed: it wiped its disk and starts again as {Id}");
-        _simulation.Checker.OnWiped();
+        if (target is not null)
+        {
+            InitialConfiguration = _simulation.ConfigurationOf(target);
+            Incarnation = target;
+            _simulation.Trace($"{old} gave up its identity in incarnation {oldIncarnation[..6]}: it wiped its disk and starts again as {Id} of {target[..6]}");
+        }
+        else
+        {
+            _simulation.Trace($"{old} was removed: it wiped its disk and starts again as {Id}");
+        }
+
+        Checker.OnWiped();
         Start(now, _simulation.NewRandom());
     }
+
+    /// <summary>
+    /// A discovery heartbeat from another incarnation: if it comes from the leader of a cluster whose
+    /// set sorts before this node's, the leader steps <see cref="AppendDissolve"/> unless a rejected
+    /// Dissolve recorded that incarnation or one is undecided, and any other member with no leader
+    /// of its own for <see cref="RaftTimingOptions.StaleNodeTimeout"/> and no data gives up its identity.
+    /// </summary>
+    private void ObserveOtherCluster(Envelope envelope, Heartbeat heartbeat, DateTimeOffset now)
+    {
+        var set = heartbeat.IncarnationSet;
+        if (!heartbeat.IsLeader || envelope.Incarnation.Length == 0 || set.IsEmpty
+            || BootstrapHandshake.IncarnationOf(set) != envelope.Incarnation
+            || NodeIdSetComparer.Instance.Compare(set, InitialConfiguration.Voters) >= 0)
+        {
+            return;
+        }
+
+        var machine = Machine!;
+        if (machine.Role == RaftRole.Leader)
+        {
+            if (!_split.Recorded.Contains(envelope.Incarnation) && !DissolvePending && machine.TransferTarget is null)
+            {
+                var result = machine.Step(new AppendDissolve(envelope.Incarnation), now);
+                if (result.Log is not null)
+                {
+                    _simulation.Trace($"{Id} hears leader {envelope.From} of incarnation {envelope.Incarnation[..6]} and appends Dissolve");
+                }
+
+                Handle(result, now);
+            }
+
+            return;
+        }
+
+        if (now - _lastOwnLeader >= _simulation.Options.Timing.StaleNodeTimeout && !_split.CommandApplied && _split.Recorded.IsEmpty)
+        {
+            _simulation.Trace($"{Id} has had no leader since {_lastOwnLeader:HH:mm:ss.fff} and holds no data: it gives way to {envelope.Incarnation[..6]}");
+            Checker.OnIdentityGivenUp(this, _split);
+            _givingWayTo = envelope.Incarnation;
+        }
+    }
+
+    /// <summary>
+    /// Gets whether the log holds a Dissolve entry the node has not applied yet.
+    /// </summary>
+    private bool DissolvePending => Machine!.LastDissolveIndex > _lastDissolveDecided;
 
     /// <summary>
     /// Proposes <paramref name="command"/> with its session header if the node leads, as a leader
@@ -238,7 +389,8 @@ internal sealed class SimNode : IDisposable
     /// </summary>
     public LogEntry? Propose(ProposalHeader header, byte[] command, DateTimeOffset now)
     {
-        if (Machine is not { Role: RaftRole.Leader })
+        // As the node does, a leader holds proposals while a Dissolve entry is undecided.
+        if (Machine is not { Role: RaftRole.Leader } || DissolvePending)
         {
             return null;
         }
@@ -286,10 +438,10 @@ internal sealed class SimNode : IDisposable
     /// </summary>
     public void Read(Guid id, DateTimeOffset now)
     {
-        _simulation.Checker.OnReadStarted(this, id);
+        Checker.OnReadStarted(this, id);
         if (_simulation.Options.BrokenRule == BrokenRule.StaleReads)
         {
-            _simulation.Checker.OnReadDone(this, id);
+            Checker.OnReadDone(this, id);
             return;
         }
 
@@ -309,19 +461,47 @@ internal sealed class SimNode : IDisposable
         }
 
         _nextDiscovery = now + _simulation.Options.Timing.DiscoveryHeartbeatInterval;
-        var heartbeat = new Heartbeat(Machine!.Role == RaftRole.Leader, [], [], []);
+        var heartbeat = new Heartbeat(Machine!.Role == RaftRole.Leader, [], [], InitialConfiguration.Voters);
         var envelope = new Envelope(ProtocolVersion.Current, Simulation.ClusterName, Id, null, Machine.CurrentTerm, Incarnation, heartbeat);
+        Sync(_transport!.BroadcastAsync(JsonMessageSerializer.Default.Serialize(envelope), CancellationToken.None));
+
+        // A leaving node that does not lead asks the leader to remove it with every round.
+        if (Machine.IsLeaving && Machine.Role != RaftRole.Leader)
+        {
+            BroadcastLeave();
+        }
+    }
+
+    /// <summary>
+    /// Starts leaving the cluster gracefully, as <see cref="RaftNode.LeaveAsync"/> does: a leader
+    /// hands leadership over first, and a node that does not lead broadcasts <see cref="Leave"/> at
+    /// once and with every discovery round until it is removed. A crash ends the leave.
+    /// </summary>
+    public void StartLeaving(DateTimeOffset now)
+    {
+        LeftAsLeader = Machine!.Role == RaftRole.Leader;
+        HandedOver = false;
+        Handle(Machine.Step(StartLeave.Instance, now), now);
+        if (Machine.Role != RaftRole.Leader && _lastTermAndVoteWrite <= _durableWrite)
+        {
+            BroadcastLeave();
+        }
+    }
+
+    private void BroadcastLeave()
+    {
+        var envelope = new Envelope(ProtocolVersion.Current, Simulation.ClusterName, Id, null, Machine!.CurrentTerm, Incarnation, new Leave());
         Sync(_transport!.BroadcastAsync(JsonMessageSerializer.Default.Serialize(envelope), CancellationToken.None));
     }
 
     private ValueTask OnMessage(InboundMessage message)
     {
         var envelope = JsonMessageSerializer.Default.Deserialize(message.Payload);
-        if (envelope.To is null && envelope.From != Id && envelope.Body is Heartbeat)
+        if (envelope.To is null && envelope.From != Id && envelope.Body is Heartbeat or Leave)
         {
             _inbox.Enqueue(envelope);
         }
-        else if (envelope.To == Id && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or TimeoutNow or ReadIndex or ReadIndexResult
+        else if (envelope.To == Id && envelope.Incarnation == Incarnation && envelope.Body is RequestVote or RequestVoteResult or AppendEntries or AppendEntriesResult or TimeoutNow or ReadIndex or ReadIndexResult
             or InstallSnapshot or InstallSnapshotResult or Removed)
         {
             _inbox.Enqueue(envelope);
@@ -338,10 +518,10 @@ internal sealed class SimNode : IDisposable
         }
 
         var machine = Machine!;
-        _simulation.Checker.OnStep(this, result);
+        Checker.OnStep(this, result);
         if (result.Log is { } log)
         {
-            _simulation.Checker.OnAppended(this, log);
+            Checker.OnAppended(this, log);
         }
 
         if (result.Persist is not null || result.Log is not null || result.InstallSnapshot is not null)
@@ -374,10 +554,10 @@ internal sealed class SimNode : IDisposable
         {
             // The applier restores the snapshot's sessions; entries it covers are never applied here.
             var index = install.Metadata.LastIncludedIndex;
-            _simulation.Checker.OnSnapshotInstalled(this, install.Metadata);
+            Checker.OnSnapshotInstalled(this, install.Metadata);
             using (var data = SnapshotFormat.OpenRead(install.Data))
             {
-                _sessions = SnapshotFormat.ReadHeader(data, _simulation.Options.Timing.ClientSessionTimeout);
+                _sessions = SnapshotFormat.ReadHeader(data, _simulation.Options.Timing.ClientSessionTimeout, out _split);
             }
 
             _commitIndex = Math.Max(_commitIndex, index);
@@ -393,17 +573,17 @@ internal sealed class SimNode : IDisposable
         if (result.StatusChanged is { } status)
         {
             _simulation.Trace($"{Id} is {status.Role} in term {status.Term}");
-            _simulation.Checker.OnStatus(this, status);
+            Checker.OnStatus(this, status);
         }
 
         if (result.CommitIndex is { } commit && commit > _commitIndex)
         {
-            _simulation.Checker.OnCommitted(this, _commitIndex + 1, commit);
+            Checker.OnCommitted(this, _commitIndex + 1, commit);
             _commitIndex = commit;
-            for (var index = AppliedIndex + 1; index <= commit; index++)
+            for (var index = AppliedIndex + 1; index <= commit && _givingWayTo is null; index++)
             {
                 var entry = machine.Log[index];
-                _simulation.Checker.OnApplied(this, index, entry);
+                Checker.OnApplied(this, index, entry);
                 Apply(entry);
                 AppliedIndex = index;
                 SnapshotIfDue(entry);
@@ -423,7 +603,7 @@ internal sealed class SimNode : IDisposable
             }
             else
             {
-                _simulation.Checker.OnReadFailed(read.RequestId);
+                Checker.OnReadFailed(read.RequestId);
             }
         }
 
@@ -433,7 +613,7 @@ internal sealed class SimNode : IDisposable
             {
                 if (readIndex <= AppliedIndex)
                 {
-                    _simulation.Checker.OnReadDone(this, id);
+                    Checker.OnReadDone(this, id);
                 }
             }
 
@@ -491,7 +671,7 @@ internal sealed class SimNode : IDisposable
             stream.Position = Math.Min(request.Offset, stream.Length);
             var buffer = new byte[size];
             var read = stream.ReadAtLeast(buffer, size, throwOnEndOfStream: false);
-            _simulation.Checker.OnChunkSent(read, size);
+            Checker.OnChunkSent(read, size);
             var body = new InstallSnapshot(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.Configuration, request.Offset, buffer.AsMemory(0, read), stream.Position >= stream.Length);
             Dispatch(new OutboundMessage(request.To, request.Term, body));
         }
@@ -504,8 +684,10 @@ internal sealed class SimNode : IDisposable
     private void SnapshotIfDue(LogEntry entry)
     {
         var threshold = _simulation.Options.Replication.SnapshotThresholdEntries;
-        // As the node does: only entries stored durably that no queued write will replace.
-        if (entry.Index - _snapshotIndex < threshold
+        // As the node does: only entries stored durably that no queued write will replace, and
+        // nothing once the node gives up its identity.
+        if (_givingWayTo is not null
+            || entry.Index - _snapshotIndex < threshold
             || entry.Index > _durableLogIndex
             || _pendingReplacements.Any(p => entry.Index >= p.Floor))
         {
@@ -520,12 +702,12 @@ internal sealed class SimNode : IDisposable
 
         var metadata = new SnapshotMetadata(entry.Index, entry.Term, _appliedConfiguration);
         using var data = new MemoryStream();
-        SnapshotFormat.WriteHeader(data, _sessions!);
+        SnapshotFormat.WriteHeader(data, _sessions!, _split);
         data.Position = 0;
         Sync(_disk.SaveSnapshotAsync(metadata, data));
         _diskSnapshot = metadata;
         _pendingCompaction = metadata;
-        _simulation.Checker.OnSnapshotTaken();
+        Checker.OnSnapshotTaken();
     }
 
     /// <summary>
@@ -550,7 +732,47 @@ internal sealed class SimNode : IDisposable
             _sessions.Record(admission.Id!.Value, new CachedOutcome(false, admission.Command));
         }
 
-        _simulation.Checker.OnAdmitted(this, entry, admission, _sessions.LastExpired);
+        Checker.OnAdmitted(this, entry, admission, _sessions.LastExpired);
+        DecideSplitBootstrap(entry);
+    }
+
+    /// <summary>
+    /// Follows the split-bootstrap state as the applier does, and decides a Dissolve entry at its
+    /// position: the node gives up its identity if no command was applied before it, and records
+    /// the other incarnation otherwise.
+    /// </summary>
+    private void DecideSplitBootstrap(LogEntry entry)
+    {
+        if (entry.Kind == LogEntryKind.Command)
+        {
+            _split = _split with { CommandApplied = true };
+            return;
+        }
+
+        if (entry.Kind != LogEntryKind.Dissolve)
+        {
+            return;
+        }
+
+        DissolvePayload.TryDecode(entry.Payload.Span, out var other).Should().BeTrue();
+        var dissolved = !_split.CommandApplied;
+        _lastDissolveDecided = entry.Index;
+        Checker.OnDissolveDecided(this, entry.Index, dissolved);
+        if (dissolved)
+        {
+            _simulation.Trace($"{Id} applies Dissolve {entry.Index}: its cluster dissolves into {other![..6]}");
+            _givingWayTo = other;
+        }
+        else
+        {
+            var first = _split.Recorded.IsEmpty;
+            _split = _split with { Recorded = _split.Recorded.Add(other!) };
+            _simulation.Trace($"{Id} applies Dissolve {entry.Index}: commands were applied, so it records the split from {other![..6]}");
+            if (first)
+            {
+                _simulation.OnSplitRecorded(this);
+            }
+        }
     }
 
     private void Complete(PendingWrite write, DateTimeOffset now)
@@ -577,7 +799,7 @@ internal sealed class SimNode : IDisposable
 
             for (var at = 1L; at <= index; at++)
             {
-                var term = _simulation.Checker.CommittedTermAt(at) ?? 0;
+                var term = Checker.CommittedTermAt(at) ?? 0;
                 if (at <= _durableTerms.Count)
                 {
                     _durableTerms[(int)at - 1] = term;
@@ -616,7 +838,7 @@ internal sealed class SimNode : IDisposable
 
             if (truncated)
             {
-                _simulation.Checker.OnDurableTruncate(this, log.TruncateFrom!.Value);
+                Checker.OnDurableTruncate(this, log.TruncateFrom!.Value);
             }
         }
 

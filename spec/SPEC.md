@@ -431,10 +431,20 @@ removed ─► wipe storage, stop ─► host starts a new node with a new NodeI
    leader appends an entry promoting it to voter. Caught up also means the learner answered the
    leader within the shortest election timeout and is not being probed or sent a snapshot, so a
    learner that is down is never promoted however short the log is.
-4. **Graceful leave.** `LeaveAsync` (and host shutdown) broadcasts `Leave`. If the node is leader
-   it first transfers leadership. The leader removes the node via the log; the leaving node waits
-   (bounded by `LeaveTimeout`) for the `Removed` message the leader sends once that entry commits,
-   then stops.
+4. **Graceful leave.** `LeaveAsync` (and host shutdown) broadcasts `Leave`, and again with every
+   discovery heartbeat until the node is removed, so a lost `Leave` or a leader change does not
+   stall it. If the node is leader it first transfers leadership; if the transfer fails, it
+   removes itself (and steps down once that commits, as below). The leader removes the node via
+   the log, tombstoning its id, before any promotion it has pending; a `Leave` from a node of its
+   incarnation that is not a member is tombstoned too, so automatic membership never adds it.
+   The leaving node waits (bounded by `LeaveTimeout`) for the `Removed` message the leader sends
+   once that entry commits (or learns of the commit from the log), then wipes its storage and
+   stops like any removed node. If `LeaveTimeout` passes first, the node gives up leaving, stays a
+   member and `LeaveAsync` throws `TimeoutException`. The leader forgets a leaver it has not heard
+   for 2.5 discovery heartbeat intervals, so a node that gave up (or crashed) is not removed long
+   after; only a leader that heard it just before it gave up may still remove it. The only voter of a cluster cannot leave
+   (`LeaveAsync` throws), and a node still discovering has no cluster to leave: it wipes its
+   storage and stops at once.
 5. **Stale removal.** The leader tracks the last time it heard from each member (discovery
    heartbeat or any Raft response). A voter silent for `StaleNodeTimeout` (default 30 s, must be
    ≫ election timeout) is demoted to learner; a learner silent for the same timeout is removed.
@@ -563,29 +573,37 @@ incarnation, so even a disjoint second set (possible only under heavy message lo
 1–3 and 4–6 never hearing each other) cannot interfere with the first.
 
 That disjoint case is still a split cluster for the application, so it is detected: leaders
-broadcast their incarnation in heartbeats. A leader that sees another incarnation of the same
-cluster name whose set contains a lower NodeId than its own set decides through its own log: it
-stops accepting proposals and appends a `Dissolve` entry. When that entry commits, the decision is
-made at its log position: if no **application command** has been applied before it
-(configuration, no-op and session-housekeeping entries don't count), every member that applies
-the committed `Dissolve` wipes its storage and rejoins the other cluster as a new node. If an
-application command was applied, `Dissolve` has no effect, the cluster resumes accepting
-proposals, and it reports `Unhealthy` with a `SplitBootstrap` error that logs both incarnations
-and leaves the fix to the operator. Members never act on the leader's say-so alone, only on a
-committed entry. A rejected `Dissolve` records `SplitBootstrap(otherIncarnation)` in replicated
-state, and the leader never appends `Dissolve` again for an incarnation already recorded, so
-proposals are not paused over and over.
+broadcast their incarnation, and the set it hashes (`incarnationSet`), in every discovery
+heartbeat. Of two clusters of the same name, the one whose set sorts **last** gives way, by the
+same order as the bootstrap tie-break (sorted NodeIds compared lexicographically; for disjoint sets
+this is the set holding the lower NodeId first). Its leader decides through its own log: it
+holds new proposals (they wait, as during a leadership transfer) and appends a `Dissolve` entry
+naming the other incarnation. When that entry commits, the leader sends every member the new
+commit index at once, and the decision is made at the entry's log position when each member
+applies it: if no **application command** has been applied before it (any `Command` entry counts,
+even one the client sessions skip as a duplicate; configuration, no-op and session-housekeeping
+entries don't), every member that applies the committed `Dissolve` gives up its identity like a
+removed node: it wipes its storage and stops, its calls fail with an error saying its cluster
+dissolved, and the hosted service (or the application) starts a new node with a new NodeId, which
+joins the other cluster through discovery like any new node. If an application command was
+applied, `Dissolve` has no effect, the cluster resumes accepting proposals, every member logs a
+`SplitBootstrap` error with both incarnations, `RaftNodeStatus.SplitBootstrapIncarnations` lists
+the other incarnation, and the health check reports `Unhealthy`; the fix is left to the operator.
+Members never act on the leader's say-so alone, only on a committed entry. A rejected `Dissolve`
+records `SplitBootstrap(otherIncarnation)` in replicated state (snapshots carry it, with whether a
+command was applied), and the leader never appends `Dissolve` again for an incarnation already
+recorded, nor while a `Dissolve` in its log is undecided, so proposals are not paused over and over.
 
 A member that had not replicated up to a committed `Dissolve` (a learner, or a slow or
 partitioned follower) can't get it from anyone once its peers have wiped. The general rule covers
 it: a node that has had no leader of its own incarnation for `StaleNodeTimeout`, while it sees a
-leader of another incarnation of the same cluster name whose set contains a lower NodeId, gives
-up its identity (wipes storage, takes a new NodeId) and joins that cluster. This is safe for the
-same reason as at bootstrap: the old id behaves like a crashed node. The rule applies only to a
-node that has applied **no** application command and holds no `SplitBootstrap` record. A node
-that has applied one knows that entry is committed and comes before any later `Dissolve`, so that
-`Dissolve` would be rejected and its cluster still exists; it waits for its own leader instead of
-leaving a data-holding cluster short of a voter.
+leader of another incarnation of the same cluster name whose set sorts before its own, gives up its
+identity (wipes storage and stops, as above; the host starts a new node with a new NodeId, which
+joins that cluster). This is safe for the same reason as at bootstrap: the old id behaves like a
+crashed node. The rule applies only to a node that has applied **no** application command and holds
+no `SplitBootstrap` record. A node that has applied one knows that entry is committed and comes
+before any later `Dissolve`, so that `Dissolve` would be rejected and its cluster still exists; it
+waits for its own leader instead of leaving a data-holding cluster short of a voter.
 
 Nodes that are not members of a committed set wait for a leader and join as learners. Any node
 with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that has not
@@ -612,6 +630,7 @@ Defaults, all configurable, chosen for a broker hop of ~1–10 ms:
 | `DiscoveryHeartbeatInterval` | 1 s |
 | `BootstrapTimeout` (from locking a bootstrap set to committing it) | 30 s |
 | `StaleNodeTimeout` | 30 s |
+| `LeaveTimeout` (from `LeaveAsync` to being removed; checked with each discovery heartbeat) | 10 s |
 | `ClientSessionTimeout` (idle time, in cluster time, before a client session expires) | 1 h |
 | `ProposalRetryWindow` (how long after an unknown outcome a retry with the same id is safe; must be shorter than `ClientSessionTimeout`) | 1 min |
 | RPC message TTL | 2 × max election timeout |

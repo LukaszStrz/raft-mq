@@ -24,7 +24,8 @@ internal sealed partial class RaftNode
     private int _bootstrapping;
 
     // The set this node locked (repeated in every heartbeat), and the first configuration whose hash
-    // is its incarnation. Both are empty until known. Loop-owned.
+    // is its incarnation. Both are empty until known. Written by the loop; the transport's thread
+    // reads the second.
     private ImmutableSortedSet<NodeId> _lockedSet;
     private ImmutableSortedSet<NodeId> _incarnationSet;
 
@@ -135,7 +136,8 @@ internal sealed partial class RaftNode
             var joined = !persisted.Configuration.IsVoter(Id);
             _handshake = null;
             Volatile.Write(ref _bootstrapping, 0);
-            _incarnationSet = persisted.Configuration.Voters;
+            Volatile.Write(ref _incarnationSet, persisted.Configuration.Voters);
+            NoteOwnLeader();
             Volatile.Write(ref _incarnation, persisted.Incarnation);
             LogBootstrapped(_logger, Id, joined ? "joined" : "formed", persisted.Configuration, persisted.Incarnation);
             _applier.Initialize(persisted.Configuration);

@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace RaftMq;
 
 /// <summary>
@@ -17,7 +19,8 @@ public sealed class RaftNodeStatus
     /// <param name="lastLogIndex">The index of the last entry in the node's log.</param>
     /// <param name="commitIndex">The highest index the node knows to be committed.</param>
     /// <param name="appliedIndex">The highest index the node has applied to its state machine.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
+    /// <param name="splitBootstrapIncarnations">The incarnations of other clusters of the same name that a split bootstrap left beside this one.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> or <paramref name="splitBootstrapIncarnations"/> is <see langword="null"/>.</exception>
     public RaftNodeStatus(
         NodeId id,
         RaftRole role,
@@ -26,9 +29,11 @@ public sealed class RaftNodeStatus
         ClusterConfiguration configuration,
         long lastLogIndex,
         long commitIndex,
-        long appliedIndex)
+        long appliedIndex,
+        ImmutableSortedSet<string> splitBootstrapIncarnations)
     {
         ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(splitBootstrapIncarnations);
         Id = id;
         Role = role;
         Term = term;
@@ -37,6 +42,7 @@ public sealed class RaftNodeStatus
         LastLogIndex = lastLogIndex;
         CommitIndex = commitIndex;
         AppliedIndex = appliedIndex;
+        SplitBootstrapIncarnations = splitBootstrapIncarnations;
     }
 
     /// <summary>
@@ -81,6 +87,14 @@ public sealed class RaftNodeStatus
     public long AppliedIndex { get; }
 
     /// <summary>
+    /// Gets the incarnations of the other clusters of the same name that this cluster formed beside
+    /// (a split bootstrap) and could not dissolve into, because application commands were applied
+    /// first. Empty for a healthy cluster. A non-empty set means the cluster is unhealthy and an
+    /// operator has to merge the clusters by hand.
+    /// </summary>
+    public ImmutableSortedSet<string> SplitBootstrapIncarnations { get; }
+
+    /// <summary>
     /// Gets whether the node leads a cluster that keeps a stale voter, one that has been silent for
     /// the stale node timeout, because demoting it would take the voter count below the minimum
     /// (<c>MinVoters</c>). Only the leader tracks stale members, so this is always
@@ -90,5 +104,7 @@ public sealed class RaftNodeStatus
 
     /// <inheritdoc/>
     public override string ToString() =>
-        $"{Id}: {Role} in term {Term}, leader {LeaderId?.ToString() ?? "unknown"}, log {LastLogIndex}, commit {CommitIndex}, applied {AppliedIndex}{(IsDegraded ? ", degraded" : string.Empty)}";
+        $"{Id}: {Role} in term {Term}, leader {LeaderId?.ToString() ?? "unknown"}, log {LastLogIndex}, commit {CommitIndex}, applied {AppliedIndex}"
+        + (IsDegraded ? ", degraded" : string.Empty)
+        + (SplitBootstrapIncarnations.IsEmpty ? string.Empty : $", split from {string.Join(", ", SplitBootstrapIncarnations)}");
 }

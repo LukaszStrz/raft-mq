@@ -157,6 +157,44 @@ internal sealed record ChangeMembership(NodeId Node, MembershipAction Action) : 
 internal sealed record NodeHeard(NodeId Node) : RaftInput;
 
 /// <summary>
+/// This node starts leaving the cluster gracefully (<see cref="RaftStateMachine.IsLeaving"/>). If
+/// it leads, it hands leadership to another voter, or removes itself if that fails; otherwise the
+/// node runtime broadcasts <c>Leave</c> and the leader removes it. The node is
+/// <see cref="RaftStateMachine.IsRemoved"/> once its removal commits.
+/// </summary>
+internal sealed record StartLeave : RaftInput
+{
+    public static readonly StartLeave Instance = new();
+}
+
+/// <summary>
+/// This node gives up leaving, as when its leave timed out. A removal already appended may still
+/// commit.
+/// </summary>
+internal sealed record StopLeave : RaftInput
+{
+    public static readonly StopLeave Instance = new();
+}
+
+/// <summary>
+/// A <c>Leave</c> message from <paramref name="Node"/> reached the node. A leader removes the node
+/// (tombstoning its id) as soon as it may change the configuration, and answers a node whose
+/// removal already committed with <c>Removed</c>. Others ignore it.
+/// </summary>
+/// <param name="Node">The node that leaves.</param>
+internal sealed record LeaveHeard(NodeId Node) : RaftInput;
+
+/// <summary>
+/// The node heard the leader of another incarnation of its cluster name, whose set sorts before
+/// its own (split bootstrap). A leader with no <see cref="LogEntryKind.Dissolve"/> entry
+/// uncommitted, and not handing over leadership, appends one naming that incarnation and takes no
+/// new commands until it commits; the node decides at the entry's log position, once applied, and
+/// never steps this for an incarnation a rejected <c>Dissolve</c> already recorded. Others ignore it.
+/// </summary>
+/// <param name="OtherIncarnation">The incarnation of the other cluster.</param>
+internal sealed record AppendDissolve(string OtherIncarnation) : RaftInput;
+
+/// <summary>
 /// A membership change the leader can make.
 /// </summary>
 internal enum MembershipAction

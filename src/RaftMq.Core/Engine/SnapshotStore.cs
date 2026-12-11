@@ -5,22 +5,26 @@ using RaftMq.Storage;
 namespace RaftMq.Engine;
 
 /// <summary>
-/// The engine's snapshot layout: a header with the replicated client sessions, then the bytes the
-/// application's <see cref="IStateMachine.CreateSnapshotAsync"/> wrote.
+/// The engine's snapshot layout: a header with the replicated client sessions and split-bootstrap
+/// state, then the bytes the application's <see cref="IStateMachine.CreateSnapshotAsync"/> wrote.
 /// </summary>
 /// <remarks>
 /// The header is the 4 ASCII bytes <c>RMQS</c>, a format version byte, the length of the session
-/// block as a little-endian 64-bit integer and the session block (<see cref="ClientSessions.WriteTo"/>).
+/// block as a little-endian 64-bit integer, the session block (<see cref="ClientSessions.WriteTo"/>),
+/// the length of the split-bootstrap block as a little-endian 32-bit integer, and that block
+/// (<see cref="SplitBootstrapState.WriteTo"/>).
 /// </remarks>
 internal static class SnapshotFormat
 {
-    private const byte Version = 1;
+    private const byte Version = 2;
+    private const int MaxSplitBlockBytes = 1024 * 1024;
     private static ReadOnlySpan<byte> Magic => "RMQS"u8;
 
     /// <summary>
-    /// Writes the header with <paramref name="sessions"/>. The application's snapshot follows it.
+    /// Writes the header with <paramref name="sessions"/> and <paramref name="split"/> (none
+    /// recorded if <see langword="null"/>). The application's snapshot follows it.
     /// </summary>
-    public static void WriteHeader(Stream destination, ClientSessions sessions)
+    public static void WriteHeader(Stream destination, ClientSessions sessions, SplitBootstrapState? split = null)
     {
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(sessions);
@@ -33,6 +37,14 @@ internal static class SnapshotFormat
         destination.Write(header);
         block.Position = 0;
         block.CopyTo(destination);
+
+        using var splitBlock = new MemoryStream();
+        (split ?? SplitBootstrapState.Empty).WriteTo(splitBlock);
+        Span<byte> length = stackalloc byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32LittleEndian(length, (int)splitBlock.Length);
+        destination.Write(length);
+        splitBlock.Position = 0;
+        splitBlock.CopyTo(destination);
     }
 
     /// <summary>
@@ -48,7 +60,18 @@ internal static class SnapshotFormat
     /// </summary>
     /// <returns>The client sessions the snapshot holds.</returns>
     /// <exception cref="InvalidDataException">The data is not an engine snapshot.</exception>
-    public static ClientSessions ReadHeader(Stream source, TimeSpan sessionTimeout)
+    public static ClientSessions ReadHeader(Stream source, TimeSpan sessionTimeout) =>
+        ReadHeader(source, sessionTimeout, out _);
+
+    /// <summary>
+    /// Reads the header and leaves <paramref name="source"/> at the start of the application's snapshot.
+    /// </summary>
+    /// <param name="source">The snapshot.</param>
+    /// <param name="sessionTimeout">The client session timeout.</param>
+    /// <param name="split">The split-bootstrap state the snapshot holds.</param>
+    /// <returns>The client sessions the snapshot holds.</returns>
+    /// <exception cref="InvalidDataException">The data is not an engine snapshot.</exception>
+    public static ClientSessions ReadHeader(Stream source, TimeSpan sessionTimeout, out SplitBootstrapState split)
     {
         ArgumentNullException.ThrowIfNull(source);
         Span<byte> header = stackalloc byte[13];
@@ -71,6 +94,25 @@ internal static class SnapshotFormat
             throw new InvalidDataException("The snapshot ends inside its session block.");
         }
 
+        Span<byte> splitLength = stackalloc byte[sizeof(int)];
+        if (source.ReadAtLeast(splitLength, splitLength.Length, throwOnEndOfStream: false) != splitLength.Length)
+        {
+            throw new InvalidDataException("The snapshot ends before its split-bootstrap block.");
+        }
+
+        var splitSize = BinaryPrimitives.ReadInt32LittleEndian(splitLength);
+        if (splitSize < 0 || splitSize > MaxSplitBlockBytes)
+        {
+            throw new InvalidDataException("The snapshot's split-bootstrap block is damaged.");
+        }
+
+        var splitBlock = new byte[splitSize];
+        if (source.ReadAtLeast(splitBlock, splitBlock.Length, throwOnEndOfStream: false) != splitBlock.Length)
+        {
+            throw new InvalidDataException("The snapshot ends inside its split-bootstrap block.");
+        }
+
+        split = SplitBootstrapState.ReadFrom(splitBlock);
         using var blockStream = new MemoryStream(block, writable: false);
         return ClientSessions.ReadFrom(blockStream, sessionTimeout);
     }
