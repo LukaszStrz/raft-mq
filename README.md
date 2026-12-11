@@ -6,6 +6,9 @@ keep a replicated state machine in step, without a list of peers.
 
 ## Documentation
 
+New to Raft? The [wiki](https://github.com/LukaszStrz/raft-mq/wiki) explains raft-mq in plain
+language and walks you through the sample dashboard. The guides below are the reference.
+
 - [Getting started](docs/getting-started.md): run a three-node cluster over RabbitMQ.
 - [Concepts](docs/concepts.md): how raft-mq works and what your state machine must do.
 - [Configuration](docs/configuration.md): every option, with defaults and rules.
