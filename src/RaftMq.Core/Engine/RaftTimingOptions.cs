@@ -32,6 +32,18 @@ internal sealed record RaftTimingOptions
     public TimeSpan DiscoveryHeartbeatInterval { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
+    /// Gets how long a node that locked a bootstrap set may take to commit it before it gives up
+    /// its identity: it wipes its storage and stops.
+    /// </summary>
+    public TimeSpan BootstrapTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Gets how long after a node was last heard on the control channel the bootstrap handshake
+    /// still counts it: five discovery heartbeat intervals.
+    /// </summary>
+    public TimeSpan BootstrapPeerExpiry => DiscoveryHeartbeatInterval * 5;
+
+    /// <summary>
     /// Gets how long a client session may stay idle, in cluster time (the leaders' entry stamps),
     /// before every node expires it.
     /// </summary>
@@ -60,6 +72,7 @@ internal sealed record RaftTimingOptions
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HeartbeatInterval, TimeSpan.Zero, nameof(HeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(HeartbeatInterval, ElectionTimeoutMin, nameof(HeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DiscoveryHeartbeatInterval, TimeSpan.Zero, nameof(DiscoveryHeartbeatInterval));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(BootstrapTimeout, TimeSpan.Zero, nameof(BootstrapTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ClientSessionTimeout, TimeSpan.Zero, nameof(ClientSessionTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ProposalRetryWindow, TimeSpan.Zero, nameof(ProposalRetryWindow));
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(ProposalRetryWindow, ClientSessionTimeout, nameof(ProposalRetryWindow));

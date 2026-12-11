@@ -34,9 +34,14 @@ internal sealed class NodeTestKit : IAsyncDisposable
     /// </summary>
     public List<Func<bool>> IdleChecks { get; } = [];
 
+    /// <summary>
+    /// Starts a node with a static <paramref name="configuration"/>, or, if it is
+    /// <see langword="null"/>, one that bootstraps with <c>ExpectInitialMembers(3)</c> unless
+    /// <paramref name="configure"/> sets another mode.
+    /// </summary>
     public async Task<RaftNode> StartAsync(
         NodeId id,
-        ClusterConfiguration configuration,
+        ClusterConfiguration? configuration,
         IRaftStorage? storage = null,
         int seed = 1,
         IStateMachine? stateMachine = null,
@@ -44,12 +49,16 @@ internal sealed class NodeTestKit : IAsyncDisposable
     {
         var builder = new RaftNodeBuilder(Cluster)
             .WithNodeId(id)
-            .WithStaticConfiguration(configuration)
             .WithRandom(new Random(seed))
             .UseStateMachine(stateMachine ?? new KeyValueStateMachine())
             .UseTransport(new InMemoryTransport(Hub))
             .UseStorage(storage ?? new GatedStorage())
             .UseTimeProvider(Time);
+        if (configuration is not null)
+        {
+            builder.WithStaticConfiguration(configuration);
+        }
+
         configure?.Invoke(builder);
         var node = (RaftNode)await builder.StartAsync(TestContext.Current.CancellationToken);
         Nodes.Add(node);

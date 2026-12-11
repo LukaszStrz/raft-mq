@@ -90,6 +90,36 @@ public sealed class FileStorageRestartTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Nodes_with_a_stored_configuration_skip_the_bootstrap_on_restart()
+    {
+        string incarnation;
+        await using (var kit = new NodeTestKit())
+        {
+            foreach (var (id, i) in Ids.Select((id, i) => (id, i)))
+            {
+                await StartAsync(kit, id, i + 1, bootstrap: true);
+            }
+
+            var leader = await ElectAsync(kit);
+            await ProposeAndCommitAsync(kit, leader, count: 2);
+            incarnation = (await _storages[A].LoadAsync(Ct)).Configuration!.Incarnation;
+        }
+
+        await using (var kit = new NodeTestKit())
+        {
+            // Only one node restarts: it cannot form a cluster by itself, but it resumes as a voter.
+            await StartAsync(kit, A, 7, bootstrap: true);
+            var node = kit.Nodes.Single();
+
+            node.IsBootstrapping.Should().BeFalse("its storage holds a configuration");
+            node.Configuration.Should().Be(ThreeVoters);
+            await kit.RunForAsync(TimeSpan.FromSeconds(3));
+            node.Role.Should().BeOneOf(RaftRole.PreCandidate, RaftRole.Follower);
+            (await _storages[A].LoadAsync(Ct)).Configuration!.Incarnation.Should().Be(incarnation);
+        }
+    }
+
     /// <summary>
     /// Counts the writes in progress, so that the kit settles only once the disk caught up.
     /// </summary>
@@ -142,7 +172,7 @@ public sealed class FileStorageRestartTests : IDisposable
 
     private string Directory(NodeId id) => _root.Sub(id.ToString());
 
-    private async Task StartAsync(NodeTestKit kit, NodeId id, int seed)
+    private async Task StartAsync(NodeTestKit kit, NodeId id, int seed, bool bootstrap = false)
     {
         var storage = new FileStorage(Directory(id));
         _storages[id] = storage;
@@ -153,7 +183,7 @@ public sealed class FileStorageRestartTests : IDisposable
             kit.IdleChecks.Add(() => Volatile.Read(ref _writesInFlight) == 0);
         }
 
-        await kit.StartAsync(id, ThreeVoters, Track(storage), seed);
+        await kit.StartAsync(id, bootstrap ? null : ThreeVoters, Track(storage), seed);
     }
 
     private TrackedStorage Track(FileStorage storage) => new(storage, delta => Interlocked.Add(ref _writesInFlight, delta));

@@ -93,6 +93,13 @@ internal sealed partial class Applier : IAsyncDisposable
     public void Restore(SnapshotInstall snapshot) => _entries.Writer.TryWrite(snapshot);
 
     /// <summary>
+    /// Sets the first configuration of a node that discovered with none, before any entry is queued:
+    /// the applier follows the configuration entries it applies from there.
+    /// </summary>
+    public void Initialize(ClusterConfiguration configuration) =>
+        _entries.Writer.TryWrite(new InitialConfiguration(configuration));
+
+    /// <summary>
     /// Registers a proposal whose entry the leader appended at <paramref name="index"/> in
     /// <paramref name="term"/>.
     /// </summary>
@@ -192,6 +199,12 @@ internal sealed partial class Applier : IAsyncDisposable
                     if (item is SnapshotInstall snapshot)
                     {
                         await RestoreAsync(snapshot, ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    if (item is InitialConfiguration initial)
+                    {
+                        _configuration = initial.Configuration;
                         continue;
                     }
 
@@ -400,6 +413,8 @@ internal sealed partial class Applier : IAsyncDisposable
 
     [LoggerMessage(EventId = 2102, Level = LogLevel.Debug, Message = "Skipped command entry {Index} of proposal {ProposalId}: {Reason}.")]
     private static partial void LogSkipped(ILogger logger, long index, ProposalId proposalId, string reason);
+
+    private sealed record InitialConfiguration(ClusterConfiguration Configuration);
 
     private readonly record struct Proposal(long Term, TaskCompletionSource<ReadOnlyMemory<byte>> Completion);
 }

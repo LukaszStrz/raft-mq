@@ -17,14 +17,15 @@ public sealed class RaftNodeBuilderTests
     }
 
     [Fact]
-    public async Task Start_needs_a_bootstrap_mode()
+    public async Task Without_a_bootstrap_mode_the_node_waits_for_three_initial_members()
     {
-        await using var transport = new InMemoryTransport(new InMemoryTransportHub());
-        var builder = new RaftNodeBuilder("c").UseTransport(transport).UseStateMachine(new KeyValueStateMachine());
+        var builder = new RaftNodeBuilder("c").UseTransport(new InMemoryTransport(new InMemoryTransportHub())).UseStateMachine(new KeyValueStateMachine());
 
-        var start = () => builder.StartAsync(TestContext.Current.CancellationToken);
+        await using var node = (RaftMq.Engine.RaftNode)await builder.StartAsync(TestContext.Current.CancellationToken);
 
-        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*WithBootstrap*");
+        node.IsBootstrapping.Should().BeTrue();
+        node.Configuration.Should().Be(ClusterConfiguration.Empty);
+        node.Role.Should().Be(RaftRole.Follower);
     }
 
     [Fact]
@@ -88,5 +89,19 @@ public sealed class RaftNodeBuilderTests
     }
 
     [Fact]
-    public void Bootstrap_mode_names_itself() => BootstrapMode.Single.ToString().Should().Be("Single");
+    public void Bootstrap_mode_names_itself()
+    {
+        BootstrapMode.Single.ToString().Should().Be("Single");
+        BootstrapMode.ExpectInitialMembers(5).ToString().Should().Be("ExpectInitialMembers(5)");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Expect_initial_members_needs_at_least_one(int count)
+    {
+        var create = () => BootstrapMode.ExpectInitialMembers(count);
+
+        create.Should().Throw<ArgumentOutOfRangeException>();
+    }
 }
