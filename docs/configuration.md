@@ -8,7 +8,6 @@ builder.Services
     .AddRaftMq(options =>
     {
         options.ClusterName = "orders";
-        options.NodeId = NodeId.FromEnvironmentOrNew();
         options.Bootstrap = BootstrapMode.ExpectInitialMembers(3);
         options.Metadata["zone"] = "eu-west-1a";
     })
@@ -51,7 +50,7 @@ Every node of a cluster should use the same timing settings.
 | Option | Default | Description |
 | --- | --- | --- |
 | `ClusterName` | (required) | Nodes with the same name on the same broker form one cluster. With RabbitMQ the name becomes part of queue and exchange names, which may be at most 255 UTF-8 bytes. |
-| `NodeId` | `null` (new id on every start) | The node's id. Set it to the same value on every start when the storage persists (`UseFileStorage`), for example with `NodeId.FromEnvironmentOrNew()`, which reads `RAFTMQ_NODE_ID` or makes a new id. Leave it `null` with in-memory storage. |
+| `NodeId` | `null` (new id on every start) | The node's id. Leave it `null` with in-memory storage. With `UseFileStorage` it is optional: the host stores the id in the storage directory and reuses it on every start, so `NodeId` only names the node on its very first start. With your own durable storage (`UseStorage`), set it to the same value on every start, for example with `NodeId.FromEnvironmentOrNew()`, which reads `RAFTMQ_NODE_ID` or makes a new id. |
 | `Bootstrap` | `ExpectInitialMembers(3)` | How a node with no stored configuration forms the cluster: `BootstrapMode.ExpectInitialMembers(n)` or `BootstrapMode.Single`. See [Bootstrap](membership.md#bootstrap). |
 | `Metadata` | empty | Key/values the node announces to the others, such as host or zone. Other nodes see them in `IRaftNode.DiscoveredNodes`. |
 
@@ -61,7 +60,7 @@ Every node of a cluster should use the same timing settings.
 | --- | --- | --- |
 | `AutoMembership` | `true` | The leader adds every node it hears as a learner, promotes it once it caught up, and demotes and removes stale members. With `false`, call `AddMemberAsync` and `RemoveMemberAsync` yourself. See [Membership](membership.md). |
 | `ProposalForwarding` | `true` | A node that is not the leader forwards proposals to the leader. With `false`, `ProposeAsync` on such a node throws `NotLeaderException` naming the leader. |
-| `LeaveOnShutdown` | `true` | The node leaves the cluster gracefully when the host stops. With `false` it stops as if it crashed and stays a member, so it can resume with the same id and storage. See [Leaving](membership.md#leaving-the-cluster). |
+| `LeaveOnShutdown` | `null` (by storage) | Whether the node leaves the cluster gracefully when the host stops. With `false` it stops as if it crashed and stays a member, so it can resume with the same id and storage. The default leaves with in-memory storage and stays with durable storage such as `UseFileStorage`. The only voter of a cluster never leaves. See [Leaving versus restarting](membership.md#leaving-versus-restarting). |
 | `MinVoters` | 3 | The fewest voters the leader keeps when it demotes or removes stale members. Capped at the size the cluster bootstrapped with. See [The minimum voter floor](membership.md#the-minimum-voter-floor). |
 
 ## Timing
@@ -131,7 +130,7 @@ node it starts, and the node disposes the transport when it stops.
 | Method | Description |
 | --- | --- |
 | `UseInMemoryStorage()` | The default. The node forgets everything when the process stops, so leave `NodeId` unset. |
-| `UseFileStorage(directory, configure)` | Keeps term, vote, log and snapshots in `directory`, which belongs to this node alone and is created if missing. Set `NodeId` to the same id on every start. |
+| `UseFileStorage(directory, configure)` | Keeps term, vote, log and snapshots in `directory`, which belongs to this node alone and is created if missing. The host also keeps the node's id there, in a `node-id` file, so the node resumes under the same id on every start. To start over as a new node, delete the whole directory, never only that file. |
 | `UseStorage(provider => ...)` | A factory for any `IRaftStorage`. |
 
 `UseFileStorage` takes an optional `Action<FileStorageOptions>`:

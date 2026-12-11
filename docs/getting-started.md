@@ -270,6 +270,6 @@ the id. Once the window has passed, the retry throws `ProposalOutcomeUnknownExce
 
 ## Next steps
 
-- Keep state across restarts with [file storage](concepts.md#storage) and a stable node id.
+- Keep state across restarts with [file storage](concepts.md#storage).
 - Look up every setting in [Configuration](configuration.md).
 - Learn how nodes join, leave and are removed in [Membership](membership.md).

@@ -1,0 +1,138 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Testing;
+
+namespace RaftMq.IntegrationTests;
+
+/// <summary>
+/// What a hosted node does across a host stop and a new start: whether it leaves the cluster, and
+/// which id it resumes under.
+/// </summary>
+public sealed class HostedRestartTests : IAsyncLifetime
+{
+    private readonly HostedCluster _cluster = new();
+    private readonly List<string> _directories = [];
+
+    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+
+    public async ValueTask DisposeAsync()
+    {
+        // A node holds its directory's lock file until its host is disposed.
+        await _cluster.DisposeAsync();
+        foreach (var directory in _directories)
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_node_on_file_storage_stays_a_member_on_shutdown_and_resumes_under_its_stored_id()
+    {
+        await _cluster.StartClusterAsync(3, SlowStaleness);
+        var directory = NewDirectory();
+        var first = await _cluster.StartAsync(SlowStaleness, raft => raft.UseFileStorage(directory));
+        var id = first.Node.Id;
+        await HostedCluster.WaitUntilAsync(() => LeaderOf(_cluster)?.Node.Configuration.IsVoter(id) == true, "the file storage node to become a voter");
+
+        await first.StopAsync();
+        await first.DisposeAsync();
+
+        var leader = await WaitForLeaderAsync();
+        leader.Node.Configuration.IsVoter(id).Should().BeTrue("a node on durable storage does not leave by default");
+        await leader.Node.ProposeAsync(HostedCluster.Set("while", "down"), TestContext.Current.CancellationToken);
+
+        var second = await _cluster.StartAsync(SlowStaleness, raft => raft.UseFileStorage(directory));
+
+        second.Node.Id.Should().Be(id, "the host stored the id it chose on the first start");
+        await HostedCluster.WaitUntilAsync(() => second.State.TryGetValue("while", out _), "the restarted node to catch up");
+    }
+
+    [Fact]
+    public async Task A_replacement_id_is_stored_so_a_restart_resumes_as_the_replacement()
+    {
+        await _cluster.StartClusterAsync(3, SlowStaleness);
+        var directory = NewDirectory();
+        var configured = NodeId.New();
+        void Configure(Hosting.RaftMqOptions options)
+        {
+            SlowStaleness(options);
+            options.NodeId = configured;
+        }
+
+        var first = await _cluster.StartAsync(Configure, raft => raft.UseFileStorage(directory));
+        await HostedCluster.WaitUntilAsync(() => LeaderOf(_cluster)?.Node.Configuration.IsVoter(configured) == true, "the file storage node to become a voter");
+
+        await (await WaitForLeaderAsync()).Node.RemoveMemberAsync(configured, TestContext.Current.CancellationToken);
+        await HostedCluster.WaitUntilAsync(
+            () => first.Node.Id != configured && LeaderOf(_cluster)?.Node.Configuration.IsVoter(first.Node.Id) == true,
+            "the host to start a replacement that becomes a voter");
+        var replacement = first.Node.Id;
+        await first.StopAsync();
+        await first.DisposeAsync();
+
+        var second = await _cluster.StartAsync(Configure, raft => raft.UseFileStorage(directory));
+
+        second.Node.Id.Should().Be(replacement, "the stored replacement id wins over the configured id the cluster removed");
+        await (await WaitForLeaderAsync()).Node.ProposeAsync(HostedCluster.Set("after", "restart"), TestContext.Current.CancellationToken);
+        await HostedCluster.WaitUntilAsync(() => second.State.TryGetValue("after", out _), "the restarted replacement to apply a command");
+        (await WaitForLeaderAsync()).Node.Configuration.IsVoter(replacement).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task The_only_voter_stops_without_trying_to_leave()
+    {
+        var node = await _cluster.StartAsync(
+            options => options.Bootstrap = BootstrapMode.Single,
+            raft => raft.Services.AddFakeLogging());
+        await HostedCluster.WaitUntilAsync(() => node.Node.IsLeader, "the single node to lead");
+        var logs = node.Host.Services.GetRequiredService<FakeLogCollector>();
+
+        await node.StopAsync();
+
+        logs.GetSnapshot()
+            .Where(record => record.Id.Id is 5002 or 5003)
+            .Should().BeEmpty("a sole voter has no one to hand the cluster to, so the host does not try");
+    }
+
+    [Fact]
+    public async Task LeaveOnShutdown_makes_a_node_on_file_storage_leave()
+    {
+        await _cluster.StartClusterAsync(3, SlowStaleness);
+        var directory = NewDirectory();
+        var node = await _cluster.StartAsync(
+            options =>
+            {
+                SlowStaleness(options);
+                options.LeaveOnShutdown = true;
+            },
+            raft => raft.UseFileStorage(directory));
+        var id = node.Node.Id;
+        await HostedCluster.WaitUntilAsync(() => LeaderOf(_cluster)?.Node.Configuration.IsVoter(id) == true, "the file storage node to become a voter");
+
+        await node.StopAsync();
+
+        (await WaitForLeaderAsync()).Node.Configuration.IsTombstoned(id).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// Keeps a stopped member in the cluster for longer than a restart takes.
+    /// </summary>
+    private static void SlowStaleness(Hosting.RaftMqOptions options) => options.StaleNodeTimeout = TimeSpan.FromSeconds(60);
+
+    private static HostedNode? LeaderOf(HostedCluster cluster) => HostedCluster.Leader(cluster.Nodes);
+
+    private async Task<HostedNode> WaitForLeaderAsync()
+    {
+        await HostedCluster.WaitUntilAsync(() => LeaderOf(_cluster) is not null, "every running node to follow one leader");
+        return LeaderOf(_cluster)!;
+    }
+
+    private string NewDirectory()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "raftmq-it-" + Guid.NewGuid().ToString("N"));
+        _directories.Add(directory);
+        return directory;
+    }
+}

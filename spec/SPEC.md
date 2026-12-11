@@ -380,8 +380,14 @@ machine (`UseStateMachine<T>()` or a factory).
   base64-encoded snapshot chunk, plus room for the envelope, must fit the transport's
   `MaxMessageSize`, or the start fails naming the setting to lower.
 - The hosted service starts the node in `StartAsync`, so a node that cannot start stops the host.
-  On shutdown it calls `LeaveAsync` (unless `LeaveOnShutdown` is off; a failed leave is logged and
-  the node stops as a member), then disposes the node.
+  On shutdown it calls `LeaveAsync` if `LeaveOnShutdown` says so (default `null`: leave when the
+  storage is not durable, stay a member when it is; never when the node is the only voter, which
+  cannot leave; a failed leave is logged and the node stops as a member), then disposes the node.
+- With `UseFileStorage`, the host keeps the node id in a `node-id` file in the storage directory
+  (atomic replace). On start a stored id wins over `RaftMqOptions.NodeId`; with neither, the node
+  starts with a new id and the host stores it. A replacement node's id is stored **before** that
+  node starts, so a restarted process resumes as the replacement, never as the removed id.
+  `UseStorage(factory)` keeps no id: the application must give a stable `NodeId` itself.
 - `IRaftNode` resolved from the container always talks to the node the host runs now, and raises
   the events of every node it runs. When a node gives up its identity (removed, bootstrap timed
   out, cluster dissolved), the host starts a **new** node with a new id, a new transport, the same

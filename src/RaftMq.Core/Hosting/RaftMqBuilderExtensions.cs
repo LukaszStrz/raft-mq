@@ -59,7 +59,9 @@ public static class RaftMqBuilderExtensions
     public static IRaftMqBuilder UseStorage(this IRaftMqBuilder builder, Func<IServiceProvider, IRaftStorage> factory)
     {
         ArgumentNullException.ThrowIfNull(factory);
-        Registration(builder).StorageFactory = factory;
+        var registration = Registration(builder);
+        registration.StorageFactory = factory;
+        registration.NodeIdPath = null;
         return builder;
     }
 
@@ -76,9 +78,23 @@ public static class RaftMqBuilderExtensions
 
     /// <summary>
     /// Keeps the node's term, vote, log and snapshots in files in <paramref name="directory"/>, which
-    /// belongs to this node alone. Set <see cref="RaftMqOptions.NodeId"/> to the same id on every
-    /// start, so that the node recognizes its own state.
+    /// belongs to this node alone. The host also keeps the node's id there, in a file named
+    /// <c>node-id</c>, so that a restarted process resumes as the same node.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// On the first start the node takes <see cref="RaftMqOptions.NodeId"/>, or a new id if that is
+    /// unset, and the host stores it. On later starts the stored id wins over
+    /// <see cref="RaftMqOptions.NodeId"/>: when the node gives up its identity (it is removed, its
+    /// bootstrap timed out, or its cluster dissolved) the host stores the new node's id before
+    /// starting it, so the next process resumes as that node and not as the one the cluster
+    /// removed.
+    /// </para>
+    /// <para>
+    /// Delete the whole directory, never only the <c>node-id</c> file, to make the node start
+    /// over as a new node.
+    /// </para>
+    /// </remarks>
     /// <param name="builder">The builder.</param>
     /// <param name="directory">The directory. It is created if it does not exist.</param>
     /// <param name="configure">Sets the storage's options, or <see langword="null"/> for the defaults.</param>
@@ -91,7 +107,9 @@ public static class RaftMqBuilderExtensions
         var options = new FileStorageOptions();
         configure?.Invoke(options);
         options.Validate();
-        return builder.UseStorage(_ => new FileStorage(directory, options));
+        builder.UseStorage(_ => new FileStorage(directory, options));
+        Registration(builder).NodeIdPath = Path.Combine(directory, NodeIdFile.FileName);
+        return builder;
     }
 
     /// <summary>

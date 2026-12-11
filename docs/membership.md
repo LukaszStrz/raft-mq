@@ -23,8 +23,8 @@ Voter or Learner ── LeaveAsync or host shutdown ─► removed ─► stoppe
 removed ─► wipe storage, stop ─► the host starts a new node with a new id ─► Discovering
 ```
 
-A node that restarts with its stored state (`UseFileStorage` and the same `NodeId`) skips all of
-this and resumes as the member it was.
+A node that restarts with its stored state (`UseFileStorage`, which keeps the node's id with the
+state) skips all of this and resumes as the member it was.
 
 ## Bootstrap
 
@@ -94,7 +94,9 @@ belongs to another instance of the cluster.
 3. The leader removes the node through the log and tombstones its id.
 4. Once the removal commits, the node wipes its storage and stops. `LeaveAsync` completes.
 
-The hosted service calls `LeaveAsync` when the host stops, unless `LeaveOnShutdown` is `false`.
+The hosted service calls `LeaveAsync` when the host stops if `LeaveOnShutdown` says so. By
+default it does for in-memory storage and does not for durable storage such as `UseFileStorage`;
+see [Leaving versus restarting](#leaving-versus-restarting).
 
 Failures:
 
@@ -102,9 +104,8 @@ Failures:
   leader is reachable, `LeaveAsync` throws `TimeoutException`. The node stays a member and keeps
   running; call it again, or stop the node. On shutdown, the host logs a warning and stops the
   node as a member.
-- The only voter of a cluster cannot leave: `LeaveAsync` throws `InvalidOperationException`. A
-  `BootstrapMode.Single` node therefore logs a warning on every shutdown; set
-  `LeaveOnShutdown = false` for it.
+- The only voter of a cluster cannot leave: `LeaveAsync` throws `InvalidOperationException`. The
+  host knows this and does not try on shutdown, so a lone `BootstrapMode.Single` node just stops.
 - A node that has not joined a cluster yet just wipes its storage and stops.
 
 A node that left is gone for good: its id is tombstoned and never returns. After you call
@@ -115,12 +116,17 @@ A node that left is gone for good: its id is tombstoned and never returns. After
 Leaving shrinks the cluster, which is right when you scale down. For a restart, such as a
 deployment, choose by storage:
 
-- **In-memory storage.** The node comes back with a new id either way, so leave on shutdown (the
-  default). The cluster replaces the old member with the new one cleanly.
-- **File storage and a stable `NodeId`.** Set `LeaveOnShutdown = false`, so the node stops as a
-  member and resumes with its log on the next start, without a snapshot transfer. Call `LeaveAsync`
-  yourself when you retire the node for good. With `LeaveOnShutdown = true`, every restart would
-  wipe the node's storage and rejoin it under a new id.
+- **In-memory storage.** The node comes back with a new id either way, so it leaves on shutdown
+  (the default). The cluster replaces the old member with the new one cleanly.
+- **File storage.** The node stops as a member (the default) and resumes with its id and log on
+  the next start, without a snapshot transfer. A restart that takes longer than `StaleNodeTimeout`
+  (30 s) gets the node demoted to learner meanwhile (see [Stale members](#stale-members)); it is
+  promoted again once it is back. When you retire the node for good, call `LeaveAsync` yourself or
+  set `LeaveOnShutdown = true` for that last run, or let the leader remove it as a stale member.
+
+If the cluster removes a node on file storage while it runs, the host starts a new node with a
+new id on the same directory and stores that id before it starts, so the next process resumes as
+the new node and not as the removed one.
 
 ## Stale members
 
