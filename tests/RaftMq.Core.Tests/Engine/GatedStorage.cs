@@ -13,9 +13,14 @@ internal sealed class GatedStorage : IRaftStorage
     private readonly Lock _lock = new();
     private TaskCompletionSource _gate = Open();
 
-    public GatedStorage(bool isDurable = false)
+    private readonly bool _keptOnDispose;
+
+    /// <param name="isDurable">Whether the storage claims to be durable.</param>
+    /// <param name="keptOnDispose">Whether the data survives disposal, so that a node can restart on it.</param>
+    public GatedStorage(bool isDurable = false, bool keptOnDispose = false)
     {
         IsDurable = isDurable;
+        _keptOnDispose = keptOnDispose;
     }
 
     public bool IsDurable { get; }
@@ -91,7 +96,7 @@ internal sealed class GatedStorage : IRaftStorage
     public ValueTask DisposeAsync()
     {
         Release();
-        return _inner.DisposeAsync();
+        return _keptOnDispose ? ValueTask.CompletedTask : _inner.DisposeAsync();
     }
 
     private static TaskCompletionSource Open()

@@ -18,8 +18,8 @@ namespace RaftMq.Engine;
 /// the split in <see cref="RaftNodeStatus.SplitBootstrapIncarnations"/>.</item>
 /// <item>A member that cannot learn the committed entry any more, because its peers wiped, gives up its
 /// identity on its own once it has had no leader of its own incarnation for
-/// <see cref="RaftTimingOptions.StaleNodeTimeout"/>, if it applied no application command and holds
-/// no recorded split.</item>
+/// <see cref="RaftTimingOptions.StaleNodeTimeout"/>, if it applied no application command, holds
+/// none in its log (applied or not) and holds no recorded split.</item>
 /// </list>
 /// </content>
 internal sealed partial class RaftNode
@@ -129,13 +129,34 @@ internal sealed partial class RaftNode
             return;
         }
 
-        // A member that missed the committed Dissolve: its peers wiped, so nobody can send it.
+        // A member that missed the committed Dissolve: its peers wiped, so nobody can send it. A
+        // command in its log counts as data even if it is not applied yet: after a restart the node
+        // does not know the commit index, and its cluster may have committed the command.
         var lastLeader = new DateTimeOffset(Volatile.Read(ref _ownLeaderSeen), TimeSpan.Zero);
-        if (_time.GetUtcNow() - lastLeader >= _staleNodeTimeout && !split.CommandApplied && split.Recorded.IsEmpty)
+        if (_time.GetUtcNow() - lastLeader >= _staleNodeTimeout && !split.CommandApplied && split.Recorded.IsEmpty
+            && !LogHoldsCommand())
         {
             LogOrphaned(_logger, Id, _incarnation, heard.Incarnation, _staleNodeTimeout);
             _dissolved = true;
         }
+    }
+
+    /// <summary>
+    /// Gets whether the log holds a <see cref="LogEntryKind.Command"/> entry after its base,
+    /// committed or not. Runs on the loop.
+    /// </summary>
+    private bool LogHoldsCommand()
+    {
+        var log = _machine.Log;
+        for (var index = log.FirstIndex; index <= log.LastIndex; index++)
+        {
+            if (log[index].Kind == LogEntryKind.Command)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

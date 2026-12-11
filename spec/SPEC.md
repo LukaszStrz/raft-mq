@@ -600,10 +600,13 @@ it: a node that has had no leader of its own incarnation for `StaleNodeTimeout`,
 leader of another incarnation of the same cluster name whose set sorts before its own, gives up its
 identity (wipes storage and stops, as above; the host starts a new node with a new NodeId, which
 joins that cluster). This is safe for the same reason as at bootstrap: the old id behaves like a
-crashed node. The rule applies only to a node that has applied **no** application command and holds
-no `SplitBootstrap` record. A node that has applied one knows that entry is committed and comes
-before any later `Dissolve`, so that `Dissolve` would be rejected and its cluster still exists; it
-waits for its own leader instead of leaving a data-holding cluster short of a voter.
+crashed node. The rule applies only to a node that has applied **no** application command, holds
+none in its log, and holds no `SplitBootstrap` record. A node that has applied one knows that entry
+is committed and comes before any later `Dissolve`, so that `Dissolve` would be rejected and its
+cluster still exists; it waits for its own leader instead of leaving a data-holding cluster short of
+a voter. A command in the log that is not applied counts too: after a restart a node does not know
+the commit index, so it can't tell whether its cluster committed the command, and wiping a voter
+that holds committed entries could leave its cluster without a quorum.
 
 Nodes that are not members of a committed set wait for a leader and join as learners. Any node
 with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that has not
