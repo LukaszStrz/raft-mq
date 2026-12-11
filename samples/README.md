@@ -1,5 +1,48 @@
 # raft-mq samples
 
+## Run it with Aspire
+
+The quickest way to try the sample: one command starts RabbitMQ and the dashboard, and shows every
+node's logs, metrics and traces in the [Aspire](https://aspire.dev) dashboard. You need Docker (or
+Podman) running and the Aspire CLI:
+
+```sh
+# Linux and macOS
+curl -sSL https://aspire.dev/install.sh | bash
+# Windows (PowerShell)
+irm https://aspire.dev/install.ps1 | iex
+```
+
+Then, from the repository root:
+
+```sh
+aspire run
+```
+
+`aspire.config.json` at the root points the CLI at `samples/RaftMq.Samples.AppHost`. The CLI prints
+a link to the Aspire dashboard. There:
+
+- **Resources** lists `rabbitmq` and `dashboard`. Open the `dashboard` resource's URL for the raft-mq
+  dashboard and press **Start cluster**: the nodes find
+  RabbitMQ through the connection string Aspire hands the dashboard, with no other setup.
+- The `rabbitmq` resource's `management` URL opens the RabbitMQ management UI, as does the
+  **RabbitMQ management** link in the raft-mq dashboard. Log in with user `guest` and the password
+  Aspire generated: it is the `rabbitmq-password` parameter, under the resource's details.
+- **Structured logs**, **Traces** and **Metrics** show the dashboard and every node. The nodes are
+  not Aspire resources (the raft-mq dashboard starts them as child processes, so **Kill** and
+  **Pause network** keep working), but each reports telemetry as its own service, `node-` and the
+  first 8 characters of its id. Writing a key shows the whole path in one trace: the dashboard's
+  request, the node's `PUT /kv/{key}` and its `raftmq.propose`. The `RaftMq` meter has each node's
+  term, role, log indexes and election count; after you kill the leader, the survivors'
+  `raftmq.elections` and `raftmq.node.term` go up.
+
+RabbitMQ is a fresh container on every run, so nothing is left over from the last one. Stop
+everything with Ctrl+C.
+
+![A write traced from the raft-mq dashboard through a node's proposal, in the Aspire dashboard](../docs/images/aspire-trace.png)
+
+The rest of this page runs the same apps by hand, without Aspire.
+
 ## RabbitMQ
 
 ```sh
@@ -49,7 +92,7 @@ as a member. Once a second (and at once when a node process changes) it also pol
 | Option | Default | Meaning |
 |---|---|---|
 | `--cluster <name>` | `demo` | Cluster name passed to every node. |
-| `--rabbitmq <uri>` | the node's default | Broker connection string passed to every node. |
+| `--rabbitmq <uri>` | the `rabbitmq` connection string (Aspire), else the node's default | Broker connection string passed to every node. |
 | `--node-assembly <path>` | `RaftMq.Samples.Node.dll` next to the dashboard | The node to start, as `dotnet <path> ...`. |
 | `--stop-timeout <seconds>` | `30` | How long a graceful stop waits for a node to exit after it has left before killing it. |
 | `--poll-interval <seconds>` | `1` | How often the live view polls every node's status. |
@@ -98,6 +141,7 @@ and for trying things with `curl`.
 | `POST /leave` | Leaves the cluster gracefully, then stops the process. |
 | `POST /network/pause` | Chaos switch: drops every message in and out, as in a network partition. The process keeps running. |
 | `POST /network/resume` | Lets messages through again. |
+| `GET /health` | The node's health: `Healthy`, `Degraded` (no leader, or discovering) or `Unhealthy`, from the [raft-mq health check](../docs/observability.md#health-check). `GET /alive` only says the process is up. |
 
 Failures come back as problem details: 503 with `leaderId` when there is no leader to take a
 write, 504 when the outcome of a write is unknown, 409 when the node cannot do it now.

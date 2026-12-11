@@ -28,6 +28,24 @@ builder.Services.AddOpenTelemetry()
 `AddOtlpExporter` from `OpenTelemetry.Exporter.OpenTelemetryProtocol`. Any other exporter works the
 same way.
 
+### See it in the Aspire dashboard
+
+The sample runs as an [Aspire](https://aspire.dev) stack (`aspire run`, see
+[the samples README](../samples/README.md#run-it-with-aspire)), which is a quick way to see what
+raft-mq reports. Its service defaults
+([`samples/RaftMq.Samples.ServiceDefaults`](../samples/RaftMq.Samples.ServiceDefaults/ServiceDefaultsExtensions.cs))
+subscribe to the meters and activity source above and export over OTLP only when
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set, as Aspire sets it. Each node shows up as a service of its own:
+
+- **Metrics**, meter `RaftMq`: every node's `raftmq.node.term`, `raftmq.node.role`, log indexes and
+  `raftmq.elections`. Kill the leader from the raft-mq dashboard and the survivors' election count
+  and term go up.
+- **Traces**: a write from the raft-mq dashboard is one trace, from the dashboard's HTTP call to the
+  node's `PUT /kv/{key}` and its `raftmq.propose` span.
+- **Structured logs**: the nodes' logs, with the [event ids](#events-to-watch) below.
+
+![raft-mq metrics of three nodes in the Aspire dashboard](images/aspire-metrics.png)
+
 ## Logging
 
 A hosted node logs through the host's `ILoggerFactory`. With `RaftNodeBuilder`, pass one to

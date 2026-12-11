@@ -4,10 +4,11 @@ namespace RaftMq.Samples.Dashboard.Processes;
 internal interface INodeProcessLauncher
 {
     /// <summary>
-    /// Starts a node process with <paramref name="arguments"/>. Each line it writes to standard output
+    /// Starts a node process with <paramref name="arguments"/>, and with <paramref name="environment"/>
+    /// set on top of the dashboard's own environment variables. Each line it writes to standard output
     /// or standard error is passed to <paramref name="onOutput"/>, from any thread.
     /// </summary>
-    INodeProcess Launch(IReadOnlyList<string> arguments, Action<string> onOutput);
+    INodeProcess Launch(IReadOnlyList<string> arguments, IReadOnlyDictionary<string, string> environment, Action<string> onOutput);
 }
 
 /// <summary>A running (or exited) node process.</summary>

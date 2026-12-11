@@ -11,6 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/RaftMq.Core/RaftMq.Core.csproj" />
     <ProjectReference Include="../../src/RaftMq.Transport.RabbitMQ/RaftMq.Transport.RabbitMQ.csproj" />
+    <ProjectReference Include="../RaftMq.Samples.ServiceDefaults/RaftMq.Samples.ServiceDefaults.csproj" />
   </ItemGroup>
 
   <ItemGroup>

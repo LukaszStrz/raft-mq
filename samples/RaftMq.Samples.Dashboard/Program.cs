@@ -11,6 +11,9 @@ using RaftMq.Transport.RabbitMQ;
 var builder = WebApplication.CreateBuilder(args);
 var settings = DashboardSettings.From(builder.Configuration);
 
+// OpenTelemetry and health checks; telemetry is exported only under Aspire (or another OTLP endpoint).
+builder.AddServiceDefaults();
+
 // Serve the Blazor script and CSS from the build output in every environment, not only Development,
 // so `dotnet RaftMq.Samples.Dashboard.dll` works as well as `dotnet run`.
 builder.WebHost.UseStaticWebAssets();
@@ -51,6 +54,7 @@ if (!app.Environment.IsDevelopment())
     app.UseExceptionHandler("/error", createScopeForErrors: true);
 }
 
+app.MapDefaultEndpoints();
 app.UseAntiforgery();
 app.MapStaticAssets();
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();

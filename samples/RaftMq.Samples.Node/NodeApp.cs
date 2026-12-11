@@ -28,6 +28,11 @@ internal static partial class NodeApp
         var settings = NodeSettings.From(builder.Configuration);
         var controlUrl = string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{settings.ResolvePort()}");
         builder.WebHost.UseUrls(controlUrl);
+
+        // OpenTelemetry (the RaftMq meter and activity source included) and health checks. Telemetry is
+        // exported only when OTEL_EXPORTER_OTLP_ENDPOINT is set, as the dashboard passes on under Aspire.
+        builder.AddServiceDefaults();
+        builder.Services.AddHealthChecks().AddRaftMqHealthCheck();
         builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.TypeInfoResolverChain.Insert(0, ControlJsonContext.Default));
 
         var networkSwitch = new NetworkSwitch();
@@ -70,6 +75,7 @@ internal static partial class NodeApp
 
         var app = builder.Build();
         app.MapControlEndpoints();
+        app.MapDefaultEndpoints();
         app.Lifetime.ApplicationStarted.Register(() => LogControlEndpoint(app.Logger, controlUrl));
         return app;
     }

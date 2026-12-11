@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Aspire AppHost for the sample: RabbitMQ plus the dashboard, started with `aspire run`.
+    Aspire 17 AppHosts use Microsoft.NET.Sdk with explicit package references; the older
+    Aspire.AppHost.Sdk is obsolete (ASPIRE012). Building needs no Docker; running needs the Aspire CLI.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>RaftMq.Samples.AppHost</RootNamespace>
+    <UserSecretsId>raftmq-samples-apphost</UserSecretsId>
+    <!-- A sample, not a package: no XML docs. -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" />
+    <PackageReference Include="Aspire.Hosting.RabbitMQ" />
+  </ItemGroup>
+
+</Project>

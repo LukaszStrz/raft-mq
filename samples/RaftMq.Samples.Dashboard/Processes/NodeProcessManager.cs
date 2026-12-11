@@ -99,7 +99,7 @@ internal sealed class NodeProcessManager : IHostedService, IAsyncDisposable
         var name = string.Create(CultureInfo.InvariantCulture, $"node-{Interlocked.Increment(ref _spawned)}");
 
         var output = new OutputBuffer();
-        var process = _launcher.Launch(BuildArguments(_settings, nodeId, port, Environment.ProcessId), output.Add);
+        var process = _launcher.Launch(BuildArguments(_settings, nodeId, port, Environment.ProcessId), BuildEnvironment(nodeId), output.Add);
         var node = new ManagedNode(name, nodeId, controlUrl, process, output, _time.GetUtcNow());
         NodeProcessInfo snapshot;
         lock (_lock)
@@ -266,6 +266,22 @@ internal sealed class NodeProcessManager : IHostedService, IAsyncDisposable
         }
 
         return arguments;
+    }
+
+    /// <summary>
+    /// The environment variables the node gets on top of the dashboard's own: its OpenTelemetry service
+    /// name (<c>node-</c> and the first 8 characters of its id) and instance id, so that under Aspire each
+    /// node shows up as its own service instead of as another instance of the dashboard. Without an OTLP
+    /// endpoint the node exports nothing, so they change nothing.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> BuildEnvironment(NodeId nodeId)
+    {
+        var id = nodeId.ToString();
+        return new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["OTEL_SERVICE_NAME"] = string.Concat("node-", id.AsSpan(0, 8)),
+            ["OTEL_RESOURCE_ATTRIBUTES"] = "service.instance.id=" + id,
+        };
     }
 
     private async Task KillAllAsync(CancellationToken ct)
