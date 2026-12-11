@@ -12,11 +12,12 @@ namespace RaftMq.Samples.Node;
 /// </summary>
 internal sealed record NodeSettings
 {
-    /// <summary>The name of the file, inside the storage directory, that keeps the node's id.</summary>
-    public const string NodeIdFileName = "node-id";
-
     public required string Cluster { get; init; }
 
+    /// <summary>
+    /// The configured node id, or <see langword="null"/> for the host to choose one. With file storage
+    /// the host keeps the id in the storage directory, so a restarted node resumes as the same member.
+    /// </summary>
     public NodeId? NodeId { get; init; }
 
     public required string RabbitMq { get; init; }
@@ -53,29 +54,6 @@ internal sealed record NodeSettings
                 ? bool.Parse(leave)
                 : storage is null,
         };
-    }
-
-    /// <summary>
-    /// Returns the node id to start with: the configured one, else (with file storage) the one kept in
-    /// the storage directory, created there on first start, else <see langword="null"/> for a new id.
-    /// </summary>
-    public NodeId? ResolveNodeId()
-    {
-        if (NodeId is { } configured || Storage is null)
-        {
-            return NodeId;
-        }
-
-        var file = Path.Combine(Storage, NodeIdFileName);
-        if (File.Exists(file))
-        {
-            return RaftMq.NodeId.Parse(File.ReadAllText(file).Trim());
-        }
-
-        var id = RaftMq.NodeId.New();
-        Directory.CreateDirectory(Storage);
-        File.WriteAllText(file, id.ToString());
-        return id;
     }
 
     /// <summary>Returns <see cref="Port"/>, or a free port on 127.0.0.1 when it is 0.</summary>
