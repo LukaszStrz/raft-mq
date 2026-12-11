@@ -26,12 +26,34 @@ and open <http://localhost:5100>. **Start cluster** spawns the three nodes that 
 Nodes never outlive the dashboard: it kills them when it stops, and each node watches the dashboard's
 process (`--parent-pid`) and stops on its own if the dashboard crashes.
 
+### Live cluster view
+
+The dashboard watches the cluster as a **passive observer**: it listens to the nodes' discovery
+heartbeats on the cluster's control channel but never sends anything, so no node sees it or counts it
+as a member. Once a second (and at once when a node process changes) it also polls every node's
+`GET /status` and `GET /kv`. The page updates live over Blazor's SignalR connection and shows:
+
+- **Node table**: role, term, leader, commit / applied index, when the node was last heard, and its
+  membership: `learner`, `voter`, `stale` (a voter not heard for 3 s: killed, paused or cut off) or
+  `not a member`. Nodes started outside the dashboard, such as in a terminal, show up too (as
+  `external`), if they announce a control endpoint on `127.0.0.1`.
+- **Event log**: elections, joins, promotions, demotions and removals, nodes going silent and coming
+  back, and the node processes starting, leaving, exiting, being killed or having their network paused.
+- **Membership timeline**: each configuration the cluster had, with the change that led to it.
+- **Key/value**: set or delete a key through any node (a follower forwards it to the leader), and see
+  the value on every node once it has applied it.
+- A link to the RabbitMQ management UI, to see the queues and exchanges the cluster created.
+
+![Killing the leader: the dashboard shows it go silent and the other two nodes elect a new leader](../docs/images/dashboard-leader-kill.gif)
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--cluster <name>` | `demo` | Cluster name passed to every node. |
 | `--rabbitmq <uri>` | the node's default | Broker connection string passed to every node. |
 | `--node-assembly <path>` | `RaftMq.Samples.Node.dll` next to the dashboard | The node to start, as `dotnet <path> ...`. |
 | `--stop-timeout <seconds>` | `30` | How long a graceful stop waits for a node to exit after it has left before killing it. |
+| `--poll-interval <seconds>` | `1` | How often the live view polls every node's status. |
+| `--rabbitmq-management <url>` | `http://<broker host>:15672` | The RabbitMQ management UI the dashboard links to. |
 | `--urls <url>` | `http://localhost:5100` with `dotnet run` | Where the dashboard listens. |
 
 ## Sample node

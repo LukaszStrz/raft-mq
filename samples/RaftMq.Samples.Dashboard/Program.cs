@@ -1,8 +1,12 @@
+using RaftMq.Discovery;
 using RaftMq.Samples.Dashboard;
 using RaftMq.Samples.Dashboard.Components;
+using RaftMq.Samples.Dashboard.Monitoring;
 using RaftMq.Samples.Dashboard.Processes;
+using RaftMq.Transport.RabbitMQ;
 
-// The sample dashboard: starts, stops, kills and pauses node processes of RaftMq.Samples.Node.
+// The sample dashboard: starts, stops, kills and pauses node processes of RaftMq.Samples.Node, and
+// shows the cluster live.
 // See samples/README.md for the command-line options.
 var builder = WebApplication.CreateBuilder(args);
 var settings = DashboardSettings.From(builder.Configuration);
@@ -21,6 +25,23 @@ builder.Services.AddSingleton(provider => new NodeProcessManager(
     provider.GetRequiredService<INodeControlClient>(),
     provider.GetRequiredService<TimeProvider>()));
 builder.Services.AddHostedService(provider => provider.GetRequiredService<NodeProcessManager>());
+
+// The live view: a passive observer on the cluster's control channel, plus status polls.
+builder.Services.AddSingleton(provider => new ClusterMonitor(
+    provider.GetRequiredService<DashboardSettings>(),
+    provider.GetRequiredService<NodeProcessManager>(),
+    provider.GetRequiredService<INodeControlClient>(),
+    ct => DiscoveryObserver.StartAsync(
+        settings.Cluster,
+        new RabbitMqTransport(
+            new RabbitMqTransportOptions { ConnectionString = settings.ObserverConnectionString },
+            provider.GetRequiredService<ILogger<RabbitMqTransport>>()),
+        provider.GetRequiredService<TimeProvider>(),
+        provider.GetRequiredService<ILoggerFactory>(),
+        ct),
+    provider.GetRequiredService<TimeProvider>(),
+    provider.GetRequiredService<ILogger<ClusterMonitor>>()));
+builder.Services.AddHostedService(provider => provider.GetRequiredService<ClusterMonitor>());
 
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 

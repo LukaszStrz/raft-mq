@@ -1,6 +1,8 @@
 @page "/"
 @implements IDisposable
 @inject NodeProcessManager Manager
+@inject ClusterMonitor Monitor
+@inject DashboardSettings Settings
 
 <PageTitle>raft-mq dashboard</PageTitle>
 
@@ -11,7 +13,20 @@
         Start cluster
     </button>
     <button @onclick="Spawn" title="Spawns one more node; it joins the running cluster">Spawn node</button>
-    <button disabled="@(!_nodes.Any(static node => !node.IsAlive))" @onclick="Manager.ClearExited">Clear exited</button>
+    <button disabled="@(!Manager.Nodes.Any(static node => !node.IsAlive))" @onclick="Manager.ClearExited">Clear exited</button>
+    <span class="spacer"></span>
+    <span class="summary">
+        Term <strong>@_view.Term</strong> · Leader <strong>@(_view.LeaderName ?? "none")</strong>
+    </span>
+    <span class="observer @(Monitor.ObserverConnected ? "ok" : "down")"
+          title="@(Monitor.ObserverError ?? "The dashboard listens to the control channel as a passive observer; nodes never see it")">
+        @(Monitor.ObserverConnected ? "Observer connected" : "Observer not connected")
+    </span>
+    @if (Settings.RabbitMqManagement is { } management)
+    {
+        <a href="@(new Uri(management, "#/queues"))" target="_blank" rel="noopener"
+           title="The queues and exchanges the cluster created (user and password guest by default)">RabbitMQ management</a>
+    }
 </section>
 
 @if (_error is not null)
@@ -19,7 +34,12 @@
     <p class="error" role="alert">@_error</p>
 }
 
-@if (_nodes.Count == 0)
+@if (Monitor.ObserverError is { } observerError)
+{
+    <p class="error">Observer: @observerError. Retrying; is RabbitMQ running?</p>
+}
+
+@if (_view.Nodes.Count == 0)
 {
     <p class="empty">No nodes yet. Start a cluster: three node processes form it on their own.</p>
 }
@@ -30,92 +50,243 @@ else
             <tr>
                 <th>Name</th>
                 <th>Node id</th>
-                <th>PID</th>
-                <th>Control endpoint</th>
+                <th>Role</th>
+                <th>Term</th>
+                <th>Leader</th>
+                <th title="Commit index / applied index">Commit / applied</th>
+                <th title="When the observer last heard the node's discovery heartbeat">Last heard</th>
+                <th title="Learner, voter, or stale: a voter not heard for @ClusterMonitor.StaleAfter.TotalSeconds s">Member</th>
                 <th>Process</th>
                 <th>Network</th>
                 <th>Actions</th>
             </tr>
         </thead>
         <tbody>
-            @foreach (var node in _nodes)
+            @foreach (var row in _view.Nodes)
             {
-                <tr class="@node.State.ToString().ToLowerInvariant()">
-                    <td>@node.Name</td>
-                    <td><code title="@node.NodeId">@node.NodeId.ToString()[..8]</code></td>
-                    <td>@node.ProcessId</td>
-                    <td><a href="@(new Uri(node.ControlUrl, "status"))" target="_blank" rel="noopener">@node.ControlUrl</a></td>
-                    <td>
-                        @StateText(node)
-                        @if (node.LastError is not null)
+                var process = row.Process;
+                <tr class="@RowClass(row)">
+                    <td>@row.Name</td>
+                    <td><code title="@row.Id">@row.Id.ToString()[..8]</code></td>
+                    <td class="role">@row.Role</td>
+                    <td>@row.Term</td>
+                    <td>@(row.LeaderId is { } leader ? Name(leader) : "")</td>
+                    <td>@(row.CommitIndex is null ? "" : $"{row.CommitIndex} / {row.AppliedIndex}")</td>
+                    <td>@Age(row.LastHeard)</td>
+                    <td class="member">
+                        @MemberText(row.Member)
+                        @if (row.IsDegraded)
                         {
-                            <div class="error">@node.LastError</div>
+                            <div class="error" title="The leader keeps a stale voter because of MinVoters">degraded</div>
                         }
                     </td>
-                    <td>@(node.IsAlive ? node.NetworkPaused ? "paused" : "up" : "")</td>
                     <td>
-                        <div class="actions">
-                            <button disabled="@(node.State != NodeProcessState.Running)" @onclick="() => StopAsync(node)"
-                                    title="Leaves the cluster gracefully, then exits">
-                                Stop
-                            </button>
-                            <button class="danger" disabled="@(!node.IsAlive)" @onclick="() => Kill(node)" title="Kills the process, as a crash would">
-                                Kill
-                            </button>
-                            @if (node.NetworkPaused)
+                        @if (process is null)
+                        {
+                            <span class="muted" title="Not started by this dashboard">external</span>
+                        }
+                        else
+                        {
+                            @StateText(process) <span class="muted">pid @process.ProcessId</span>
+                            @if (process.LastError is not null)
                             {
-                                <button disabled="@(!node.IsAlive)" @onclick="() => SetNetworkPausedAsync(node, false)">Resume network</button>
+                                <div class="error">@process.LastError</div>
                             }
-                            else
-                            {
-                                <button disabled="@(!node.IsAlive)" @onclick="() => SetNetworkPausedAsync(node, true)"
-                                        title="Drops every message in and out, as in a network partition">
-                                    Pause network
+                        }
+                        @if (row.PollError is not null)
+                        {
+                            <div class="error" title="@row.ControlUrl">Status: @row.PollError</div>
+                        }
+                    </td>
+                    <td>@(process is { IsAlive: true } ? process.NetworkPaused ? "paused" : "up" : "")</td>
+                    <td>
+                        @if (process is not null)
+                        {
+                            <div class="actions">
+                                <button disabled="@(process.State != NodeProcessState.Running)" @onclick="() => StopAsync(process)"
+                                        title="Leaves the cluster gracefully, then exits">
+                                    Stop
                                 </button>
-                            }
-                        </div>
+                                <button class="danger" disabled="@(!process.IsAlive)" @onclick="() => Kill(process)" title="Kills the process, as a crash would">
+                                    Kill
+                                </button>
+                                @if (process.NetworkPaused)
+                                {
+                                    <button disabled="@(!process.IsAlive)" @onclick="() => SetNetworkPausedAsync(process, false)">Resume network</button>
+                                }
+                                else
+                                {
+                                    <button disabled="@(!process.IsAlive)" @onclick="() => SetNetworkPausedAsync(process, true)"
+                                            title="Drops every message in and out, as in a network partition">
+                                        Pause network
+                                    </button>
+                                }
+                            </div>
+                        }
                     </td>
                 </tr>
-                <tr class="output">
-                    <td colspan="7">
-                        <details>
-                            <summary>Output (@node.RecentOutput.Count lines)</summary>
-                            <pre>@string.Join('\n', node.RecentOutput)</pre>
-                        </details>
-                    </td>
-                </tr>
+                @if (process is not null)
+                {
+                    <tr class="output">
+                        <td colspan="11">
+                            <details>
+                                <summary>Output (@process.RecentOutput.Count lines)</summary>
+                                <pre>@string.Join('\n', process.RecentOutput)</pre>
+                            </details>
+                        </td>
+                    </tr>
+                }
             }
         </tbody>
     </table>
 }
 
-@code {
-    private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(1);
+<div class="panels">
+    <section class="panel">
+        <h2>Key/value</h2>
+        <form class="kv-form" @onsubmit="SetAsync" @onsubmit:preventDefault>
+            <input placeholder="key" @bind="_key" @bind:event="oninput" aria-label="Key" />
+            <input placeholder="value" @bind="_value" @bind:event="oninput" aria-label="Value" />
+            <select @bind="_via" aria-label="Write through">
+                <option value="">through any node</option>
+                @foreach (var row in Writable)
+                {
+                    <option value="@row.Id">through @row.Name (@row.Role.ToLowerInvariant())</option>
+                }
+            </select>
+            <button class="primary" type="submit" disabled="@(_key.Length == 0 || !Writable.Any())">Set</button>
+            <button type="button" disabled="@(_key.Length == 0 || !Writable.Any())" @onclick="DeleteAsync">Delete</button>
+        </form>
+        @if (_kvResult is not null)
+        {
+            <p class="@(_kvFailed ? "error" : "muted")">@_kvResult</p>
+        }
+        @if (_view.Keys.Count == 0)
+        {
+            <p class="empty">No keys yet. A write goes through Raft; each node shows the value once it has applied it.</p>
+        }
+        else
+        {
+            var columns = _view.Nodes.Where(static row => row.Items is not null).ToList();
+            <table class="kv">
+                <thead>
+                    <tr>
+                        <th>Key</th>
+                        @foreach (var row in columns)
+                        {
+                            <th>@row.Name</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var key in _view.Keys)
+                    {
+                        <tr>
+                            <td><code>@key</code></td>
+                            @foreach (var row in columns)
+                            {
+                                <td>@(row.Items!.TryGetValue(key, out var value) ? value : "—")</td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </section>
 
-    private IReadOnlyList<NodeProcessInfo> _nodes = [];
+    <section class="panel">
+        <h2>Event log</h2>
+        @if (_view.Events.Count == 0)
+        {
+            <p class="empty">Elections, joins, removals and node processes show up here.</p>
+        }
+        else
+        {
+            <ol class="events">
+                @foreach (var e in _view.Events)
+                {
+                    <li class="@e.Kind.ToString().ToLowerInvariant()">
+                        <time>@e.At.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)</time>
+                        <span class="kind">@e.Kind.ToString().ToLowerInvariant()</span>
+                        @e.Text
+                    </li>
+                }
+            </ol>
+        }
+    </section>
+
+    <section class="panel">
+        <h2>Membership timeline</h2>
+        @if (_view.Timeline.Count == 0)
+        {
+            <p class="empty">The configuration shows up here once a node reports one.</p>
+        }
+        else
+        {
+            <ol class="timeline">
+                @foreach (var entry in _view.Timeline)
+                {
+                    <li>
+                        <time>@entry.At.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)</time>
+                        <span class="muted">term @entry.Term</span>
+                        <div>@entry.Change</div>
+                        <div class="muted">
+                            Voters: @string.Join(", ", entry.Voters)
+                            @if (entry.Learners.Count > 0)
+                            {
+                                <text> · Learners: @string.Join(", ", entry.Learners)</text>
+                            }
+                        </div>
+                    </li>
+                }
+            </ol>
+        }
+    </section>
+</div>
+
+@code {
+    private ClusterView _view = ClusterView.Empty;
     private string? _error;
-    private Timer? _refresh;
+    private string _key = "";
+    private string _value = "";
+    private string _via = "";
+    private string? _kvResult;
+    private bool _kvFailed;
+
+    private IEnumerable<NodeRow> Writable => _view.Nodes.Where(static row => row.CanWrite);
 
     protected override void OnInitialized()
     {
-        _nodes = Manager.Nodes;
-        Manager.Changed += OnChanged;
-
-        // Node output arrives line by line without a Changed event; refresh it once a second.
-        _refresh = new Timer(_ => OnChanged(null, EventArgs.Empty), null, RefreshInterval, RefreshInterval);
+        _view = Monitor.View;
+        Monitor.Changed += OnChanged;
     }
 
-    public void Dispose()
-    {
-        Manager.Changed -= OnChanged;
-        _refresh?.Dispose();
-    }
+    public void Dispose() => Monitor.Changed -= OnChanged;
 
+    // Each monitor round re-renders the page; Blazor sends the difference to the browser over SignalR.
     private void OnChanged(object? sender, EventArgs e) => _ = InvokeAsync(() =>
     {
-        _nodes = Manager.Nodes;
+        _view = Monitor.View;
         StateHasChanged();
     });
+
+    private string Name(NodeId id) => _view.Nodes.FirstOrDefault(row => row.Id == id)?.Name ?? id.ToString()[..8];
+
+    private string Age(DateTimeOffset? lastHeard) =>
+        lastHeard is { } at ? string.Create(CultureInfo.InvariantCulture, $"{Math.Max(0, (_view.At - at).TotalSeconds):0.0} s ago") : "";
+
+    private static string RowClass(NodeRow row) =>
+        row.Process is { IsAlive: false } process
+            ? process.State.ToString().ToLowerInvariant()
+            : row.Role == nameof(RaftRole.Leader) ? "leader" : row.Member == MemberState.Stale ? "stale" : "";
+
+    private static string MemberText(MemberState member) => member switch
+    {
+        MemberState.Voter => "voter",
+        MemberState.Learner => "learner",
+        MemberState.Stale => "stale",
+        _ => "not a member",
+    };
 
     private static string StateText(NodeProcessInfo node) => node.State switch
     {
@@ -136,6 +307,35 @@ else
     private Task SetNetworkPausedAsync(NodeProcessInfo node, bool paused) =>
         RunAsync(ct => Manager.SetNetworkPausedAsync(node.Name, paused, ct));
 
+    private Task SetAsync() => WriteAsync(_value);
+
+    private Task DeleteAsync() => WriteAsync(null);
+
+    /// <summary>Writes through the chosen node, else through the leader, else through any node that answers.</summary>
+    private async Task WriteAsync(string? value)
+    {
+        var via = NodeId.TryParse(_via, out var chosen)
+            ? Writable.FirstOrDefault(row => row.Id == chosen)
+            : Writable.FirstOrDefault(static row => row.Role == nameof(RaftRole.Leader)) ?? Writable.FirstOrDefault();
+        if (via is null)
+        {
+            (_kvResult, _kvFailed) = ("No node can take a write right now.", true);
+            return;
+        }
+
+        var key = _key;
+        try
+        {
+            var previous = await Monitor.WriteAsync(via.Id, key, value, CancellationToken.None);
+            var what = value is null ? $"Deleted {key}" : $"Set {key} = {value}";
+            (_kvResult, _kvFailed) = ($"{what} through {via.Name} (previous value: {previous ?? "none"}).", false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
+        {
+            (_kvResult, _kvFailed) = ($"Write through {via.Name} failed: {ex.Message}", true);
+        }
+    }
+
     private void Run(Action action)
     {
         _error = null;
@@ -147,8 +347,6 @@ else
         {
             _error = ex.Message;
         }
-
-        _nodes = Manager.Nodes;
     }
 
     private async Task RunAsync(Func<CancellationToken, Task> action)
@@ -162,7 +360,5 @@ else
         {
             _error = ex.Message;
         }
-
-        _nodes = Manager.Nodes;
     }
 }

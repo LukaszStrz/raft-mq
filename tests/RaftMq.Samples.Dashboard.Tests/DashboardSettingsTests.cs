@@ -14,18 +14,33 @@ public sealed class DashboardSettingsTests
         settings.RabbitMq.Should().BeNull();
         settings.NodeAssembly.Should().Be(Path.Combine(AppContext.BaseDirectory, "RaftMq.Samples.Node.dll"));
         settings.StopTimeout.Should().Be(TimeSpan.FromSeconds(30));
+        settings.PollInterval.Should().Be(TimeSpan.FromSeconds(1));
+        settings.RabbitMqManagement.Should().Be(new Uri("http://localhost:15672/"));
+        settings.ObserverConnectionString.Should().Be("amqp://guest:guest@localhost:5672");
     }
 
     [Fact]
     public void Command_line_options_are_read()
     {
         var settings = DashboardSettings.From(Configuration(
-            "--cluster", "other", "--rabbitmq", "amqp://u:p@broker:5672", "--node-assembly", "node.dll", "--stop-timeout", "5"));
+            "--cluster", "other", "--rabbitmq", "amqp://u:p@broker:5672", "--node-assembly", "node.dll", "--stop-timeout", "5",
+            "--poll-interval", "0.5", "--rabbitmq-management", "https://mgmt.example:8443/"));
 
         settings.Cluster.Should().Be("other");
         settings.RabbitMq.Should().Be("amqp://u:p@broker:5672");
         settings.NodeAssembly.Should().Be(Path.GetFullPath("node.dll"));
         settings.StopTimeout.Should().Be(TimeSpan.FromSeconds(5));
+        settings.PollInterval.Should().Be(TimeSpan.FromMilliseconds(500));
+        settings.RabbitMqManagement.Should().Be(new Uri("https://mgmt.example:8443/"));
+        settings.ObserverConnectionString.Should().Be("amqp://u:p@broker:5672");
+    }
+
+    [Fact]
+    public void The_management_link_defaults_to_the_brokers_host()
+    {
+        var settings = DashboardSettings.From(Configuration("--rabbitmq", "amqp://u:p@broker:5672/vhost"));
+
+        settings.RabbitMqManagement.Should().Be(new Uri("http://broker:15672/"));
     }
 
     [Fact]
