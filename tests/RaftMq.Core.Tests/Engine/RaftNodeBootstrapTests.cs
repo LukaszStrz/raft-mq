@@ -60,12 +60,15 @@ public sealed class RaftNodeBootstrapTests
             await kit.StartAsync(id, null, seed: i + 1);
         }
 
-        var late = kit.Nodes.Single(n => n.Id == D);
-        await kit.RunUntilAsync(() => kit.Leaders.Count() == 1 && !late.IsBootstrapping, Limit, "A, B and C form the cluster and D joins it");
-        late.Configuration.Voters.Should().Equal(A, B, C);
+        // Which three form the set depends on who heard whom first: the node that started first may
+        // have announced itself before the others listened. The fourth joins whichever set formed.
+        await kit.RunUntilAsync(() => kit.Leaders.Count() == 1 && kit.Nodes.All(n => !n.IsBootstrapping), Limit, "three nodes form the cluster and the fourth joins it");
+        var voters = kit.Leaders.Single().Configuration.Voters;
+        voters.Should().HaveCount(3);
+        var late = kit.Nodes.Single(n => !voters.Contains(n.Id));
 
         // The leader adds the joined node as a learner and promotes it once it caught up from index 1.
-        await kit.RunUntilAsync(() => kit.Nodes.All(n => n.Configuration.IsVoter(D)), Limit, "the joined node is promoted");
+        await kit.RunUntilAsync(() => kit.Nodes.All(n => n.Configuration.IsVoter(late.Id)), Limit, "the joined node is promoted");
         var leader = kit.Leaders.Single();
         await kit.RunUntilAsync(() => late.AppliedIndex == leader.CommitIndex, Limit, "the new voter applies the log from its start");
     }
