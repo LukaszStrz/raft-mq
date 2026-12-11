@@ -105,6 +105,14 @@ public sealed class RaftMqOptions
     public TimeSpan StaleNodeTimeout { get; set; } = RaftTimingOptions.Default.StaleNodeTimeout;
 
     /// <summary>
+    /// Gets or sets the fewest voters the leader keeps when it demotes or removes stale members.
+    /// The default is 3; a cluster that started with fewer voters keeps at least as many as it
+    /// started with. A stale voter the floor keeps stays a voter, and the leader reports itself
+    /// degraded (<see cref="RaftNodeStatus.IsDegraded"/>).
+    /// </summary>
+    public int MinVoters { get; set; } = RaftReplicationOptions.Default.MinVoters;
+
+    /// <summary>
     /// Gets or sets how long <see cref="IRaftNode.LeaveAsync"/> waits for the cluster to remove the
     /// node. The default is 10 s.
     /// </summary>
@@ -174,5 +182,6 @@ public sealed class RaftMqOptions
         SnapshotThresholdEntries = SnapshotThresholdEntries,
         SnapshotThresholdBytes = SnapshotThresholdBytes,
         AutoMembership = AutoMembership,
+        MinVoters = MinVoters,
     };
 }

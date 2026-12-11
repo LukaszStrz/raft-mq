@@ -33,8 +33,9 @@ namespace RaftMq.Tests.Simulation;
 /// <see cref="AppendDissolve"/> unless a rejected one recorded it, and takes no proposals while a
 /// Dissolve entry is undecided; applying a Dissolve decides it as the <see cref="Applier"/> does;
 /// a member with no leader of its own for <see cref="RaftTimingOptions.StaleNodeTimeout"/> that
-/// hears such a leader and holds no data gives up its identity. A node that gives up its identity
-/// wipes its disk and starts again under a new id as a node of the other cluster.
+/// hears such a leader and holds no data (no command applied or in its log, no recorded split)
+/// gives up its identity. A node that gives up its identity wipes its disk and starts again under
+/// a new id as a node of the other cluster.
 /// </para>
 /// </remarks>
 internal sealed class SimNode : IDisposable
@@ -153,7 +154,9 @@ internal sealed class SimNode : IDisposable
             Id,
             InitialConfiguration,
             _simulation.Options.Timing,
-            _simulation.Options.Replication,
+            _simulation.Options.BrokenRule == BrokenRule.NoMinVotersFloor
+                ? _simulation.Options.Replication with { MinVoters = 1 }
+                : _simulation.Options.Replication,
             random,
             state,
             entries,
@@ -368,12 +371,30 @@ internal sealed class SimNode : IDisposable
             return;
         }
 
-        if (now - _lastOwnLeader >= _simulation.Options.Timing.StaleNodeTimeout && !_split.CommandApplied && _split.Recorded.IsEmpty)
+        if (now - _lastOwnLeader >= _simulation.Options.Timing.StaleNodeTimeout && !_split.CommandApplied && _split.Recorded.IsEmpty
+            && !LogHoldsCommand())
         {
             _simulation.Trace($"{Id} has had no leader since {_lastOwnLeader:HH:mm:ss.fff} and holds no data: it gives way to {envelope.Incarnation[..6]}");
-            Checker.OnIdentityGivenUp(this, _split);
+            Checker.OnIdentityGivenUp(this, _split, LogHoldsCommand());
             _givingWayTo = envelope.Incarnation;
         }
+    }
+
+    /// <summary>
+    /// Gets whether the log holds a <see cref="LogEntryKind.Command"/> entry after its base, applied or not.
+    /// </summary>
+    private bool LogHoldsCommand()
+    {
+        var log = Machine!.Log;
+        for (var index = log.FirstIndex; index <= log.LastIndex; index++)
+        {
+            if (log[index].Kind == LogEntryKind.Command)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

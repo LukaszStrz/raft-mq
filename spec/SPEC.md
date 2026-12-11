@@ -365,7 +365,7 @@ Integrates with `Microsoft.Extensions.Hosting` (node runs as an `IHostedService`
 
 **Hosting.** `AddRaftMq` registers one node per service collection, configured by `RaftMqOptions`
 (cluster name, node id, bootstrap mode, automatic membership, proposal forwarding, metadata,
-`LeaveOnShutdown`, and every setting in the Timing table plus `MaxBatchBytes`,
+`LeaveOnShutdown`, `MinVoters`, and every setting in the Timing table plus `MaxBatchBytes`,
 `SnapshotChunkBytes` and the snapshot thresholds). The builder it returns chooses the transport
 (`UseInMemoryTransport`, `UseRabbitMq`, or `UseTransport(factory)` for plugins), the storage
 (`UseInMemoryStorage`, the default, `UseFileStorage(dir)`, or `UseStorage(factory)`) and the state
@@ -375,7 +375,7 @@ machine (`UseStateMachine<T>()` or a factory).
   (`OptionsValidationException`): a cluster name is required, timings are positive,
   `HeartbeatInterval < ElectionTimeoutMin ≤ ElectionTimeoutMax`,
   `StaleNodeTimeout ≥ 2 × max(ElectionTimeoutMax, DiscoveryHeartbeatInterval)`,
-  `ProposalRetryWindow < ClientSessionTimeout`, and metadata stays within the discovery limits.
+  `ProposalRetryWindow < ClientSessionTimeout`, `MinVoters ≥ 1`, and metadata stays within the discovery limits.
   When the node starts (also through `RaftNodeBuilder`), a full `AppendEntries` batch and a
   base64-encoded snapshot chunk, plus room for the envelope, must fit the transport's
   `MaxMessageSize`, or the start fails naming the setting to lower.
@@ -477,8 +477,16 @@ removed ─► wipe storage, stop ─► host starts a new node with a new NodeI
    heartbeat or any Raft response). A voter silent for `StaleNodeTimeout` (default 30 s, must be
    at least twice the longest election timeout and the discovery heartbeat interval) is demoted to learner; a learner silent for the same timeout is removed.
    Demoting first means a node that comes back quickly re-promotes without a snapshot.
+   A demoted node's clock starts again at its demotion, so it gets a full `StaleNodeTimeout` as a
+   learner before it is removed, and the leader promotes it again as in step 3 once it answers
+   and has caught up.
    A new leader has no last-seen history, so it starts every member's last-seen time at its own
    election time: every member gets a full `StaleNodeTimeout` after a leader change.
+   The leader demotes or removes one node at a time (lowest NodeId first, stale voters before
+   stale learners), each as an ordinary configuration change. Stale removal is part of automatic
+   membership: in manual mode (below) the leader never demotes or removes anyone on its own.
+   `StaleNodeTimeout` must be longer than the longest election timeout and the discovery
+   heartbeat interval.
 
 Rules that keep this safe:
 
@@ -499,9 +507,14 @@ Rules that keep this safe:
   elect a leader (its longer log refuses them its vote). Votes are always counted among the voters
   of the candidate's configuration in effect, so this does not weaken safety.
 - **Minimum size floor.** Neither demotion nor removal ever takes the voter count below `MinVoters`
-  (default 3, or the initial size if smaller). Below the floor, stale nodes stay as voters and the
-  cluster reports `Degraded`. This prevents a slow broker outage from shrinking the cluster to a
-  single node that then believes it alone is the majority.
+  (default 3, or the initial size if smaller). The initial size is the size of the set the node's
+  bootstrap mode forms (`n` for `ExpectInitialMembers(n)`, 1 for `Single`); each node applies the
+  floor it computes when it leads. Below the floor, stale nodes stay as voters and the leader
+  reports `Degraded` (`RaftNodeStatus.IsDegraded`, which the health check maps to Degraded).
+  This prevents a slow broker outage from shrinking the cluster to a single node that then
+  believes it alone is the majority. The simulation suite runs slow outages, cutting nodes off
+  the broker one at a time, and checks that no node's configuration has fewer voters than the
+  floor.
 - **Removal needs a quorum of the current configuration**, like any entry. A leader cut off with a
   minority cannot remove anyone; CheckQuorum makes it step down.
 - **Removed NodeIds never return.** The replicated configuration keeps a set of **tombstoned**
@@ -615,10 +628,13 @@ it: a node that has had no leader of its own incarnation for `StaleNodeTimeout`,
 leader of another incarnation of the same cluster name whose set sorts before its own, gives up its
 identity (wipes storage and stops, as above; the host starts a new node with a new NodeId, which
 joins that cluster). This is safe for the same reason as at bootstrap: the old id behaves like a
-crashed node. The rule applies only to a node that has applied **no** application command and holds
-no `SplitBootstrap` record. A node that has applied one knows that entry is committed and comes
-before any later `Dissolve`, so that `Dissolve` would be rejected and its cluster still exists; it
-waits for its own leader instead of leaving a data-holding cluster short of a voter.
+crashed node. The rule applies only to a node that has applied **no** application command, holds
+none in its log, and holds no `SplitBootstrap` record. A node that has applied one knows that entry
+is committed and comes before any later `Dissolve`, so that `Dissolve` would be rejected and its
+cluster still exists; it waits for its own leader instead of leaving a data-holding cluster short of
+a voter. A command in the log that is not applied counts too: after a restart a node does not know
+the commit index, so it can't tell whether its cluster committed the command, and wiping a voter
+that holds committed entries could leave its cluster without a quorum.
 
 Nodes that are not members of a committed set wait for a leader and join as learners. Any node
 with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that has not
@@ -803,15 +819,18 @@ internal sealed partial class RaftStateMachine
 | Level | Project | Runs in | What it proves |
 |---|---|---|---|
 | Unit | `RaftMq.Core.Tests` | CI | Engine transitions per Raft rule, envelope/serializer, options validation, discovery state machine |
-| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly, only on nights when `main` changed since the last run (10,000 fresh random seeds, Linux) + local, on demand (random seeds: `RAFTMQ_SEEDS=<count>`; `RAFTMQ_SEED=<n>` replays one) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost, no proposal id applied twice, and none skipped unless it was applied before or its caller already got a result or an outcome-unknown error. A failing seed is printed and replayable. |
+| Deterministic simulation | `RaftMq.Core.Tests` | CI (fixed seeds) + nightly and weekly, only when `main` changed since the last run (10,000 fresh random seeds per simulation, Linux) + local, on demand (random seeds: `RAFTMQ_SEEDS=<count>`; `RAFTMQ_SEED=<n>` replays one) | Clusters of 3–7 nodes over the fault-injecting InMemory transport with `FakeTimeProvider`: random loss, delay, duplication, reordering, partitions, crashes, joins and leaves, concurrent bootstrap of `n`, `n + 1` and `2n` nodes, and removed nodes coming back. After every step, invariants are checked: at most one leader per term, log matching, leader completeness, state machine safety, committed entries never lost, no proposal id applied twice, and none skipped unless it was applied before or its caller already got a result or an outcome-unknown error. A failing seed is printed and replayable. |
 | Integration | `RaftMq.IntegrationTests` | CI | Real hosted nodes (DI, hosted service, file storage in temp dirs) over InMemory transport: bootstrap modes, auto-join, graceful leave, stale removal, leader transfer, snapshot install. |
 | Transport conformance | `RaftMq.Transport.Conformance` + per-plugin test project | CI: InMemory on all OSes; RabbitMQ on the Linux leg against a GitHub Actions `services: rabbitmq` container (D-4) | Every plugin passes the same contract tests (addressing, isolation, broadcast, reconnect, second process with the same NodeId rejected). |
 | E2E | `RaftMq.E2ETests` | Local only (excluded from `RaftMq.CI.slnf`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
 
 Coverage target: 85 % line coverage on `RaftMq.Core` reported in CI, not a hard gate
 until the engine stabilizes. The `.gitignore` already anticipates Stryker; mutation testing on the
-engine runs locally on demand, not per PR. The only nightly job is the random-seed simulation
-(`.github/workflows/nightly-simulation.yml`), and it skips nights when `main` has not changed.
+engine runs locally on demand, not per PR. The only scheduled jobs are the random-seed
+simulations, each kept under an hour: nightly (`.github/workflows/nightly-simulation.yml`, the
+consensus and bootstrap simulations and the split-bootstrap simulation in two parallel jobs) and
+weekly (`.github/workflows/weekly-simulation.yml`, the slow broker outage simulation). Each skips
+a run when `main` has not changed since its last one.
 
 ## Sample app
 

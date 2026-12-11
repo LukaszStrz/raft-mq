@@ -98,6 +98,7 @@ internal sealed partial class RaftNode : IRaftNode
 
     private Task _loop = Task.CompletedTask;
     private StatusBox _status;
+    private bool _degraded;
     private long _commitIndex;
     private long _lastLogIndex;
     private long _durableLogIndex;
@@ -390,7 +391,10 @@ internal sealed partial class RaftNode : IRaftNode
             Volatile.Read(ref _lastLogIndex),
             CommitIndex,
             AppliedIndex,
-            _applier.SplitState.Recorded);
+            _applier.SplitState.Recorded)
+        {
+            IsDegraded = Volatile.Read(ref _degraded),
+        };
     }
 
     /// <summary>

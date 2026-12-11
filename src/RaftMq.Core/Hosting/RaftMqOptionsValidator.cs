@@ -108,6 +108,11 @@ internal sealed class RaftMqOptionsValidator : IValidateOptions<RaftMqOptions>
             failures.Add($"RaftMqOptions.MaxBatchBytes ({options.MaxBatchBytes}) must be at least {LogEntrySize.Overhead}.");
         }
 
+        if (options.MinVoters < 1)
+        {
+            failures.Add($"RaftMqOptions.MinVoters ({options.MinVoters}) must be at least 1.");
+        }
+
         if (options.SnapshotChunkBytes < 1)
         {
             failures.Add($"RaftMqOptions.SnapshotChunkBytes ({options.SnapshotChunkBytes}) must be positive.");

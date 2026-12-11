@@ -2,8 +2,8 @@ namespace RaftMq.Engine;
 
 /// <summary>
 /// How the leader batches and pipelines log entries to each follower, when and in what pieces
-/// snapshots are taken and sent, when a learner has caught up, and whether the leader adds and
-/// promotes nodes on its own.
+/// snapshots are taken and sent, when a learner has caught up, whether the leader adds, promotes
+/// and removes nodes on its own, and how few voters it keeps.
 /// </summary>
 internal sealed record RaftReplicationOptions
 {
@@ -58,6 +58,14 @@ internal sealed record RaftReplicationOptions
     public bool AutoMembership { get; init; } = true;
 
     /// <summary>
+    /// Gets the voter count below which the leader never demotes a stale voter (spec: minimum size
+    /// floor). The spec's default is 3, or the initial size if smaller: the builder caps it to the
+    /// size of the configuration the node's bootstrap mode forms. A stale voter the floor keeps
+    /// stays a voter, and the leader reports itself degraded.
+    /// </summary>
+    public int MinVoters { get; init; } = 3;
+
+    /// <summary>
     /// Throws if a value cannot work.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">A value is out of range.</exception>
@@ -69,5 +77,6 @@ internal sealed record RaftReplicationOptions
         ArgumentOutOfRangeException.ThrowIfLessThan(SnapshotThresholdEntries, 1, nameof(SnapshotThresholdEntries));
         ArgumentOutOfRangeException.ThrowIfLessThan(SnapshotThresholdBytes, 1, nameof(SnapshotThresholdBytes));
         ArgumentOutOfRangeException.ThrowIfNegative(PromotionLag, nameof(PromotionLag));
+        ArgumentOutOfRangeException.ThrowIfLessThan(MinVoters, 1, nameof(MinVoters));
     }
 }

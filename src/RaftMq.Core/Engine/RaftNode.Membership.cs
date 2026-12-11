@@ -80,8 +80,8 @@ internal sealed partial class RaftNode
     /// <summary>
     /// Has the leader step <see cref="NodeHeard"/> for a discovery message that may need it: one
     /// from a node whose removal committed, which it answers with <see cref="Removed"/>, or, with
-    /// automatic membership, from a node that is not a voter of the configuration in effect and is
-    /// discovering (empty incarnation) or of this cluster's incarnation. A node of another
+    /// automatic membership, from a node that is discovering (empty incarnation) or of this
+    /// cluster's incarnation: a member, whose last-seen time it updates, or a node it may add. A node of another
     /// incarnation formed a cluster of its own, which only split-bootstrap detection may merge.
     /// Runs on the transport's thread.
     /// </summary>
@@ -94,10 +94,9 @@ internal sealed partial class RaftNode
 
         var from = envelope.From;
         var tombstoned = Volatile.Read(ref _tombstones).Contains(from);
-        var joining = _autoMembership
-            && !Configuration.IsVoter(from)
+        var heard = _autoMembership
             && (envelope.Incarnation.Length == 0 || envelope.Incarnation == _incarnation);
-        if (tombstoned || joining)
+        if (tombstoned || heard)
         {
             Enqueue(new NodeHeard(from));
         }
@@ -120,6 +119,7 @@ internal sealed partial class RaftNode
             _dispatcher.Raise(() => MembershipChanged?.Invoke(this, args));
         }
 
+        Volatile.Write(ref _degraded, _machine.IsDegraded);
         CheckMembershipWaiters();
     }
 

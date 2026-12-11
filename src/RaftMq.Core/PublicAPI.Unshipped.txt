@@ -742,6 +742,8 @@ RaftMq.MembershipChangedEventArgs.PreviousConfiguration.get -> RaftMq.ClusterCon
 RaftMq.MembershipChangedEventArgs.Term.get -> long
 static RaftMq.BootstrapMode.ExpectInitialMembers(int count) -> RaftMq.BootstrapMode!
 RaftMq.RaftNodeBuilder.WithAutoMembership(bool enabled) -> RaftMq.RaftNodeBuilder!
+RaftMq.RaftNodeStatus.IsDegraded.get -> bool
+RaftMq.RaftNodeStatus.IsDegraded.init -> void
 RaftMq.RaftNodeStatus.SplitBootstrapIncarnations.get -> System.Collections.Immutable.ImmutableSortedSet<string!>!
 RaftMq.IRaftNode.LeaveAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions
@@ -799,3 +801,5 @@ static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseState
 static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseStorage(this RaftMq.Hosting.IRaftMqBuilder! builder, System.Func<System.IServiceProvider!, RaftMq.Storage.IRaftStorage!>! factory) -> RaftMq.Hosting.IRaftMqBuilder!
 static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseTransport(this RaftMq.Hosting.IRaftMqBuilder! builder, System.Func<System.IServiceProvider!, RaftMq.Transport.ITransport!>! factory) -> RaftMq.Hosting.IRaftMqBuilder!
 static Microsoft.Extensions.DependencyInjection.RaftMqServiceCollectionExtensions.AddRaftMq(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<RaftMq.Hosting.RaftMqOptions!>! configure) -> RaftMq.Hosting.IRaftMqBuilder!
+RaftMq.Hosting.RaftMqOptions.MinVoters.get -> int
+RaftMq.Hosting.RaftMqOptions.MinVoters.set -> void

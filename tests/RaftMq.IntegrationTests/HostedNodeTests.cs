@@ -82,6 +82,61 @@ public sealed class HostedNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_silent_member_above_MinVoters_is_demoted_and_removed()
+    {
+        static void NoLeave(Hosting.RaftMqOptions options) => options.LeaveOnShutdown = false;
+
+        var nodes = await _cluster.StartClusterAsync(3, NoLeave);
+        var fourth = await _cluster.StartAsync(NoLeave);
+        await HostedCluster.WaitUntilAsync(
+            () => HostedCluster.Leader(_cluster.Nodes) is { } leader && leader.Node.Configuration.Voters.Count == 4,
+            "the fourth node to become a voter");
+        var victim = _cluster.Nodes.First(node => node != HostedCluster.Leader(_cluster.Nodes));
+        var id = victim.Node.Id;
+
+        await victim.DisposeAsync();
+
+        await HostedCluster.WaitUntilAsync(
+            () => HostedCluster.Leader(_cluster.Nodes) is { } leader && leader.Node.Configuration.IsTombstoned(id),
+            "the leader to remove the silent node");
+        var configuration = HostedCluster.Leader(_cluster.Nodes)!.Node.Configuration;
+        configuration.Voters.Should().HaveCount(3).And.NotContain(id);
+        HostedCluster.Leader(_cluster.Nodes)!.Node.GetStatus().IsDegraded.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_silent_voter_at_MinVoters_stays_and_the_leader_reports_degraded()
+    {
+        var nodes = await _cluster.StartClusterAsync(3, options => options.LeaveOnShutdown = false);
+        var leader = HostedCluster.Leader(nodes)!;
+        var victim = nodes.First(node => node != leader);
+        var id = victim.Node.Id;
+
+        await victim.DisposeAsync();
+
+        await HostedCluster.WaitUntilAsync(() => leader.Node.GetStatus().IsDegraded, "the leader to report itself degraded");
+        leader.Node.Configuration.IsVoter(id).Should().BeTrue("MinVoters (3) keeps the silent voter");
+    }
+
+    [Fact]
+    public async Task A_lower_MinVoters_lets_the_leader_remove_a_silent_voter()
+    {
+        var nodes = await _cluster.StartClusterAsync(3, options =>
+        {
+            options.LeaveOnShutdown = false;
+            options.MinVoters = 2;
+        });
+        var leader = HostedCluster.Leader(nodes)!;
+        var victim = nodes.First(node => node != leader);
+        var id = victim.Node.Id;
+
+        await victim.DisposeAsync();
+
+        await HostedCluster.WaitUntilAsync(() => leader.Node.Configuration.IsTombstoned(id), "the leader to remove the silent voter");
+        leader.Node.Configuration.Voters.Should().HaveCount(2);
+    }
+
+    [Fact]
     public async Task A_node_far_behind_catches_up_through_a_snapshot()
     {
         static void SmallSnapshots(Hosting.RaftMqOptions options)
