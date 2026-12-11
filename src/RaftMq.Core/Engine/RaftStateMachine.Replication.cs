@@ -37,9 +37,9 @@ internal sealed partial class RaftStateMachine
 
     private void HandlePropose(Propose propose, DateTimeOffset now)
     {
-        if (propose.Kind == LogEntryKind.NoOp || !Enum.IsDefined(propose.Kind))
+        if (propose.Kind is LogEntryKind.NoOp or LogEntryKind.Dissolve || !Enum.IsDefined(propose.Kind))
         {
-            throw new ArgumentException("Only the engine appends no-op entries.", nameof(propose));
+            throw new ArgumentException("Only the engine appends no-op and dissolve entries.", nameof(propose));
         }
 
         if (LogEntrySize.Overhead + LogEntrySize.PayloadBound(propose.Payload.Length) > _replication.MaxBatchBytes)
@@ -49,8 +49,10 @@ internal sealed partial class RaftStateMachine
                 nameof(propose));
         }
 
-        // A leader handing over leadership takes no new work (dissertation §3.10).
-        if (Role != RaftRole.Leader || _transferTarget is not null)
+        // A leader handing over leadership takes no new work (dissertation §3.10), and one that
+        // decides whether to dissolve its cluster takes no new commands until it knows.
+        if (Role != RaftRole.Leader || _transferTarget is not null
+            || (propose.Kind == LogEntryKind.Command && HasUncommittedDissolve))
         {
             return;
         }

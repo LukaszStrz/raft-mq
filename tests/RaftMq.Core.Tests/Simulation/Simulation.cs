@@ -47,6 +47,9 @@ internal sealed class Simulation : IDisposable
     private int _lastNodeId;
     private readonly List<SimClient> _clients = [];
     private readonly Dictionary<Guid, SimClient> _allClients = [];
+    private readonly Dictionary<string, InvariantChecker> _checkers = [];
+    private string? _quietIncarnation;
+    private bool _chaos;
 
     public Simulation(SimulationOptions options)
     {
@@ -55,10 +58,30 @@ internal sealed class Simulation : IDisposable
         Hub = new InMemoryTransportHub(InMemoryTransportHub.DefaultMaxMessageSize, InMemoryTransportHub.DefaultInboxCapacity, _time, new Random(_random.Next()));
         var count = options.NodeCount ?? _random.Next(3, 8);
         var spares = options.SpareNodes ?? _random.Next(1, 3);
-        Nodes = [.. Enumerable.Range(1, count + spares).Select(_ => new SimNode(this, NewNodeId()))];
-        Configuration = new ClusterConfiguration(Nodes.Take(count).Select(n => n.Id), [], []);
+        if (options.SplitBootstrap)
+        {
+            // A second cluster of the same name formed on 3 to 5 other nodes; which of the two sets
+            // sorts first, and so stays, depends on which got the lower ids. Like a crash, a member
+            // giving up its identity on its own leaves a cluster short of a voter, which only
+            // clusters of at least MinVoters (3) survive.
+            var second = _random.Next(3, 6);
+            var secondFirst = _random.NextDouble() < 0.5;
+            var secondIds = secondFirst ? Enumerable.Range(0, second).Select(_ => NewNodeId()).ToList() : [];
+            var firstIds = Enumerable.Range(0, count + spares).Select(_ => NewNodeId()).ToList();
+            secondIds = secondFirst ? secondIds : [.. Enumerable.Range(0, second).Select(_ => NewNodeId())];
+            Configuration = new ClusterConfiguration(firstIds.Take(count), [], []);
+            SecondConfiguration = new ClusterConfiguration(secondIds, [], []);
+            Nodes = [.. firstIds.Select(id => new SimNode(this, id, Configuration)), .. secondIds.Select(id => new SimNode(this, id, SecondConfiguration))];
+        }
+        else
+        {
+            var ids = Enumerable.Range(1, count + spares).Select(_ => NewNodeId()).ToList();
+            Configuration = new ClusterConfiguration(ids.Take(count), [], []);
+            Nodes = [.. ids.Select(id => new SimNode(this, id, Configuration))];
+        }
+
         _maxDiskLatency = TimeSpan.FromMilliseconds(_random.Next(1, 21));
-        Checker = new InvariantChecker(this);
+        Checker = CheckerFor(RaftNode.IncarnationOf(Configuration));
         for (var i = 0; i < 3; i++)
         {
             AddClient();
@@ -76,7 +99,35 @@ internal sealed class Simulation : IDisposable
     /// </summary>
     public ClusterConfiguration Configuration { get; }
 
+    /// <summary>
+    /// Gets the initial configuration of the second cluster of a split bootstrap, or <see langword="null"/>.
+    /// </summary>
+    public ClusterConfiguration? SecondConfiguration { get; }
+
+    /// <summary>
+    /// Gets the checker of the cluster of <see cref="Configuration"/>.
+    /// </summary>
     public InvariantChecker Checker { get; }
+
+    /// <summary>
+    /// Gets the checker of a cluster incarnation: each cluster of a split bootstrap has its own log.
+    /// </summary>
+    public InvariantChecker CheckerFor(string incarnation)
+    {
+        if (!_checkers.TryGetValue(incarnation, out var checker))
+        {
+            checker = new InvariantChecker(this);
+            _checkers.Add(incarnation, checker);
+        }
+
+        return checker;
+    }
+
+    /// <summary>
+    /// Gets the initial configuration whose voters name <paramref name="incarnation"/>.
+    /// </summary>
+    public ClusterConfiguration ConfigurationOf(string incarnation) =>
+        new[] { Configuration, SecondConfiguration }.Single(c => c is not null && RaftNode.IncarnationOf(c) == incarnation)!;
 
     /// <summary>
     /// Gets how many nodes left the cluster gracefully, and how many of them led when they started.
@@ -109,6 +160,12 @@ internal sealed class Simulation : IDisposable
         }
 
         ChangeFaults();
+        if (SecondConfiguration is { } second)
+        {
+            StartSplit(second);
+        }
+
+        _chaos = true;
         var chaosEnd = Now + Options.ChaosDuration;
         while (Now < chaosEnd)
         {
@@ -116,8 +173,13 @@ internal sealed class Simulation : IDisposable
             Chaos();
         }
 
+        _chaos = false;
         Recover();
-        return $"seed {Options.Seed}: {Configuration.Voters.Count} voters and {Nodes.Count - Configuration.Voters.Count} spares, {_membershipChanges} membership changes, {LeavesDone} of {_leaves} leaves done ({LeaderLeavesDone} by leaders, {LeaderHandovers} handed over), {Checker.Wipes} removed nodes wiped, {Checker.LeadersElected} terms with a leader, "
+        var split = SecondConfiguration is null
+            ? string.Empty
+            : $"split bootstrap with {SecondConfiguration.Voters.Count} voters{(_quietIncarnation is null ? string.Empty : ", the later set quiet")}: "
+                + $"{_checkers.Values.Sum(c => c.Dissolved)} members dissolved, {_checkers.Values.Sum(c => c.SplitsRecorded)} recorded the split, {_checkers.Values.Sum(c => c.Orphans)} gave up alone; ";
+        return $"seed {Options.Seed}: {split}{Configuration.Voters.Count} voters and {Nodes.Count - Configuration.Voters.Count} spares, {_membershipChanges} membership changes, {LeavesDone} of {_leaves} leaves done ({LeaderLeavesDone} by leaders, {LeaderHandovers} handed over), {Checker.Wipes} removed nodes wiped, {Checker.LeadersElected} terms with a leader, "
             + $"{Checker.CommittedCount} entries committed of {_proposals} proposed ({_retries} retries, {Checker.Duplicates} skipped, "
             + $"{Checker.Expirations} sessions expired), "
             + $"{Checker.ReadsDone} reads passed and {Checker.ReadsFailed} failed of {_reads}, {_crashes} crashes, {_partitions} partitions, {_transfers} leadership transfers, "
@@ -170,6 +232,30 @@ internal sealed class Simulation : IDisposable
     /// Gets whether the client of <paramref name="id"/> got its result or gave up on it.
     /// </summary>
     public bool IsSettled(ProposalId id) => _allClients[id.ClientId].IsSettled(id.Sequence);
+
+    /// <summary>
+    /// A member applied a Dissolve that recorded the split. Now and then, while the chaos runs, it is
+    /// cut off from its own cluster for two <see cref="RaftTimingOptions.StaleNodeTimeout"/>s
+    /// while it still hears the other one: it must keep its identity.
+    /// </summary>
+    public void OnSplitRecorded(SimNode node)
+    {
+        if (!_chaos || _healAt is not null || _random.NextDouble() >= 0.5)
+        {
+            return;
+        }
+
+        var peers = Nodes.Where(n => n != node && n.Incarnation == node.Incarnation).Select(n => n.Id).ToList();
+        if (peers.Count == 0)
+        {
+            return;
+        }
+
+        Hub.Partition([node.Id], peers);
+        _healAt = Now + (Options.Timing.StaleNodeTimeout * 2);
+        _partitions++;
+        Trace($"{node.Id} recorded the split and is cut off from its own cluster until {(_healAt.Value - Start).TotalMilliseconds} ms");
+    }
 
     public void Dispose()
     {
@@ -287,7 +373,7 @@ internal sealed class Simulation : IDisposable
     /// </summary>
     private LogEntry? Propose(SimNode node)
     {
-        if (node.Machine is not { Role: RaftRole.Leader })
+        if (node.Machine is not { Role: RaftRole.Leader } || node.Incarnation == _quietIncarnation)
         {
             return null;
         }
@@ -315,8 +401,16 @@ internal sealed class Simulation : IDisposable
     private void ChangeMembership(SimNode leader)
     {
         var configuration = leader.Machine!.Configuration;
-        var outsiders = Nodes.Where(n => !configuration.IsMember(n.Id) && !configuration.IsTombstoned(n.Id)).ToList();
-        var members = Nodes.Where(n => configuration.IsMember(n.Id)).ToList();
+        var outsiders = Nodes.Where(n => n.Incarnation == leader.Incarnation && !configuration.IsMember(n.Id) && !configuration.IsTombstoned(n.Id)).ToList();
+        // In a split bootstrap a member of the cluster that gives way may give up its identity on its
+        // own, like a crash: keep the MinVoters floor of 3 voters, as stale removal does.
+        var members = Nodes.Where(n => configuration.IsMember(n.Id)
+            && !(SecondConfiguration is not null && configuration.IsVoter(n.Id) && configuration.Voters.Count <= 3)).ToList();
+        if (outsiders.Count == 0 && members.Count == 0)
+        {
+            return;
+        }
+
         var add = outsiders.Count > 0 && (_random.NextDouble() < 0.5 || members.Count <= 1);
         var node = add ? outsiders[_random.Next(outsiders.Count)] : members[_random.Next(members.Count)];
         var action = add ? MembershipAction.AddVoter : MembershipAction.Remove;
@@ -418,6 +512,12 @@ internal sealed class Simulation : IDisposable
         }
 
         var limit = Now + Options.RecoveryLimit;
+        if (SecondConfiguration is not null)
+        {
+            RecoverSplit(limit);
+            return;
+        }
+
         LogEntry? marker = null;
         ClusterConfiguration? members = null;
         while (Now < limit)
@@ -458,6 +558,57 @@ internal sealed class Simulation : IDisposable
         var unjoined = Options.Replication.AutoMembership && !AllVoters() ? " Not every node became a voter on its own." : string.Empty;
         var states = string.Join("; ", Nodes.Select(n => $"{n.Id}: {n.Machine!.Role} term {n.Machine.CurrentTerm}, log {n.Machine.Log.LastIndex}, applied {n.AppliedIndex}, {n.Machine.Configuration}"));
         Fail(InvariantChecker.Liveness, $"the healed cluster did not apply a new command on every member within {Options.RecoveryLimit.TotalSeconds} s (marker {marker}).{unjoined} {states}");
+    }
+
+    /// <summary>
+    /// Cuts the two clusters of a split bootstrap off from each other for up to 8 s, so that they
+    /// form apart and may apply commands before they hear each other; in half the runs the cluster
+    /// whose set sorts last gets no commands, so that it can dissolve.
+    /// </summary>
+    private void StartSplit(ClusterConfiguration second)
+    {
+        Hub.Partition(Configuration.Voters.Union(Nodes.Select(n => n.Id).Except(second.Voters)), second.Voters);
+        _healAt = Now + TimeSpan.FromMilliseconds(_random.Next(0, 8000));
+        _partitions++;
+        var later = NodeIdSetComparer.Instance.Compare(Configuration.Voters, second.Voters) < 0 ? second : Configuration;
+        if (_random.NextDouble() < 0.5)
+        {
+            _quietIncarnation = RaftNode.IncarnationOf(later);
+        }
+
+        Trace($"second cluster {string.Join(',', second.Voters)} cut off until {(_healAt.Value - Start).TotalMilliseconds} ms; {(_quietIncarnation is null ? "both clusters get" : "only the first-sorting cluster gets")} commands");
+    }
+
+    /// <summary>
+    /// Checks that a split bootstrap ends within <paramref name="limit"/>: either one cluster is
+    /// left, with every node a voter of its leader's committed configuration, or every node of the
+    /// cluster whose set sorts last has recorded the split from the first one.
+    /// </summary>
+    private void RecoverSplit(DateTimeOffset limit)
+    {
+        while (Now < limit)
+        {
+            StepAll();
+            var incarnations = Nodes.Select(n => n.Incarnation).Distinct().ToList();
+            if (incarnations.Count == 1)
+            {
+                if (AllVoters())
+                {
+                    return;
+                }
+
+                continue;
+            }
+
+            var first = incarnations.OrderBy(i => ConfigurationOf(i).Voters, NodeIdSetComparer.Instance).First();
+            if (Nodes.Where(n => n.Incarnation != first).All(n => n.SplitState.Recorded.Contains(first)))
+            {
+                return;
+            }
+        }
+
+        var states = string.Join("; ", Nodes.Select(n => $"{n.Id} of {n.Incarnation[..6]}: {n.Machine!.Role} term {n.Machine.CurrentTerm}, applied {n.AppliedIndex}, recorded {n.SplitState.Recorded.Count}, {n.Machine.Configuration}"));
+        Fail(InvariantChecker.SplitReported, $"the split bootstrap was neither resolved nor reported within {Options.RecoveryLimit.TotalSeconds} s. {states}");
     }
 
     /// <summary>

@@ -96,6 +96,10 @@ internal sealed partial class RaftStateMachine
             {
                 _configurationEntries.Add((index, ConfigurationPayload.Decode(entry.Payload.Span)));
             }
+            else if (entry.Kind == LogEntryKind.Dissolve)
+            {
+                _dissolveEntries.Add(index);
+            }
         }
 
         Configuration = ConfigurationAt(_log.LastIndex);
@@ -130,6 +134,10 @@ internal sealed partial class RaftStateMachine
             _configurationEntries.Add((entry.Index, ConfigurationPayload.Decode(entry.Payload.Span)));
             SetConfiguration(_configurationEntries[^1].Configuration);
         }
+        else if (entry.Kind == LogEntryKind.Dissolve)
+        {
+            _dissolveEntries.Add(entry.Index);
+        }
     }
 
     /// <summary>
@@ -137,6 +145,7 @@ internal sealed partial class RaftStateMachine
     /// </summary>
     private void OnLogTruncated(long index)
     {
+        _dissolveEntries.RemoveAll(at => at >= index);
         var removed = _configurationEntries.RemoveAll(c => c.Index >= index);
         if (removed > 0)
         {
@@ -152,6 +161,7 @@ internal sealed partial class RaftStateMachine
     {
         _baseConfiguration = baseConfiguration;
         _configurationEntries.RemoveAll(c => c.Index <= _log.BaseIndex);
+        _dissolveEntries.RemoveAll(at => at <= _log.BaseIndex);
         SetConfiguration(ConfigurationAt(_log.LastIndex));
     }
 

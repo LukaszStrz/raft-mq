@@ -560,29 +560,37 @@ incarnation, so even a disjoint second set (possible only under heavy message lo
 1–3 and 4–6 never hearing each other) cannot interfere with the first.
 
 That disjoint case is still a split cluster for the application, so it is detected: leaders
-broadcast their incarnation in heartbeats. A leader that sees another incarnation of the same
-cluster name whose set contains a lower NodeId than its own set decides through its own log: it
-stops accepting proposals and appends a `Dissolve` entry. When that entry commits, the decision is
-made at its log position: if no **application command** has been applied before it
-(configuration, no-op and session-housekeeping entries don't count), every member that applies
-the committed `Dissolve` wipes its storage and rejoins the other cluster as a new node. If an
-application command was applied, `Dissolve` has no effect, the cluster resumes accepting
-proposals, and it reports `Unhealthy` with a `SplitBootstrap` error that logs both incarnations
-and leaves the fix to the operator. Members never act on the leader's say-so alone, only on a
-committed entry. A rejected `Dissolve` records `SplitBootstrap(otherIncarnation)` in replicated
-state, and the leader never appends `Dissolve` again for an incarnation already recorded, so
-proposals are not paused over and over.
+broadcast their incarnation, and the set it hashes (`incarnationSet`), in every discovery
+heartbeat. Of two clusters of the same name, the one whose set sorts **last** gives way, by the
+same order as the bootstrap tie-break (sorted NodeIds compared lexicographically; for disjoint sets
+this is the set holding the lower NodeId first). Its leader decides through its own log: it
+holds new proposals (they wait, as during a leadership transfer) and appends a `Dissolve` entry
+naming the other incarnation. When that entry commits, the leader sends every member the new
+commit index at once, and the decision is made at the entry's log position when each member
+applies it: if no **application command** has been applied before it (any `Command` entry counts,
+even one the client sessions skip as a duplicate; configuration, no-op and session-housekeeping
+entries don't), every member that applies the committed `Dissolve` gives up its identity like a
+removed node: it wipes its storage and stops, its calls fail with an error saying its cluster
+dissolved, and the hosted service (or the application) starts a new node with a new NodeId, which
+joins the other cluster through discovery like any new node. If an application command was
+applied, `Dissolve` has no effect, the cluster resumes accepting proposals, every member logs a
+`SplitBootstrap` error with both incarnations, `RaftNodeStatus.SplitBootstrapIncarnations` lists
+the other incarnation, and the health check reports `Unhealthy`; the fix is left to the operator.
+Members never act on the leader's say-so alone, only on a committed entry. A rejected `Dissolve`
+records `SplitBootstrap(otherIncarnation)` in replicated state (snapshots carry it, with whether a
+command was applied), and the leader never appends `Dissolve` again for an incarnation already
+recorded, nor while a `Dissolve` in its log is undecided, so proposals are not paused over and over.
 
 A member that had not replicated up to a committed `Dissolve` (a learner, or a slow or
 partitioned follower) can't get it from anyone once its peers have wiped. The general rule covers
 it: a node that has had no leader of its own incarnation for `StaleNodeTimeout`, while it sees a
-leader of another incarnation of the same cluster name whose set contains a lower NodeId, gives
-up its identity (wipes storage, takes a new NodeId) and joins that cluster. This is safe for the
-same reason as at bootstrap: the old id behaves like a crashed node. The rule applies only to a
-node that has applied **no** application command and holds no `SplitBootstrap` record. A node
-that has applied one knows that entry is committed and comes before any later `Dissolve`, so that
-`Dissolve` would be rejected and its cluster still exists; it waits for its own leader instead of
-leaving a data-holding cluster short of a voter.
+leader of another incarnation of the same cluster name whose set sorts before its own, gives up its
+identity (wipes storage and stops, as above; the host starts a new node with a new NodeId, which
+joins that cluster). This is safe for the same reason as at bootstrap: the old id behaves like a
+crashed node. The rule applies only to a node that has applied **no** application command and holds
+no `SplitBootstrap` record. A node that has applied one knows that entry is committed and comes
+before any later `Dissolve`, so that `Dissolve` would be rejected and its cluster still exists; it
+waits for its own leader instead of leaving a data-holding cluster short of a voter.
 
 Nodes that are not members of a committed set wait for a leader and join as learners. Any node
 with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that has not

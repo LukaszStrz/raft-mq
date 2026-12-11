@@ -51,6 +51,14 @@ internal sealed record RaftTimingOptions
     public TimeSpan LeaveTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
+    /// Gets how long a member may go unheard before it counts as stale. Split-bootstrap detection
+    /// uses it too: a node that has had no leader of its own incarnation for this long, while it
+    /// sees the leader of another incarnation that its cluster would dissolve into, gives up its
+    /// identity if it holds no data.
+    /// </summary>
+    public TimeSpan StaleNodeTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// Gets how long a client session may stay idle, in cluster time (the leaders' entry stamps),
     /// before every node expires it.
     /// </summary>
@@ -81,6 +89,7 @@ internal sealed record RaftTimingOptions
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DiscoveryHeartbeatInterval, TimeSpan.Zero, nameof(DiscoveryHeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(BootstrapTimeout, TimeSpan.Zero, nameof(BootstrapTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(LeaveTimeout, TimeSpan.Zero, nameof(LeaveTimeout));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(StaleNodeTimeout, TimeSpan.Zero, nameof(StaleNodeTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ClientSessionTimeout, TimeSpan.Zero, nameof(ClientSessionTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ProposalRetryWindow, TimeSpan.Zero, nameof(ProposalRetryWindow));
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(ProposalRetryWindow, ClientSessionTimeout, nameof(ProposalRetryWindow));
