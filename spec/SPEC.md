@@ -640,7 +640,13 @@ is committed and comes before any later `Dissolve`, so that `Dissolve` would be 
 cluster still exists; it waits for its own leader instead of leaving a data-holding cluster short of
 a voter. A command in the log that is not applied counts too: after a restart a node does not know
 the commit index, so it can't tell whether its cluster committed the command, and wiping a voter
-that holds committed entries could leave its cluster without a quorum.
+that holds committed entries could leave its cluster without a quorum. Such a member, cut off
+for `StaleNodeTimeout` while it hears the other leader, can't decide alone whether its cluster still
+runs or dissolved without it (its peers may have wiped after a `Dissolve` that overwrote its
+uncommitted command), so it reports the split instead: it lists the other incarnation in
+`RaftNodeStatus.SplitBootstrapIncarnations` and logs a `SplitBootstrap` error until it hears a
+leader of its own incarnation again, and an operator resolves it. Every split is then either
+resolved or reported.
 
 Nodes that are not members of a committed set wait for a leader and join as learners. Any node
 with a persisted configuration (FileStorage) skips bootstrap and resumes. A node that has not

@@ -435,7 +435,7 @@ internal sealed partial class RaftNode : IRaftNode
             Volatile.Read(ref _lastLogIndex),
             CommitIndex,
             AppliedIndex,
-            _applier.SplitState.Recorded)
+            SplitBootstrapIncarnations(status.Role))
         {
             IsDegraded = Volatile.Read(ref _degraded),
         };

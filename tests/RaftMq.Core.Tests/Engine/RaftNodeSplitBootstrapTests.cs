@@ -152,6 +152,8 @@ public sealed class RaftNodeSplitBootstrapTests
         await kit.RunForAsync(StaleNodeTimeout * 3, TimeSpan.FromMilliseconds(200));
         restarted.AppliedIndex.Should().Be(0, "the node never learned the commit index");
         restarted.IsRemoved.Should().BeFalse("its log holds a command its cluster may have committed");
+        restarted.GetStatus().SplitBootstrapIncarnations.Should().Equal(
+            [FirstIncarnation], "it can't tell whether its cluster dissolved, so it reports the split while cut off");
 
         // Once it can reach its own cluster again, it learns the rejected Dissolve and records the split.
         foreach (var peer in second.Where(n => n != member))
@@ -165,6 +167,57 @@ public sealed class RaftNodeSplitBootstrapTests
             Limit,
             "the restarted member learns the rejected Dissolve and records the split");
         restarted.IsRemoved.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Member_cut_off_with_an_uncommitted_command_reports_the_split_once_its_cluster_dissolved()
+    {
+        await using var kit = new NodeTestKit();
+        kit.Hub.Partition(First.Voters, Second.Voters);
+        await StartBothAsync(kit, seed: 5);
+        var second = kit.Nodes.Where(n => Second.IsVoter(n.Id)).ToList();
+        await kit.RunUntilAsync(() => second.Count(n => n.IsLeader) == 1, Limit, "the second cluster elects a leader");
+
+        // The leader is cut off from its own cluster and appends a command that can never commit.
+        var cutOff = second.Single(n => n.IsLeader);
+        var peers = second.Where(n => n != cutOff).ToList();
+        foreach (var peer in peers)
+        {
+            kit.Hub.BlockLink(cutOff.Id, peer.Id);
+            kit.Hub.BlockLink(peer.Id, cutOff.Id);
+        }
+
+        var command = cutOff.ProposeAsync(KeyValueStateMachine.SetCommand("k", "v"u8), Ct);
+        await kit.RunUntilAsync(() => cutOff.GetStatus().LastLogIndex > cutOff.CommitIndex, Limit, "the cut-off leader appends the command");
+
+        // The two others elect a leader, hear the first cluster, and dissolve: they applied no command.
+        kit.Hub.HealPartitions();
+        foreach (var peer in peers)
+        {
+            kit.Hub.BlockLink(cutOff.Id, peer.Id);
+            kit.Hub.BlockLink(peer.Id, cutOff.Id);
+        }
+
+        await kit.RunUntilAsync(() => peers.All(n => n.IsDissolved), Limit, "the other two commit and apply the Dissolve");
+        await kit.RunUntilAsync(
+            () => cutOff.GetStatus().SplitBootstrapIncarnations.SequenceEqual([FirstIncarnation]),
+            Limit,
+            "the cut-off member reports the split it can't decide");
+        cutOff.IsRemoved.Should().BeFalse("its log holds a command it can't tell was never committed");
+
+        // Its peers are gone for good, so it keeps reporting the split for an operator to resolve.
+        foreach (var peer in peers)
+        {
+            kit.Hub.UnblockLink(cutOff.Id, peer.Id);
+            kit.Hub.UnblockLink(peer.Id, cutOff.Id);
+        }
+
+        await kit.RunForAsync(StaleNodeTimeout * 2, TimeSpan.FromMilliseconds(200));
+        cutOff.IsRemoved.Should().BeFalse();
+        cutOff.GetStatus().SplitBootstrapIncarnations.Should().Equal([FirstIncarnation]);
+        await kit.StopAsync(cutOff);
+        var outcome = async () => await command;
+        await outcome.Should().ThrowAsync<Exception>("the command never committed");
     }
 
     /// <summary>

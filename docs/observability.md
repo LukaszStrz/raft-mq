@@ -110,6 +110,7 @@ Event ids are unique within each assembly. These are the ones worth an alert or 
 | 2016 | Warning | `RaftNode` | Split bootstrap detected; the leader appends `Dissolve`. |
 | 2017 | Error | `RaftNode` | `SplitBootstrap`: the clusters could not merge by themselves. An operator must merge them. |
 | 2018, 2019 | Warning | `RaftNode` | The cluster dissolved, or a member gave up its id, to join the other cluster after a split bootstrap. |
+| 2023 | Error | `RaftNode` | `SplitBootstrap`: a member cut off from its own leader may hold data, so it keeps its id, but it can't learn whether its cluster dissolved. If its cluster is gone, wipe the node. |
 | 2021 | Warning | `RaftNode` | Leaving timed out (`LeaveTimeout`); the node stays a member. |
 | 2104 | Warning | `Applier` | Taking a snapshot failed; it is tried again at the next threshold. |
 | 2106 | Critical | `Applier` | The applier stopped, for example because a snapshot could not be restored. The node stops. |

@@ -68,6 +68,10 @@ internal sealed class SimNode : IDisposable
     private SplitBootstrapState _split = SplitBootstrapState.Empty;
     private long _lastDissolveDecided;
     private DateTimeOffset _lastOwnLeader;
+
+    // The other incarnation a member cut off from its own leader reports, as RaftNode does when it
+    // keeps its identity because it may hold data; null while it has a leader of its own.
+    private string? _undecidedSplit;
     private string? _givingWayTo;
 
     public SimNode(Simulation simulation, NodeId id, ClusterConfiguration? configuration = null)
@@ -92,6 +96,16 @@ internal sealed class SimNode : IDisposable
     /// Gets the replicated split-bootstrap state as of the last entry the node applied.
     /// </summary>
     public SplitBootstrapState SplitState => _split;
+
+    /// <summary>
+    /// Gets whether the node reports a split from <paramref name="incarnation"/>, as
+    /// <see cref="RaftNodeStatus.SplitBootstrapIncarnations"/> does: a rejected Dissolve recorded it,
+    /// or the node, cut off from its own leader for the stale node timeout, heard that cluster's
+    /// leader and keeps its identity because it may hold data.
+    /// </summary>
+    public bool ReportsSplitFrom(string incarnation) =>
+        _split.Recorded.Contains(incarnation)
+        || (_undecidedSplit == incarnation && Machine is not { Role: RaftRole.Leader } && _simulation.Now - _lastOwnLeader >= _simulation.Options.Timing.StaleNodeTimeout);
 
     private InvariantChecker Checker => _simulation.CheckerFor(Incarnation);
 
@@ -172,6 +186,7 @@ internal sealed class SimNode : IDisposable
         _lastDissolveDecided = 0;
         _givingWayTo = null;
         _lastOwnLeader = now;
+        _undecidedSplit = null;
         if (Sync(_disk.OpenSnapshotAsync()) is { } snapshot)
         {
             using (snapshot)
@@ -248,6 +263,7 @@ internal sealed class SimNode : IDisposable
                 if (heartbeat.IsLeader)
                 {
                     _lastOwnLeader = now;
+                    _undecidedSplit = null;
                 }
 
                 // As the node does, only a leader looks at discovery heartbeats.
@@ -261,6 +277,7 @@ internal sealed class SimNode : IDisposable
                 if (envelope.Body is AppendEntries or InstallSnapshot)
                 {
                     _lastOwnLeader = now;
+                    _undecidedSplit = null;
                 }
 
                 Handle(Machine.Step(ReceivedMessage.FromEnvelope(envelope), now), now);
@@ -371,12 +388,23 @@ internal sealed class SimNode : IDisposable
             return;
         }
 
-        if (now - _lastOwnLeader >= _simulation.Options.Timing.StaleNodeTimeout && !_split.CommandApplied && _split.Recorded.IsEmpty
-            && !LogHoldsCommand())
+        if (now - _lastOwnLeader < _simulation.Options.Timing.StaleNodeTimeout || _split.Recorded.Contains(envelope.Incarnation))
+        {
+            return;
+        }
+
+        if (!_split.CommandApplied && _split.Recorded.IsEmpty && !LogHoldsCommand())
         {
             _simulation.Trace($"{Id} has had no leader since {_lastOwnLeader:HH:mm:ss.fff} and holds no data: it gives way to {envelope.Incarnation[..6]}");
             Checker.OnIdentityGivenUp(this, _split, LogHoldsCommand());
             _givingWayTo = envelope.Incarnation;
+            return;
+        }
+
+        if (_undecidedSplit != envelope.Incarnation)
+        {
+            _simulation.Trace($"{Id} has had no leader since {_lastOwnLeader:HH:mm:ss.fff} and may hold data: it reports the split from {envelope.Incarnation[..6]}");
+            _undecidedSplit = envelope.Incarnation;
         }
     }
 
