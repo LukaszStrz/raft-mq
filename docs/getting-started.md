@@ -12,7 +12,8 @@ You need:
   docker run -d --rm --name rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:4-management
   ```
 
-  The management UI at <http://localhost:15672> (user `guest`, password `guest`) shows the
+  From a clone of the repository, `docker compose -f samples/docker-compose.yml up -d --wait` starts
+  the same broker. The management UI at <http://localhost:15672> (user `guest`, password `guest`) shows the
   exchanges and queues the nodes create.
 
 ## 1. Create the app
@@ -106,7 +107,8 @@ What each part does:
 ## 3. Run three nodes
 
 Open three terminals in the project folder and run `dotnet run` in each. Each prints its id, and
-once all three are up they elect a leader:
+once all three are up they elect a leader. The host also logs what the node does (forming the
+cluster, elections) between these lines:
 
 ```text
 Node e1d3f2850cde54bffd55e0d75fe8d6fa started. Type key=value to write, key to read, or an empty line to quit.
@@ -129,9 +131,12 @@ Things to try:
 
 - **Fail over.** Close the leader's terminal with an empty line. It leaves the cluster gracefully
   and hands leadership to another node, which prints a new `Leader:` line.
-- **Kill a node.** Stop a node with Ctrl+C or by killing the process. The other two keep serving,
-  since two of three voters are a majority. A node that is killed rather than stopped stays a
-  member until the leader removes it after `StaleNodeTimeout` (30 seconds by default).
+- **Kill a node.** With three nodes running (start a new copy after the fail-over test), kill one
+  process, for example with `kill -9` or Task Manager. Ctrl+C would not do: like an empty line, it
+  stops the node gracefully. The other two keep serving, since two of three voters are a majority.
+  The killed node stays a voter for now, because the cluster never drops below `MinVoters` (3 by
+  default) voters. Start another copy: once it has been promoted, the leader demotes the dead node
+  and, after `StaleNodeTimeout` (30 seconds by default), removes it.
 - **Join.** Start a fourth copy. The leader adds it as a learner and promotes it to voter once it
   has caught up. Read `color` on it to see the replicated state.
 
