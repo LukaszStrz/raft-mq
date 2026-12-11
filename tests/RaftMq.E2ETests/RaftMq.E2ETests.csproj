@@ -1,16 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    End-to-end tests that need Docker (Testcontainers). Run locally only:
-      dotnet test (from tests/RaftMq.E2ETests)
-    CI excludes this project; see .github/workflows/ci.yml.
+    End-to-end tests: real sample node processes over a RabbitMQ container. They need Docker
+    (Testcontainers) and take several minutes, so they run locally only:
+      dotnet test (project tests/RaftMq.E2ETests); see CONTRIBUTING.md
+    CI excludes this project. It is not in RaftMq.CI.slnf.
   -->
 
   <ItemGroup>
-    <ProjectReference Include="../../src/RaftMq.Transport.RabbitMQ/RaftMq.Transport.RabbitMQ.csproj" />
+    <!-- The tests start `dotnet RaftMq.Samples.Node.dll`, which the reference copies into the output folder. -->
+    <ProjectReference Include="../../samples/RaftMq.Samples.Node/RaftMq.Samples.Node.csproj" />
   </ItemGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Testcontainers.RabbitMq" />
   </ItemGroup>
 
