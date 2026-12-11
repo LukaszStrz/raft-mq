@@ -44,6 +44,13 @@ internal sealed record RaftTimingOptions
     public TimeSpan BootstrapPeerExpiry => DiscoveryHeartbeatInterval * 5;
 
     /// <summary>
+    /// Gets how long a leaving node waits to be removed before it gives up leaving. The node
+    /// checks it with each discovery heartbeat, so it may wait up to one
+    /// <see cref="DiscoveryHeartbeatInterval"/> longer.
+    /// </summary>
+    public TimeSpan LeaveTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
     /// Gets how long a client session may stay idle, in cluster time (the leaders' entry stamps),
     /// before every node expires it.
     /// </summary>
@@ -60,7 +67,7 @@ internal sealed record RaftTimingOptions
 
     /// <summary>
     /// Throws if the timing cannot work: a non-positive value, an empty-or-inverted election range,
-    /// a heartbeat interval not shorter than the shortest election timeout, a non-positive client
+    /// a heartbeat interval not shorter than the shortest election timeout, a non-positive leave timeout or client
     /// session timeout, or a proposal retry window that is not positive and shorter than the
     /// client session timeout.
     /// </summary>
@@ -73,6 +80,7 @@ internal sealed record RaftTimingOptions
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(HeartbeatInterval, ElectionTimeoutMin, nameof(HeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DiscoveryHeartbeatInterval, TimeSpan.Zero, nameof(DiscoveryHeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(BootstrapTimeout, TimeSpan.Zero, nameof(BootstrapTimeout));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(LeaveTimeout, TimeSpan.Zero, nameof(LeaveTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ClientSessionTimeout, TimeSpan.Zero, nameof(ClientSessionTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ProposalRetryWindow, TimeSpan.Zero, nameof(ProposalRetryWindow));
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(ProposalRetryWindow, ClientSessionTimeout, nameof(ProposalRetryWindow));

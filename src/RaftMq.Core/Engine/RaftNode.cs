@@ -145,6 +145,7 @@ internal sealed partial class RaftNode : IRaftNode
         _maxBatchBytes = settings.Replication.MaxBatchBytes;
         _forwardProposals = settings.ForwardProposals;
         _autoMembership = settings.Replication.AutoMembership;
+        _leaveTimeout = settings.Timing.LeaveTimeout;
         _forwardTimeout = settings.Timing.ElectionTimeoutMax * 2;
         _retryWindow = settings.Timing.ProposalRetryWindow;
         _client = new ProposalClient(_retryWindow, settings.TimeProvider);
@@ -439,6 +440,7 @@ internal sealed partial class RaftNode : IRaftNode
         FailReads();
         FailForwards(null);
         FailMembershipWaiters();
+        FinishLeaveWaiters();
         await _applier.DisposeAsync().ConfigureAwait(false);
         _dispatcher.Stop();
 
@@ -602,6 +604,16 @@ internal sealed partial class RaftNode : IRaftNode
             return default;
         }
 
+        if (envelope.Body is Leave)
+        {
+            if (envelope.IsBroadcast)
+            {
+                OnLeaveHeard(envelope);
+            }
+
+            return default;
+        }
+
         if (envelope.Body is Announce or Heartbeat or BootstrapLock)
         {
             if (envelope.IsBroadcast)
@@ -701,6 +713,7 @@ internal sealed partial class RaftNode : IRaftNode
             FailReads();
             FailForwards(null);
             FailMembershipWaiters();
+            FinishLeaveWaiters();
             await DisposeQuietlyAsync(_transport).ConfigureAwait(false);
             await _applier.DisposeAsync().ConfigureAwait(false);
             throw;
@@ -736,12 +749,16 @@ internal sealed partial class RaftNode : IRaftNode
             case DiscoveryTick:
                 TickBootstrap();
                 await BroadcastDiscoveryAsync(ct).ConfigureAwait(false);
+                await BroadcastLeaveAsync(ct).ConfigureAwait(false);
                 break;
             case TransferRequest request:
                 await TransferLeadershipAsync(request, ct).ConfigureAwait(false);
                 break;
             case MembershipRequest request:
                 await ChangeMembershipAsync(request, ct).ConfigureAwait(false);
+                break;
+            case LeaveRequest request:
+                await StartLeaveAsync(request, ct).ConfigureAwait(false);
                 break;
             case ForwardReply reply:
                 await ReplyAsync(reply, ct).ConfigureAwait(false);
@@ -1154,6 +1171,10 @@ internal sealed partial class RaftNode : IRaftNode
             {
                 membership.Completion.TrySetException(Stopped());
             }
+            else if (item is LeaveRequest leave)
+            {
+                _leaveWaiters.Add(leave.Completion);
+            }
         }
     }
 
@@ -1173,7 +1194,7 @@ internal sealed partial class RaftNode : IRaftNode
     private Exception Stopped() => Volatile.Read(ref _disposed) != 0
         ? new ObjectDisposedException(nameof(RaftNode))
         : Volatile.Read(ref _removed) != 0
-            ? new InvalidOperationException(_abandoned ? AbandonedMessage : RemovedMessage)
+            ? new InvalidOperationException(_abandoned ? AbandonedMessage : _leftUnjoined ? LeftUnjoinedMessage : RemovedMessage)
             : new InvalidOperationException("The node stopped after a failure.");
 
     private void ScheduleTick()

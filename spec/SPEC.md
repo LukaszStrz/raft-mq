@@ -431,10 +431,18 @@ removed ─► wipe storage, stop ─► host starts a new node with a new NodeI
    leader appends an entry promoting it to voter. Caught up also means the learner answered the
    leader within the shortest election timeout and is not being probed or sent a snapshot, so a
    learner that is down is never promoted however short the log is.
-4. **Graceful leave.** `LeaveAsync` (and host shutdown) broadcasts `Leave`. If the node is leader
-   it first transfers leadership. The leader removes the node via the log; the leaving node waits
-   (bounded by `LeaveTimeout`) for the `Removed` message the leader sends once that entry commits,
-   then stops.
+4. **Graceful leave.** `LeaveAsync` (and host shutdown) broadcasts `Leave`, and again with every
+   discovery heartbeat until the node is removed, so a lost `Leave` or a leader change does not
+   stall it. If the node is leader it first transfers leadership; if the transfer fails, it
+   removes itself (and steps down once that commits, as below). The leader removes the node via
+   the log, tombstoning its id, before any promotion it has pending; a `Leave` from a node of its
+   incarnation that is not a member is tombstoned too, so automatic membership never adds it.
+   The leaving node waits (bounded by `LeaveTimeout`) for the `Removed` message the leader sends
+   once that entry commits (or learns of the commit from the log), then wipes its storage and
+   stops like any removed node. If `LeaveTimeout` passes first, the node gives up leaving, stays a
+   member and `LeaveAsync` throws `TimeoutException`. The only voter of a cluster cannot leave
+   (`LeaveAsync` throws), and a node still discovering has no cluster to leave: it wipes its
+   storage and stops at once.
 5. **Stale removal.** The leader tracks the last time it heard from each member (discovery
    heartbeat or any Raft response). A voter silent for `StaleNodeTimeout` (default 30 s, must be
    ≫ election timeout) is demoted to learner; a learner silent for the same timeout is removed.
@@ -599,6 +607,7 @@ Defaults, all configurable, chosen for a broker hop of ~1–10 ms:
 | `DiscoveryHeartbeatInterval` | 1 s |
 | `BootstrapTimeout` (from locking a bootstrap set to committing it) | 30 s |
 | `StaleNodeTimeout` | 30 s |
+| `LeaveTimeout` (from `LeaveAsync` to being removed; checked with each discovery heartbeat) | 10 s |
 | `ClientSessionTimeout` (idle time, in cluster time, before a client session expires) | 1 h |
 | `ProposalRetryWindow` (how long after an unknown outcome a retry with the same id is safe; must be shorter than `ClientSessionTimeout`) | 1 min |
 | RPC message TTL | 2 × max election timeout |

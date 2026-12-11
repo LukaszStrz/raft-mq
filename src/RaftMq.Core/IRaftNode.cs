@@ -148,6 +148,41 @@ public interface IRaftNode : IAsyncDisposable
     Task ReadBarrierAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Leaves the cluster gracefully: the leader removes this node through the log, and once the
+    /// removal commits the node wipes its storage and stops. Completes when the node has stopped.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The node broadcasts <c>Leave</c> on the control channel until the leader removes it. If it
+    /// is the leader, it first hands leadership to the most up-to-date voter, so the cluster keeps
+    /// serving without waiting for an election timeout; if that fails, it removes itself, keeps
+    /// leading until the removal commits and then steps down. The removed id is tombstoned and never
+    /// returns: to rejoin, start a new node with a new id. A node that has not joined a cluster yet
+    /// (it is still discovering) just wipes its storage and stops.
+    /// </para>
+    /// <para>
+    /// The call is safe to repeat, and completes at once on a node that was already removed. Unlike
+    /// <see cref="IAsyncDisposable.DisposeAsync"/>, which stops the node as if it crashed, leaving
+    /// shrinks the cluster, so the remaining voters still have their majority. Dispose of the node
+    /// afterwards as usual.
+    /// </para>
+    /// </remarks>
+    /// <param name="cancellationToken">Stops waiting. The leave goes on.</param>
+    /// <returns>A task that completes once the node is removed from the cluster and has stopped.</returns>
+    /// <exception cref="TimeoutException">
+    /// The cluster did not remove the node within the leave timeout (10 seconds), for example
+    /// because no leader is reachable. The node gave up leaving and still runs as a member; call
+    /// again, or dispose of it.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The node is the only voter of its cluster, so there is no one to hand the cluster to; or the
+    /// node stopped after a failure.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="ObjectDisposedException">The node is disposed.</exception>
+    Task LeaveAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Gets a snapshot of the node's state for health checks and dashboards.
     /// </summary>
     /// <returns>The node's status. Its values are read one by one and may be slightly out of step.</returns>

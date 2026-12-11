@@ -23,7 +23,8 @@ namespace RaftMq.Tests.Simulation;
 /// node stores a snapshot of its sessions (the simulated state machine has no other state) with
 /// the configuration as of its last applied entry, and compacts its log; a leader sends it in chunks read from the disk to a follower too far behind.
 /// Every node broadcasts a discovery heartbeat each discovery interval, and a leader steps
-/// <see cref="NodeHeard"/> for each one it receives, so it adds and promotes the nodes it hears.
+/// <see cref="NodeHeard"/> for each one it receives, so it adds and promotes the nodes it hears; a
+/// leaving node also broadcasts <see cref="Leave"/>, which a leader steps as <see cref="LeaveHeard"/>.
 /// A crash loses the machine, the writes in flight, the held messages and what was applied; a
 /// restart loads the disk and its snapshot, as <see cref="RaftNode"/> does on start.
 /// </remarks>
@@ -74,6 +75,17 @@ internal sealed class SimNode : IDisposable
     public bool IsUp => Machine is not null;
 
     public long AppliedIndex { get; private set; }
+
+    /// <summary>
+    /// Gets whether the node led when it started its last leave.
+    /// </summary>
+    public bool LeftAsLeader { get; private set; }
+
+    /// <summary>
+    /// Gets whether the node, leaving as leader, saw another node lead before it was removed: it
+    /// handed leadership over instead of removing itself.
+    /// </summary>
+    public bool HandedOver { get; private set; }
 
     /// <summary>
     /// Gets when a crashed node restarts.
@@ -180,12 +192,13 @@ internal sealed class SimNode : IDisposable
 
         while (_inbox.TryDequeue(out var envelope))
         {
-            if (envelope.Body is Heartbeat)
+            if (envelope.Body is Heartbeat or Leave)
             {
-                // As the node does, only a leader looks at discovery heartbeats.
+                // As the node does, only a leader looks at discovery heartbeats and leaves.
                 if (Machine.Role == RaftRole.Leader)
                 {
-                    Handle(Machine.Step(new NodeHeard(envelope.From), now), now);
+                    RaftInput input = envelope.Body is Leave ? new LeaveHeard(envelope.From) : new NodeHeard(envelope.From);
+                    Handle(Machine.Step(input, now), now);
                 }
             }
             else
@@ -207,8 +220,18 @@ internal sealed class SimNode : IDisposable
             Handle(Machine.Step(Tick.Instance, now), now);
         }
 
+        if (LeftAsLeader && Machine.IsLeaving && Machine.Leader is { } leader && leader != Id)
+        {
+            HandedOver = true;
+        }
+
         if (Machine.IsRemoved)
         {
+            if (Machine.IsLeaving)
+            {
+                _simulation.OnLeft(this);
+            }
+
             Rejoin(now);
         }
     }
@@ -310,12 +333,40 @@ internal sealed class SimNode : IDisposable
         var heartbeat = new Heartbeat(Machine!.Role == RaftRole.Leader, [], [], []);
         var envelope = new Envelope(ProtocolVersion.Current, Simulation.ClusterName, Id, null, Machine.CurrentTerm, Incarnation, heartbeat);
         Sync(_transport!.BroadcastAsync(JsonMessageSerializer.Default.Serialize(envelope), CancellationToken.None));
+
+        // A leaving node that does not lead asks the leader to remove it with every round.
+        if (Machine.IsLeaving && Machine.Role != RaftRole.Leader)
+        {
+            BroadcastLeave();
+        }
+    }
+
+    /// <summary>
+    /// Starts leaving the cluster gracefully, as <see cref="RaftNode.LeaveAsync"/> does: a leader
+    /// hands leadership over first, and a node that does not lead broadcasts <see cref="Leave"/> at
+    /// once and with every discovery round until it is removed. A crash ends the leave.
+    /// </summary>
+    public void StartLeaving(DateTimeOffset now)
+    {
+        LeftAsLeader = Machine!.Role == RaftRole.Leader;
+        HandedOver = false;
+        Handle(Machine.Step(StartLeave.Instance, now), now);
+        if (Machine.Role != RaftRole.Leader && _lastTermAndVoteWrite <= _durableWrite)
+        {
+            BroadcastLeave();
+        }
+    }
+
+    private void BroadcastLeave()
+    {
+        var envelope = new Envelope(ProtocolVersion.Current, Simulation.ClusterName, Id, null, Machine!.CurrentTerm, Incarnation, new Leave());
+        Sync(_transport!.BroadcastAsync(JsonMessageSerializer.Default.Serialize(envelope), CancellationToken.None));
     }
 
     private ValueTask OnMessage(InboundMessage message)
     {
         var envelope = JsonMessageSerializer.Default.Deserialize(message.Payload);
-        if (envelope.To is null && envelope.From != Id && envelope.Body is Heartbeat)
+        if (envelope.To is null && envelope.From != Id && envelope.Body is Heartbeat or Leave)
         {
             _inbox.Enqueue(envelope);
         }
