@@ -220,13 +220,22 @@ public sealed class HostedNodeTests : IAsyncLifetime
         var leader = HostedCluster.Leader(nodes)!;
         var leaver = nodes.First(node => node != leader);
         var id = leaver.Node.Id;
+        var others = nodes.Where(node => node != leaver).Select(node => node.Node.Id).ToList();
         using var cancel = new CancellationTokenSource();
+
+        // Nobody hears the leaver until the wait is cancelled, so the leave cannot finish first.
+        foreach (var other in others)
+        {
+            _cluster.Hub.BlockLink(id, other);
+        }
 
         var leave = leaver.Node.LeaveAsync(cancel.Token);
         await cancel.CancelAsync();
 
         var wait = () => leave;
         await wait.Should().ThrowAsync<OperationCanceledException>();
+        leader.Node.Configuration.IsMember(id).Should().BeTrue("the leave cannot have finished before the wait was cancelled");
+        _cluster.Hub.HealPartitions();
         await HostedCluster.WaitUntilAsync(() => leader.Node.Configuration.IsTombstoned(id), "the leave to go on and remove the node");
         await Task.Delay(TimeSpan.FromMilliseconds(500), TestContext.Current.CancellationToken);
         leaver.Node.Id.Should().Be(id, "the host does not replace a node the application told to leave");
