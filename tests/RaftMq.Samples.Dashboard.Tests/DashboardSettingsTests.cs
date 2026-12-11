@@ -36,6 +36,25 @@ public sealed class DashboardSettingsTests
     }
 
     [Fact]
+    public void Without_the_option_the_broker_comes_from_the_aspire_connection_string()
+    {
+        var settings = DashboardSettings.From(Configuration(
+            "--ConnectionStrings:rabbitmq", "amqp://u:p@localhost:32771"));
+
+        settings.RabbitMq.Should().Be("amqp://u:p@localhost:32771");
+        settings.ObserverConnectionString.Should().Be("amqp://u:p@localhost:32771");
+    }
+
+    [Fact]
+    public void The_option_wins_over_the_aspire_connection_string()
+    {
+        var settings = DashboardSettings.From(Configuration(
+            "--rabbitmq", "amqp://u:p@broker:5672", "--ConnectionStrings:rabbitmq", "amqp://u:p@localhost:32771"));
+
+        settings.RabbitMq.Should().Be("amqp://u:p@broker:5672");
+    }
+
+    [Fact]
     public void The_management_link_defaults_to_the_brokers_host()
     {
         var settings = DashboardSettings.From(Configuration("--rabbitmq", "amqp://u:p@broker:5672/vhost"));

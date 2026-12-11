@@ -14,14 +14,14 @@ internal sealed class FakeLauncher : INodeProcessLauncher
     /// <summary>When set, the next launch throws it, as a missing node assembly would.</summary>
     public Exception? Failure { get; set; }
 
-    public INodeProcess Launch(IReadOnlyList<string> arguments, Action<string> onOutput)
+    public INodeProcess Launch(IReadOnlyList<string> arguments, IReadOnlyDictionary<string, string> environment, Action<string> onOutput)
     {
         if (Failure is { } failure)
         {
             throw failure;
         }
 
-        var process = new FakeProcess(++_nextId, arguments, onOutput);
+        var process = new FakeProcess(++_nextId, arguments, onOutput) { Environment = environment };
         Processes.Add(process);
         return process;
     }
@@ -34,6 +34,8 @@ internal sealed class FakeProcess(int id, IReadOnlyList<string> arguments, Actio
     public int Id { get; } = id;
 
     public IReadOnlyList<string> Arguments { get; } = arguments;
+
+    public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
 
     public Task<int> Exited => _exited.Task;
 

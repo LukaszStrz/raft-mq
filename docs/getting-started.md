@@ -143,6 +143,21 @@ Things to try:
 Proposals and reads fail with `NotLeaderException` while there is no leader, for example before
 three nodes have started or for a second or two after the leader dies.
 
+## Run it with Aspire
+
+The repository's sample comes with a dashboard that starts, kills and watches nodes for you. With
+Docker running and the [Aspire CLI](https://aspire.dev/get-started/install-cli/) installed, run
+this from the root of a clone of the repository:
+
+```sh
+aspire run
+```
+
+It starts RabbitMQ and the raft-mq dashboard. Open the `dashboard` link in the Aspire dashboard,
+press **Start cluster**, and kill the leader to watch a new election. The Aspire dashboard shows
+every node's logs, raft-mq metrics and traces. See
+[the samples README](../samples/README.md#run-it-with-aspire) for a tour.
+
 ## Write your own state machine
 
 A state machine is the state your cluster replicates. The engine calls it with every committed

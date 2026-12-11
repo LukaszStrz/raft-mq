@@ -55,6 +55,7 @@ public sealed class NodeProcessManagerTests : IAsyncDisposable
             process.Argument("--port").Should().Be((6001 + i).ToString(System.Globalization.CultureInfo.InvariantCulture));
             process.Argument("--parent-pid").Should().Be(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
             nodes[i].ProcessId.Should().Be(process.Id);
+            process.Environment.Should().ContainKey("OTEL_SERVICE_NAME");
         }
 
         _changes.Should().Be(3);
@@ -82,6 +83,20 @@ public sealed class NodeProcessManagerTests : IAsyncDisposable
         }
 
         _manager.StartCluster().Select(static node => node.Name).Should().Equal("node-4", "node-5", "node-6");
+    }
+
+    [Fact]
+    public void Each_node_reports_telemetry_as_its_own_service()
+    {
+        var nodeId = NodeId.Parse("0123456789abcdef0123456789abcdef");
+
+        var environment = NodeProcessManager.BuildEnvironment(nodeId);
+
+        environment.Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["OTEL_SERVICE_NAME"] = "node-01234567",
+            ["OTEL_RESOURCE_ATTRIBUTES"] = "service.instance.id=0123456789abcdef0123456789abcdef",
+        });
     }
 
     [Fact]

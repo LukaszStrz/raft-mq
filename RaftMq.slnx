@@ -13,8 +13,10 @@
   <Folder Name="/samples/">
     <File Path="samples/docker-compose.yml" />
     <File Path="samples/README.md" />
+    <Project Path="samples/RaftMq.Samples.AppHost/RaftMq.Samples.AppHost.csproj" />
     <Project Path="samples/RaftMq.Samples.Dashboard/RaftMq.Samples.Dashboard.csproj" />
     <Project Path="samples/RaftMq.Samples.Node/RaftMq.Samples.Node.csproj" />
+    <Project Path="samples/RaftMq.Samples.ServiceDefaults/RaftMq.Samples.ServiceDefaults.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <File Path="tests/Directory.Build.props" />

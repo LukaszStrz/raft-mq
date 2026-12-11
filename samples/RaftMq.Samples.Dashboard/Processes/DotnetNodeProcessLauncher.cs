@@ -2,12 +2,17 @@ using System.Diagnostics;
 
 namespace RaftMq.Samples.Dashboard.Processes;
 
-/// <summary>Starts <c>dotnet RaftMq.Samples.Node.dll ...</c> as a child process with its output redirected.</summary>
+/// <summary>
+/// Starts <c>dotnet RaftMq.Samples.Node.dll ...</c> as a child process with its output redirected. The
+/// child inherits the dashboard's environment, so under Aspire it gets the OpenTelemetry exporter
+/// settings (<c>OTEL_EXPORTER_OTLP_ENDPOINT</c>, <c>OTEL_EXPORTER_OTLP_HEADERS</c>) as well.
+/// </summary>
 internal sealed class DotnetNodeProcessLauncher(DashboardSettings settings) : INodeProcessLauncher
 {
-    public INodeProcess Launch(IReadOnlyList<string> arguments, Action<string> onOutput)
+    public INodeProcess Launch(IReadOnlyList<string> arguments, IReadOnlyDictionary<string, string> environment, Action<string> onOutput)
     {
         ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(onOutput);
         if (!File.Exists(settings.NodeAssembly))
         {
@@ -27,6 +32,11 @@ internal sealed class DotnetNodeProcessLauncher(DashboardSettings settings) : IN
         foreach (var argument in arguments)
         {
             info.ArgumentList.Add(argument);
+        }
+
+        foreach (var (name, value) in environment)
+        {
+            info.Environment[name] = value;
         }
 
         var process = new Process { StartInfo = info };

@@ -12,9 +12,16 @@ internal sealed record DashboardSettings
     /// <summary>The number of nodes "Start cluster" spawns: the members <c>ExpectInitialMembers(3)</c> waits for.</summary>
     public const int InitialClusterSize = 3;
 
+    /// <summary>The name of the RabbitMQ resource in the Aspire AppHost, and so of its connection string.</summary>
+    public const string AspireConnectionName = "rabbitmq";
+
     public required string Cluster { get; init; }
 
-    /// <summary>The broker connection string passed to each node, or <see langword="null"/> for the node's default.</summary>
+    /// <summary>
+    /// The broker connection string passed to each node, or <see langword="null"/> for the node's default:
+    /// <c>--rabbitmq</c>, else the <c>rabbitmq</c> connection string Aspire injects
+    /// (<c>ConnectionStrings__rabbitmq</c>).
+    /// </summary>
     public string? RabbitMq { get; init; }
 
     /// <summary>The path of <c>RaftMq.Samples.Node.dll</c>.</summary>
@@ -35,10 +42,13 @@ internal sealed record DashboardSettings
     public static DashboardSettings From(IConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
+        var rabbitMq = configuration["rabbitmq"] is { Length: > 0 } uri
+            ? uri
+            : configuration.GetConnectionString(AspireConnectionName) is { Length: > 0 } injected ? injected : null;
         return new DashboardSettings
         {
             Cluster = configuration["cluster"] is { Length: > 0 } cluster ? cluster : "demo",
-            RabbitMq = configuration["rabbitmq"] is { Length: > 0 } uri ? uri : null,
+            RabbitMq = rabbitMq,
             NodeAssembly = configuration["node-assembly"] is { Length: > 0 } assembly
                 ? Path.GetFullPath(assembly)
                 : Path.Combine(AppContext.BaseDirectory, "RaftMq.Samples.Node.dll"),
@@ -50,7 +60,7 @@ internal sealed record DashboardSettings
                 : TimeSpan.FromSeconds(1),
             RabbitMqManagement = configuration["rabbitmq-management"] is { Length: > 0 } management
                 ? new Uri(management, UriKind.Absolute)
-                : DefaultManagement(configuration["rabbitmq"]),
+                : DefaultManagement(rabbitMq),
         };
     }
 

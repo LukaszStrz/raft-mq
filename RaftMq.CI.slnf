@@ -4,8 +4,10 @@
     "projects": [
       "src/RaftMq.Core/RaftMq.Core.csproj",
       "src/RaftMq.Transport.RabbitMQ/RaftMq.Transport.RabbitMQ.csproj",
+      "samples/RaftMq.Samples.AppHost/RaftMq.Samples.AppHost.csproj",
       "samples/RaftMq.Samples.Dashboard/RaftMq.Samples.Dashboard.csproj",
       "samples/RaftMq.Samples.Node/RaftMq.Samples.Node.csproj",
+      "samples/RaftMq.Samples.ServiceDefaults/RaftMq.Samples.ServiceDefaults.csproj",
       "tests/RaftMq.Core.Tests/RaftMq.Core.Tests.csproj",
       "tests/RaftMq.IntegrationTests/RaftMq.IntegrationTests.csproj",
       "tests/RaftMq.Samples.Dashboard.Tests/RaftMq.Samples.Dashboard.Tests.csproj",

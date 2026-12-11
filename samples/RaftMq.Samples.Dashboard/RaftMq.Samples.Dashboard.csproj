@@ -10,6 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/RaftMq.Core/RaftMq.Core.csproj" />
     <ProjectReference Include="../../src/RaftMq.Transport.RabbitMQ/RaftMq.Transport.RabbitMQ.csproj" />
+    <ProjectReference Include="../RaftMq.Samples.ServiceDefaults/RaftMq.Samples.ServiceDefaults.csproj" />
     <!-- The dashboard starts the node as `dotnet RaftMq.Samples.Node.dll`, from its own output folder. -->
     <ProjectReference Include="../RaftMq.Samples.Node/RaftMq.Samples.Node.csproj" />
   </ItemGroup>
