@@ -96,44 +96,12 @@ internal sealed partial class RaftNodeHost : IHostedService
 
             var options = _options.Value;
             var id = options.NodeId;
-            var storeAfterStart = false;
             if (_registration.NodeIdPath is { } path)
             {
-                if (NodeIdFile.Read(path) is { } stored)
-                {
-                    if (id is { } configured && configured != stored)
-                    {
-                        LogStoredIdUsed(_logger, stored, configured);
-                    }
-
-                    id = stored;
-                }
-                else if (id is { } configured)
-                {
-                    NodeIdFile.Write(path, configured);
-                }
-                else
-                {
-                    // Without an id the builder checks that the storage is empty before it picks
-                    // a new id, so the id is stored only once the node started.
-                    storeAfterStart = true;
-                }
+                id = await ChooseStoredIdAsync(path, id, cancellationToken).ConfigureAwait(false);
             }
 
             var first = await StartNodeAsync(options, id, cancellationToken).ConfigureAwait(false);
-            if (storeAfterStart)
-            {
-                try
-                {
-                    NodeIdFile.Write(_registration.NodeIdPath!, first.Node.Id);
-                }
-                catch
-                {
-                    await DisposeAsync(first).ConfigureAwait(false);
-                    throw;
-                }
-            }
-
             Attach(first);
             _supervisor = Task.Run(() => SuperviseAsync(first), CancellationToken.None);
         }
@@ -171,6 +139,51 @@ internal sealed partial class RaftNodeHost : IHostedService
         }
 
         await StopNodeAsync(current).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Chooses the first node's id when the storage keeps it in <paramref name="path"/>, and stores
+    /// it there before the node starts: the stored id, else the configured one, else a new id.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// Neither id exists but the storage holds an earlier node's state, which a new id must not take over.
+    /// </exception>
+    private async Task<NodeId> ChooseStoredIdAsync(string path, NodeId? configured, CancellationToken cancellationToken)
+    {
+        if (NodeIdFile.Read(path) is { } stored)
+        {
+            if (configured is { } other && other != stored)
+            {
+                LogStoredIdUsed(_logger, stored, other);
+            }
+
+            return stored;
+        }
+
+        if (configured is not { } id)
+        {
+            // Stored before the node starts, so a crash never leaves state without its id; so the
+            // storage is checked here, as the builder would check it for a node with no id.
+            var storage = _registration.StorageFactory(_services);
+            try
+            {
+                var state = await storage.LoadAsync(cancellationToken).ConfigureAwait(false);
+                if (RaftNode.HoldsNodeState(state))
+                {
+                    throw new InvalidOperationException(
+                        $"The storage holds the state of an earlier node, but '{path}' does not name it. Set that node's id in RaftMqOptions.NodeId.");
+                }
+            }
+            finally
+            {
+                await storage.DisposeAsync().ConfigureAwait(false);
+            }
+
+            id = NodeId.New();
+        }
+
+        NodeIdFile.Write(path, id);
+        return id;
     }
 
     /// <summary>

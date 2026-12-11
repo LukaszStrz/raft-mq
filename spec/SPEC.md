@@ -384,9 +384,9 @@ machine (`UseStateMachine<T>()` or a factory).
   storage is not durable, stay a member when it is; never when the node is the only voter, which
   cannot leave; a failed leave is logged and the node stops as a member), then disposes the node.
 - With `UseFileStorage`, the host keeps the node id in a `node-id` file in the storage directory
-  (atomic replace). On start a stored id wins over `RaftMqOptions.NodeId`; with neither, the node
-  starts with a new id and the host stores it. A replacement node's id is stored **before** that
-  node starts, so a restarted process resumes as the replacement, never as the removed id.
+  (atomic replace). On start a stored id wins over `RaftMqOptions.NodeId`; with neither, the host
+  checks that the storage is empty and stores a new id. Every id, a replacement node's too, is
+  stored **before** its node starts, so a restarted process resumes as the replacement, never as the removed id.
   `UseStorage(factory)` keeps no id: the application must give a stable `NodeId` itself.
 - `IRaftNode` resolved from the container always talks to the node the host runs now, and raises
   the events of every node it runs. When a node gives up its identity (removed, bootstrap timed

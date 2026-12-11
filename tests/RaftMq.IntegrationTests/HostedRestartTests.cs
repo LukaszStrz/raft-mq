@@ -81,6 +81,22 @@ public sealed class HostedRestartTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_new_id_is_not_given_to_file_storage_that_holds_state_without_a_stored_id()
+    {
+        var directory = NewDirectory();
+        var first = await _cluster.StartAsync(options => options.Bootstrap = BootstrapMode.Single, raft => raft.UseFileStorage(directory));
+        await HostedCluster.WaitUntilAsync(() => first.Node.IsLeader, "the single node to lead");
+        await first.DisposeAsync();
+        File.Delete(Path.Combine(directory, "node-id"));
+
+        var second = _cluster.Create(options => options.Bootstrap = BootstrapMode.Single, raft => raft.UseFileStorage(directory));
+        var start = () => second.Host.StartAsync(TestContext.Current.CancellationToken);
+
+        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*earlier node*");
+        File.Exists(Path.Combine(directory, "node-id")).Should().BeFalse("no id is stored for state that belongs to an unknown node");
+    }
+
+    [Fact]
     public async Task The_only_voter_stops_without_trying_to_leave()
     {
         var node = await _cluster.StartAsync(
