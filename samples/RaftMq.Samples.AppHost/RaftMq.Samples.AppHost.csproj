@@ -14,6 +14,18 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 
+  <!--
+    In CI (GitHub Actions sets CI=true) the AppHost is only compiled, never run. Without these
+    placeholders the Aspire build targets fetch and unpack the Aspire CLI bundle (DCP and the Aspire
+    dashboard, about 550 MB) just to stamp their paths into the assembly, and fail with ASPIRE009 where
+    that setup can't run. A local build keeps the real paths, so `aspire run` and `dotnet run` work.
+    A future CI test that starts the AppHost (Aspire.Hosting.Testing) must drop this and install the CLI.
+  -->
+  <PropertyGroup Condition="'$(CI)' == 'true' and '$(DcpDir)' == ''">
+    <DcpDir>$(MSBuildProjectDirectory)/not-in-ci/dcp/</DcpDir>
+    <AspireDashboardDir>$(MSBuildProjectDirectory)/not-in-ci/dashboard/</AspireDashboardDir>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting.AppHost" />
     <PackageReference Include="Aspire.Hosting.Dotnet" />
