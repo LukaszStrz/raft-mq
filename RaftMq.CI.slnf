@@ -5,6 +5,7 @@
       "src/RaftMq.Core/RaftMq.Core.csproj",
       "src/RaftMq.Transport.RabbitMQ/RaftMq.Transport.RabbitMQ.csproj",
       "tests/RaftMq.Core.Tests/RaftMq.Core.Tests.csproj",
+      "tests/RaftMq.IntegrationTests/RaftMq.IntegrationTests.csproj",
       "tests/RaftMq.Transport.Conformance/RaftMq.Transport.Conformance.csproj"
     ]
   }

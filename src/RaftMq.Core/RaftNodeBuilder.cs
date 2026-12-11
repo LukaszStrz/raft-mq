@@ -222,8 +222,9 @@ public sealed class RaftNodeBuilder
     /// <param name="cancellationToken">Cancels the start.</param>
     /// <returns>The running node.</returns>
     /// <exception cref="InvalidOperationException">
-    /// No transport or state machine is set, this builder already started a node, or the storage
-    /// holds a node's state but no node id is set.
+    /// No transport or state machine is set, this builder already started a node, the storage
+    /// holds a node's state but no node id is set, or a full log batch or snapshot chunk would not
+    /// fit the transport's largest message (<see cref="ITransport.MaxMessageSize"/>).
     /// </exception>
     public async Task<IRaftNode> StartAsync(CancellationToken cancellationToken = default)
     {
@@ -243,6 +244,18 @@ public sealed class RaftNodeBuilder
         }
 
         _started = true;
+        var limitError = CheckMessageLimits(_transport.MaxMessageSize, _clusterName, _replication);
+        if (limitError is not null)
+        {
+            await _transport.DisposeAsync().ConfigureAwait(false);
+            if (_storage is not null)
+            {
+                await _storage.DisposeAsync().ConfigureAwait(false);
+            }
+
+            throw new InvalidOperationException(limitError);
+        }
+
         var settings = new RaftNodeSettings(
             _clusterName,
             _nodeId,
@@ -260,6 +273,35 @@ public sealed class RaftNodeBuilder
             _metadata,
             _forwardProposals);
         return await RaftNode.StartAsync(settings, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Room left in every message for the envelope around a log batch or snapshot chunk (ids,
+    /// incarnation, terms, indexes and field names), on top of the cluster name.
+    /// </summary>
+    internal const int EnvelopeAllowance = 4096;
+
+    /// <summary>
+    /// Checks that the largest <c>AppendEntries</c> batch and the largest snapshot chunk, once
+    /// encoded and wrapped in an envelope, fit a message of <paramref name="maxMessageSize"/> bytes.
+    /// </summary>
+    /// <returns>A message describing the problem, or <see langword="null"/> if both fit.</returns>
+    internal static string? CheckMessageLimits(int maxMessageSize, string clusterName, RaftReplicationOptions replication)
+    {
+        // JSON may escape every character of the cluster name as six characters.
+        long room = (long)maxMessageSize - EnvelopeAllowance - (6L * clusterName.Length);
+        if (replication.MaxBatchBytes > room)
+        {
+            return $"MaxBatchBytes ({replication.MaxBatchBytes}) with the message envelope does not fit the transport's largest message ({maxMessageSize} bytes). Lower MaxBatchBytes to at most {Math.Max(room, 0)}, or raise the transport's message size limit.";
+        }
+
+        long encodedChunk = 4L * ((replication.SnapshotChunkBytes + 2L) / 3);
+        if (encodedChunk > room)
+        {
+            return $"SnapshotChunkBytes ({replication.SnapshotChunkBytes}) does not fit the transport's largest message ({maxMessageSize} bytes) once base64-encoded with the message envelope. Lower SnapshotChunkBytes to at most {Math.Max(room / 4 * 3, 0)}, or raise the transport's message size limit.";
+        }
+
+        return null;
     }
 
     /// <summary>

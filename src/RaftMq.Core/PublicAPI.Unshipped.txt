@@ -744,3 +744,58 @@ static RaftMq.BootstrapMode.ExpectInitialMembers(int count) -> RaftMq.BootstrapM
 RaftMq.RaftNodeBuilder.WithAutoMembership(bool enabled) -> RaftMq.RaftNodeBuilder!
 RaftMq.RaftNodeStatus.SplitBootstrapIncarnations.get -> System.Collections.Immutable.ImmutableSortedSet<string!>!
 RaftMq.IRaftNode.LeaveAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions
+Microsoft.Extensions.DependencyInjection.RaftMqServiceCollectionExtensions
+RaftMq.Hosting.IRaftMqBuilder
+RaftMq.Hosting.IRaftMqBuilder.Services.get -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+RaftMq.Hosting.IStateMachineAccessor<TStateMachine>
+RaftMq.Hosting.IStateMachineAccessor<TStateMachine>.Current.get -> TStateMachine!
+RaftMq.Hosting.RaftMqOptions
+RaftMq.Hosting.RaftMqOptions.AutoMembership.get -> bool
+RaftMq.Hosting.RaftMqOptions.AutoMembership.set -> void
+RaftMq.Hosting.RaftMqOptions.Bootstrap.get -> RaftMq.BootstrapMode!
+RaftMq.Hosting.RaftMqOptions.Bootstrap.set -> void
+RaftMq.Hosting.RaftMqOptions.BootstrapTimeout.get -> System.TimeSpan
+RaftMq.Hosting.RaftMqOptions.BootstrapTimeout.set -> void
+RaftMq.Hosting.RaftMqOptions.ClientSessionTimeout.get -> System.TimeSpan
+RaftMq.Hosting.RaftMqOptions.ClientSessionTimeout.set -> void
+RaftMq.Hosting.RaftMqOptions.ClusterName.get -> string!
+RaftMq.Hosting.RaftMqOptions.ClusterName.set -> void
+RaftMq.Hosting.RaftMqOptions.DiscoveryHeartbeatInterval.get -> System.TimeSpan
+RaftMq.Hosting.RaftMqOptions.DiscoveryHeartbeatInterval.set -> void
+RaftMq.Hosting.RaftMqOptions.ElectionTimeoutMax.get -> System.TimeSpan
+RaftMq.Hosting.RaftMqOptions.ElectionTimeoutMax.set -> void
+RaftMq.Hosting.RaftMqOptions.ElectionTimeoutMin.get -> System.TimeSpan
+RaftMq.Hosting.RaftMqOptions.ElectionTimeoutMin.set -> void
+RaftMq.Hosting.RaftMqOptions.HeartbeatInterval.get -> System.TimeSpan
+RaftMq.Hosting.RaftMqOptions.HeartbeatInterval.set -> void
+RaftMq.Hosting.RaftMqOptions.LeaveOnShutdown.get -> bool
+RaftMq.Hosting.RaftMqOptions.LeaveOnShutdown.set -> void
+RaftMq.Hosting.RaftMqOptions.LeaveTimeout.get -> System.TimeSpan
+RaftMq.Hosting.RaftMqOptions.LeaveTimeout.set -> void
+RaftMq.Hosting.RaftMqOptions.MaxBatchBytes.get -> int
+RaftMq.Hosting.RaftMqOptions.MaxBatchBytes.set -> void
+RaftMq.Hosting.RaftMqOptions.Metadata.get -> System.Collections.Generic.IDictionary<string!, string!>!
+RaftMq.Hosting.RaftMqOptions.NodeId.get -> RaftMq.NodeId?
+RaftMq.Hosting.RaftMqOptions.NodeId.set -> void
+RaftMq.Hosting.RaftMqOptions.ProposalForwarding.get -> bool
+RaftMq.Hosting.RaftMqOptions.ProposalForwarding.set -> void
+RaftMq.Hosting.RaftMqOptions.ProposalRetryWindow.get -> System.TimeSpan
+RaftMq.Hosting.RaftMqOptions.ProposalRetryWindow.set -> void
+RaftMq.Hosting.RaftMqOptions.RaftMqOptions() -> void
+RaftMq.Hosting.RaftMqOptions.SnapshotChunkBytes.get -> int
+RaftMq.Hosting.RaftMqOptions.SnapshotChunkBytes.set -> void
+RaftMq.Hosting.RaftMqOptions.SnapshotThresholdBytes.get -> long
+RaftMq.Hosting.RaftMqOptions.SnapshotThresholdBytes.set -> void
+RaftMq.Hosting.RaftMqOptions.SnapshotThresholdEntries.get -> int
+RaftMq.Hosting.RaftMqOptions.SnapshotThresholdEntries.set -> void
+RaftMq.Hosting.RaftMqOptions.StaleNodeTimeout.get -> System.TimeSpan
+RaftMq.Hosting.RaftMqOptions.StaleNodeTimeout.set -> void
+static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseFileStorage(this RaftMq.Hosting.IRaftMqBuilder! builder, string! directory, System.Action<RaftMq.Storage.FileStorageOptions!>? configure = null) -> RaftMq.Hosting.IRaftMqBuilder!
+static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseInMemoryStorage(this RaftMq.Hosting.IRaftMqBuilder! builder) -> RaftMq.Hosting.IRaftMqBuilder!
+static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseInMemoryTransport(this RaftMq.Hosting.IRaftMqBuilder! builder, RaftMq.Transport.InMemory.InMemoryTransportHub? hub = null) -> RaftMq.Hosting.IRaftMqBuilder!
+static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseStateMachine<TStateMachine>(this RaftMq.Hosting.IRaftMqBuilder! builder) -> RaftMq.Hosting.IRaftMqBuilder!
+static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseStateMachine<TStateMachine>(this RaftMq.Hosting.IRaftMqBuilder! builder, System.Func<System.IServiceProvider!, TStateMachine!>! factory) -> RaftMq.Hosting.IRaftMqBuilder!
+static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseStorage(this RaftMq.Hosting.IRaftMqBuilder! builder, System.Func<System.IServiceProvider!, RaftMq.Storage.IRaftStorage!>! factory) -> RaftMq.Hosting.IRaftMqBuilder!
+static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseTransport(this RaftMq.Hosting.IRaftMqBuilder! builder, System.Func<System.IServiceProvider!, RaftMq.Transport.ITransport!>! factory) -> RaftMq.Hosting.IRaftMqBuilder!
+static Microsoft.Extensions.DependencyInjection.RaftMqServiceCollectionExtensions.AddRaftMq(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<RaftMq.Hosting.RaftMqOptions!>! configure) -> RaftMq.Hosting.IRaftMqBuilder!
