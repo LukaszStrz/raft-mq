@@ -10,11 +10,17 @@
     <Project Path="src/RaftMq.Core/RaftMq.Core.csproj" />
     <Project Path="src/RaftMq.Transport.RabbitMQ/RaftMq.Transport.RabbitMQ.csproj" />
   </Folder>
+  <Folder Name="/samples/">
+    <File Path="samples/docker-compose.yml" />
+    <File Path="samples/README.md" />
+    <Project Path="samples/RaftMq.Samples.Node/RaftMq.Samples.Node.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <File Path="tests/Directory.Build.props" />
     <Project Path="tests/RaftMq.Core.Tests/RaftMq.Core.Tests.csproj" />
     <Project Path="tests/RaftMq.E2ETests/RaftMq.E2ETests.csproj" />
     <Project Path="tests/RaftMq.IntegrationTests/RaftMq.IntegrationTests.csproj" />
+    <Project Path="tests/RaftMq.Samples.Node.Tests/RaftMq.Samples.Node.Tests.csproj" />
     <Project Path="tests/RaftMq.Transport.Conformance/RaftMq.Transport.Conformance.csproj" />
     <Project Path="tests/RaftMq.Transport.RabbitMQ.Tests/RaftMq.Transport.RabbitMQ.Tests.csproj" />
   </Folder>

@@ -879,8 +879,11 @@ Two projects plus a compose file. RabbitMQ is assumed to run in Docker
 
 - **`RaftMq.Samples.Node`**: a console worker hosting one node with `KeyValueStateMachine`,
   RabbitMQ transport and in-memory storage (file storage via flag). It exposes a tiny local HTTP
-  control endpoint (status, propose, leave, and a "pause network" chaos switch that stops its
-  consumer to simulate a partition).
+  control endpoint on `127.0.0.1` (status, key/value reads and writes, leave, and a "pause network"
+  chaos switch that drops every inbound and outbound message to simulate a partition while the
+  process and its broker connection stay up). With file storage the node keeps its id in the
+  storage directory and does not leave on shutdown by default, so it can restart as the same member.
+  Options and endpoints are listed in `samples/README.md`.
 - **`RaftMq.Samples.Dashboard`**: an ASP.NET Core Blazor app that
   - **starts a cluster** with one button that spawns the 3 nodes `ExpectInitialMembers(3)` waits for;
   - **spawns** further node processes (`dotnet RaftMq.Samples.Node.dll --cluster demo ...`) and tracks
