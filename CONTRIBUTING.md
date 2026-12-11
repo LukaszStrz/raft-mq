@@ -20,7 +20,7 @@ Thank you for your interest in contributing to `raft-mq`!
   ```sh
   dotnet test --project tests/RaftMq.E2ETests
   ```
-  They start a `rabbitmq:4-management` container and run real sample node processes (`RaftMq.Samples.Node`) against it, one test at a time, to check the spec's Success Criteria 1 to 4 and a broker restart. A full run takes about 5 minutes, most of it the 20 leader-kill runs of Criterion 2; set `RAFTMQ_E2E_RUNS` to fewer runs for a quicker check. Each test writes its measured times to the test output (`--report-trx` keeps them in a `.trx` file).
+  They start a `rabbitmq:4-management` container and run real sample node processes (`RaftMq.Samples.Node`) against it, one test at a time, to check the spec's Success Criteria 1 to 4 and a broker restart. A full run takes about 5 minutes, most of it the 20 leader-kill runs of Criterion 2; set `RAFTMQ_E2E_RUNS` to fewer runs for a quicker check. Each test writes its measured times to the test output (`--report-trx` keeps them in a `.trx` file). The throughput benchmark in the same project is an explicit test that a normal run skips; [docs/benchmarks.md](docs/benchmarks.md) has its command and the published results.
   Mark every E2E test class with `[Trait("Category", "E2E")]`, and add any new CI-safe test project to `RaftMq.CI.slnf`.
 - **RabbitMQ transport tests** in `tests/RaftMq.Transport.RabbitMQ.Tests` (unit tests plus the transport conformance suite) need a RabbitMQ broker. They are the one broker-based exception: CI runs them in their own step on the Linux leg, against a `rabbitmq:4-management` service container, so the project is not in `RaftMq.CI.slnf`. Locally, start a broker and run them:
   ```sh

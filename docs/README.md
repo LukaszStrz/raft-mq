@@ -15,6 +15,7 @@ step, without a list of peers and without connections between them.
 | [Membership](membership.md) | Learn how a cluster forms, how nodes join and leave, and what happens to stale and removed nodes. |
 | [Observability](observability.md) | Set up logging, metrics, tracing and the health check, and know what to watch. |
 | [Writing a transport plugin](plugin-authoring.md) | Connect raft-mq to another broker: the transport contract, packaging and the conformance tests. |
+| [Benchmarks](benchmarks.md) | See how fast a three-node cluster over RabbitMQ fails over and commits, and run the benchmarks yourself. |
 | [Wire protocol](protocol.md) | Read the messages nodes exchange: the envelope, its JSON encoding, every message type and the exchanges they take part in. |
 
 The design reference is the [V1 specification](../spec/SPEC.md). Where a guide and the
