@@ -93,6 +93,7 @@ internal sealed record SimulationOptions(int Seed)
         DiscoveryHeartbeatInterval = TimeSpan.FromMilliseconds(200),
         ClientSessionTimeout = TimeSpan.FromSeconds(2),
         ProposalRetryWindow = TimeSpan.FromSeconds(1),
+        StaleNodeTimeout = TimeSpan.FromSeconds(10),
     };
 
     /// <summary>
@@ -105,6 +106,13 @@ internal sealed record SimulationOptions(int Seed)
         SnapshotThresholdEntries = 25,
         SnapshotChunkBytes = 64,
     };
+
+    /// <summary>
+    /// Gets whether the run starts two clusters of the same name on disjoint sets (a split
+    /// bootstrap), cut off from each other for a while, one of them sometimes without commands,
+    /// and checks that the split is detected and resolved or reported.
+    /// </summary>
+    public bool SplitBootstrap { get; init; }
 
     /// <summary>
     /// Gets the rule the run breaks on purpose.

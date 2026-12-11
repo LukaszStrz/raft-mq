@@ -210,10 +210,14 @@ internal sealed partial class RaftStateMachine
             case NodeHeard heard:
                 HandleNodeHeard(heard, now);
                 break;
+            case AppendDissolve dissolve:
+                HandleAppendDissolve(dissolve, now);
+                break;
         }
 
         StepDownIfRemoved(now);
         OnCommitAdvanced(commitBefore, now);
+        AnnounceCommittedDissolve(commitBefore, now);
 
         FinishReads(now);
         return TakeResult(before, commitBefore);
