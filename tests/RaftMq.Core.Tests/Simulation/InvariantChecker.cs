@@ -23,6 +23,10 @@ internal sealed class InvariantChecker(Simulation simulation)
     public const string ChunkSize = "Chunks within SnapshotChunkBytes";
     public const string OneChangeAtATime = "One membership change at a time";
     public const string RemovedStayOut = "Removed nodes stay out";
+    public const string DissolveAgrees = "Every member decides a Dissolve alike";
+    public const string DataNeverDissolves = "A cluster dissolves only without data";
+    public const string DataKeepsIdentity = "A member holding data never gives up its identity";
+    public const string SplitReported = "Every disjoint split is detected and reported";
 
     private readonly Dictionary<long, NodeId> _leaders = [];
     private readonly Dictionary<(long Index, long Term), (long PreviousTerm, LogEntry Entry)> _entries = [];
@@ -30,6 +34,10 @@ internal sealed class InvariantChecker(Simulation simulation)
     // Index -> the committed entry's term, and the lowest term in which a node saw it committed.
     private readonly Dictionary<long, (long Term, long SeenInTerm)> _committed = [];
     private readonly Dictionary<long, long> _applied = [];
+
+    // Index -> whether the Dissolve there dissolved the cluster; and the lowest applied command index.
+    private readonly Dictionary<long, bool> _dissolves = [];
+    private long _firstCommand = long.MaxValue;
 
     // Index -> the voters whose majority committed it: the configuration in effect on the first
     // node to see it committed, which is the leader that committed it.
@@ -63,6 +71,21 @@ internal sealed class InvariantChecker(Simulation simulation)
     public int CommittedCount => _committed.Count;
 
     public int Wipes { get; private set; }
+
+    /// <summary>
+    /// Gets how many members applied a Dissolve that dissolved their cluster.
+    /// </summary>
+    public int Dissolved { get; private set; }
+
+    /// <summary>
+    /// Gets how many members applied a Dissolve that recorded the split instead.
+    /// </summary>
+    public int SplitsRecorded { get; private set; }
+
+    /// <summary>
+    /// Gets how many members gave up their identity without the Dissolve, after StaleNodeTimeout.
+    /// </summary>
+    public int Orphans { get; private set; }
 
     public long? CommittedTermAt(long index) => _committed.TryGetValue(index, out var c) ? c.Term : null;
 
@@ -217,6 +240,52 @@ internal sealed class InvariantChecker(Simulation simulation)
         {
             simulation.Fail(StateMachineSafety, $"{node.Id} applied {entry}, which is not the committed entry at {index}.");
         }
+
+        if (entry.Kind == LogEntryKind.Command)
+        {
+            _firstCommand = Math.Min(_firstCommand, index);
+        }
+    }
+
+    /// <summary>
+    /// Every member decides the Dissolve at an index alike, and dissolves exactly when no command
+    /// was applied before it.
+    /// </summary>
+    public void OnDissolveDecided(SimNode node, long index, bool dissolved)
+    {
+        if (_dissolves.TryGetValue(index, out var earlier) && earlier != dissolved)
+        {
+            simulation.Fail(DissolveAgrees, $"{node.Id} decided Dissolve {index} {(dissolved ? "dissolves" : "is rejected")}, but another member decided the opposite.");
+        }
+
+        _dissolves[index] = dissolved;
+        if (dissolved != (_firstCommand > index))
+        {
+            simulation.Fail(DataNeverDissolves, $"{node.Id} decided Dissolve {index} {(dissolved ? "dissolves" : "is rejected")}, but the first command was applied at {(_firstCommand == long.MaxValue ? "none" : _firstCommand)}.");
+        }
+
+        if (dissolved)
+        {
+            Dissolved++;
+        }
+        else
+        {
+            SplitsRecorded++;
+        }
+    }
+
+    /// <summary>
+    /// A member that gives up its identity on its own, without a Dissolve, holds no data: it
+    /// applied no command and recorded no split.
+    /// </summary>
+    public void OnIdentityGivenUp(SimNode node, SplitBootstrapState split)
+    {
+        if (split.CommandApplied || !split.Recorded.IsEmpty)
+        {
+            simulation.Fail(DataKeepsIdentity, $"{node.Id} gave up its identity holding data (command applied {split.CommandApplied}, splits recorded {split.Recorded.Count}).");
+        }
+
+        Orphans++;
     }
 
     /// <summary>

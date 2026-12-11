@@ -685,7 +685,7 @@ RaftMq.RaftNodeStatus.Configuration.get -> RaftMq.ClusterConfiguration!
 RaftMq.RaftNodeStatus.Id.get -> RaftMq.NodeId
 RaftMq.RaftNodeStatus.LastLogIndex.get -> long
 RaftMq.RaftNodeStatus.LeaderId.get -> RaftMq.NodeId?
-RaftMq.RaftNodeStatus.RaftNodeStatus(RaftMq.NodeId id, RaftMq.RaftRole role, long term, RaftMq.NodeId? leaderId, RaftMq.ClusterConfiguration! configuration, long lastLogIndex, long commitIndex, long appliedIndex) -> void
+RaftMq.RaftNodeStatus.RaftNodeStatus(RaftMq.NodeId id, RaftMq.RaftRole role, long term, RaftMq.NodeId? leaderId, RaftMq.ClusterConfiguration! configuration, long lastLogIndex, long commitIndex, long appliedIndex, System.Collections.Immutable.ImmutableSortedSet<string!>! splitBootstrapIncarnations) -> void
 RaftMq.RaftNodeStatus.Role.get -> RaftMq.RaftRole
 RaftMq.RaftNodeStatus.Term.get -> long
 RaftMq.RoleChangedEventArgs
@@ -742,3 +742,4 @@ RaftMq.MembershipChangedEventArgs.PreviousConfiguration.get -> RaftMq.ClusterCon
 RaftMq.MembershipChangedEventArgs.Term.get -> long
 static RaftMq.BootstrapMode.ExpectInitialMembers(int count) -> RaftMq.BootstrapMode!
 RaftMq.RaftNodeBuilder.WithAutoMembership(bool enabled) -> RaftMq.RaftNodeBuilder!
+RaftMq.RaftNodeStatus.SplitBootstrapIncarnations.get -> System.Collections.Immutable.ImmutableSortedSet<string!>!

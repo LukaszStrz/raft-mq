@@ -26,9 +26,10 @@ internal sealed partial class RaftNode
     internal bool IsRemoved => Volatile.Read(ref _removed) != 0;
 
     /// <summary>
-    /// Gets whether the loop must stop and wipe the storage: the node was removed, or gave up its identity.
+    /// Gets whether the loop must stop and wipe the storage: the node was removed, or gave up its
+    /// identity after a bootstrap that timed out or a split bootstrap.
     /// </summary>
-    private bool MustWipe => _machine.IsRemoved || _abandoned;
+    private bool MustWipe => _machine.IsRemoved || _abandoned || _dissolved;
 
     /// <summary>
     /// Stops the node after its removal: refuses further inputs, fails what waits, stops the
@@ -41,7 +42,7 @@ internal sealed partial class RaftNode
         {
             LogAbandoned(_logger, Id, _handshake?.Lock);
         }
-        else
+        else if (!_dissolved)
         {
             LogRemoved(_logger, Id);
         }

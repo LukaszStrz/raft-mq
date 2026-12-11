@@ -31,12 +31,19 @@ namespace RaftMq.Engine;
 /// snapshot the node received from the leader comes through <see cref="Restore"/>, in order with
 /// the entries, and replaces the state machine's state and the sessions.
 /// </para>
+/// <para>
+/// It also keeps the replicated <see cref="SplitBootstrapState"/> and decides each
+/// <see cref="LogEntryKind.Dissolve"/> entry at its log position: if no application command was
+/// applied before it, the cluster dissolves, and the applier applies nothing after it; otherwise
+/// the entry records the other incarnation. Either way it reports the decision.
+/// </para>
 /// </remarks>
 internal sealed partial class Applier : IAsyncDisposable
 {
     private readonly IStateMachine _stateMachine;
     private readonly SnapshotPolicy? _snapshots;
     private readonly Action<Exception>? _failed;
+    private readonly Action<DissolveDecision>? _dissolveApplied;
     private readonly ILogger _logger;
     private readonly Channel<object> _entries = Channel.CreateUnbounded<object>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     private readonly Dictionary<long, Proposal> _proposals = [];
@@ -46,6 +53,8 @@ internal sealed partial class Applier : IAsyncDisposable
     private readonly Task _loop;
     private ClientSessions _sessions;
     private ClusterConfiguration _configuration;
+    private SplitBootstrapState _split;
+    private bool _dissolved;
     private long _appliedIndex;
     private long _snapshotIndex;
     private long _bytesSinceSnapshot;
@@ -63,9 +72,21 @@ internal sealed partial class Applier : IAsyncDisposable
     /// Called once if the loop stops on an error, such as a snapshot from the leader that cannot be
     /// restored: the state machine no longer follows the log, so the node must stop.
     /// </param>
-    public Applier(IStateMachine stateMachine, long appliedIndex, ClientSessions sessions, ILogger logger, SnapshotPolicy? snapshots = null, Action<Exception>? failed = null)
+    /// <param name="split">The split-bootstrap state as of <paramref name="appliedIndex"/>, or <see langword="null"/> for none.</param>
+    /// <param name="dissolveApplied">Called from the applier loop with the decision of each <see cref="LogEntryKind.Dissolve"/> entry applied.</param>
+    public Applier(
+        IStateMachine stateMachine,
+        long appliedIndex,
+        ClientSessions sessions,
+        ILogger logger,
+        SnapshotPolicy? snapshots = null,
+        Action<Exception>? failed = null,
+        SplitBootstrapState? split = null,
+        Action<DissolveDecision>? dissolveApplied = null)
     {
         _failed = failed;
+        _dissolveApplied = dissolveApplied;
+        _split = split ?? SplitBootstrapState.Empty;
         _stateMachine = stateMachine;
         _sessions = sessions;
         _snapshots = snapshots;
@@ -80,6 +101,11 @@ internal sealed partial class Applier : IAsyncDisposable
     /// Gets the index of the last entry applied.
     /// </summary>
     public long AppliedIndex => Volatile.Read(ref _appliedIndex);
+
+    /// <summary>
+    /// Gets the split-bootstrap state as of the last entry applied.
+    /// </summary>
+    public SplitBootstrapState SplitState => Volatile.Read(ref _split);
 
     /// <summary>
     /// Queues a committed entry. Entries must come in index order without gaps.
@@ -196,6 +222,12 @@ internal sealed partial class Applier : IAsyncDisposable
             {
                 while (_entries.Reader.TryRead(out var item))
                 {
+                    if (_dissolved)
+                    {
+                        // The cluster dissolved: the node wipes its state, so nothing after counts.
+                        continue;
+                    }
+
                     if (item is SnapshotInstall snapshot)
                     {
                         await RestoreAsync(snapshot, ct).ConfigureAwait(false);
@@ -243,6 +275,7 @@ internal sealed partial class Applier : IAsyncDisposable
         }
 
         var admission = _sessions.Admit(entry);
+        DecideSplitBootstrap(entry);
         switch (admission.Verdict)
         {
             case AdmissionVerdict.Apply:
@@ -314,6 +347,47 @@ internal sealed partial class Applier : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Updates the split-bootstrap state for an entry about to be applied, and decides a
+    /// <see cref="LogEntryKind.Dissolve"/> entry at its position: the cluster dissolves only if no
+    /// application command was applied before it.
+    /// </summary>
+    private void DecideSplitBootstrap(LogEntry entry)
+    {
+        var split = _split;
+        if (entry.Kind == LogEntryKind.Command)
+        {
+            if (!split.CommandApplied)
+            {
+                Volatile.Write(ref _split, split with { CommandApplied = true });
+            }
+
+            return;
+        }
+
+        if (entry.Kind != LogEntryKind.Dissolve)
+        {
+            return;
+        }
+
+        if (!DissolvePayload.TryDecode(entry.Payload.Span, out var other))
+        {
+            throw new InvalidDataException($"Dissolve entry {entry.Index} does not name a valid incarnation.");
+        }
+
+        var dissolved = !split.CommandApplied;
+        if (dissolved)
+        {
+            _dissolved = true;
+        }
+        else
+        {
+            Volatile.Write(ref _split, split with { Recorded = split.Recorded.Add(other) });
+        }
+
+        _dissolveApplied?.Invoke(new DissolveDecision(entry.Index, other, dissolved));
+    }
+
     private async ValueTask RestoreAsync(SnapshotInstall snapshot, CancellationToken ct)
     {
         var index = snapshot.Metadata.LastIncludedIndex;
@@ -324,13 +398,15 @@ internal sealed partial class Applier : IAsyncDisposable
 
         var timeout = _snapshots?.SessionTimeout ?? throw new InvalidOperationException("The applier has no snapshot policy.");
         ClientSessions sessions;
+        SplitBootstrapState split;
         using (var data = SnapshotFormat.OpenRead(snapshot.Data))
         {
-            sessions = SnapshotFormat.ReadHeader(data, timeout);
+            sessions = SnapshotFormat.ReadHeader(data, timeout, out split);
             await _stateMachine.RestoreSnapshotAsync(data, ct).ConfigureAwait(false);
         }
 
         _sessions = sessions;
+        Volatile.Write(ref _split, split);
         _configuration = snapshot.Metadata.Configuration;
         _snapshotIndex = index;
         _bytesSinceSnapshot = 0;
@@ -356,7 +432,7 @@ internal sealed partial class Applier : IAsyncDisposable
 
     private async ValueTask SnapshotIfDueAsync(LogEntry entry, CancellationToken ct)
     {
-        if (_snapshots is not { } policy)
+        if (_snapshots is not { } policy || _dissolved)
         {
             return;
         }
@@ -372,7 +448,7 @@ internal sealed partial class Applier : IAsyncDisposable
         try
         {
             using var data = new MemoryStream();
-            SnapshotFormat.WriteHeader(data, _sessions);
+            SnapshotFormat.WriteHeader(data, _sessions, _split);
             await _stateMachine.CreateSnapshotAsync(data, ct).ConfigureAwait(false);
             using var stored = new MemoryStream(data.GetBuffer(), 0, (int)data.Length, writable: false);
             if (await policy.Store.SaveAsync(metadata, stored, ct).ConfigureAwait(false))
@@ -437,3 +513,14 @@ internal sealed record SnapshotPolicy(
     ClusterConfiguration Configuration,
     Func<long> DurableLogIndex,
     Action<SnapshotMetadata> Stored);
+
+/// <summary>
+/// How the applier decided a <see cref="LogEntryKind.Dissolve"/> entry.
+/// </summary>
+/// <param name="Index">The entry's index.</param>
+/// <param name="OtherIncarnation">The incarnation of the cluster the entry names.</param>
+/// <param name="Dissolved">
+/// Whether the cluster dissolves: no application command was applied before the entry. Otherwise
+/// the entry recorded <paramref name="OtherIncarnation"/> as a split bootstrap.
+/// </param>
+internal sealed record DissolveDecision(long Index, string OtherIncarnation, bool Dissolved);

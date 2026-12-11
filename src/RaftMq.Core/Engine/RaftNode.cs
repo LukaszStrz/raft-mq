@@ -94,6 +94,7 @@ internal sealed partial class RaftNode : IRaftNode
     private readonly TimeSpan _retryWindow;
     private readonly SnapshotStore _snapshots;
     private readonly int _snapshotChunkBytes;
+    private readonly TimeSpan _staleNodeTimeout;
 
     private Task _loop = Task.CompletedTask;
     private StatusBox _status;
@@ -117,7 +118,13 @@ internal sealed partial class RaftNode : IRaftNode
     private long _lastTermAndVoteWrite;
     private long _lastLogWrite;
 
-    private RaftNode(RaftNodeSettings settings, RaftStateMachine machine, PersistedConfiguration? configuration, RaftStorageState state, ClientSessions sessions)
+    private RaftNode(
+        RaftNodeSettings settings,
+        RaftStateMachine machine,
+        PersistedConfiguration? configuration,
+        RaftStorageState state,
+        ClientSessions sessions,
+        SplitBootstrapState split)
     {
         _clusterName = settings.ClusterName;
         _incarnation = configuration?.Incarnation ?? string.Empty;
@@ -150,6 +157,7 @@ internal sealed partial class RaftNode : IRaftNode
         _client = new ProposalClient(_retryWindow, settings.TimeProvider);
         _snapshots = new SnapshotStore(settings.Storage, machine.Snapshot);
         _snapshotChunkBytes = settings.Replication.SnapshotChunkBytes;
+        _staleNodeTimeout = settings.Timing.StaleNodeTimeout;
 
         // The state machine and the sessions hold the stored snapshot, if any, which the log starts after.
         _applier = new Applier(
@@ -165,7 +173,9 @@ internal sealed partial class RaftNode : IRaftNode
                 machine.CommittedConfiguration,
                 () => Volatile.Read(ref _durableLogIndex),
                 snapshot => Post(new CompactLog(snapshot))),
-            error => Enqueue(new ApplierFailed(error)));
+            error => Enqueue(new ApplierFailed(error)),
+            split,
+            decision => Enqueue(decision));
         _dispatcher = new EventDispatcher(settings.LoggerFactory.CreateLogger<EventDispatcher>());
         _writer = new StorageWriter(settings.Storage, OnWriteCompleted, _snapshots);
         _tombstones = machine.CommittedConfiguration.Tombstones;
@@ -174,6 +184,7 @@ internal sealed partial class RaftNode : IRaftNode
         _discoveryInterval = settings.Timing.DiscoveryHeartbeatInterval;
         _discoveryTimer = _time.CreateTimer(static state => ((RaftNode)state!).Enqueue(DiscoveryTick.Instance), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _startedAt = _time.GetUtcNow();
+        _ownLeaderSeen = _startedAt.UtcTicks;
         _metadata = settings.Metadata;
         if (configuration is null && settings.Bootstrap is BootstrapMode.ExpectInitialMembersMode expect)
         {
@@ -377,7 +388,8 @@ internal sealed partial class RaftNode : IRaftNode
             Configuration,
             Volatile.Read(ref _lastLogIndex),
             CommitIndex,
-            AppliedIndex);
+            AppliedIndex,
+            _applier.SplitState.Recorded);
     }
 
     /// <summary>
@@ -488,13 +500,14 @@ internal sealed partial class RaftNode : IRaftNode
         // The application's state and the client sessions start from the stored snapshot; the
         // applier applies the committed entries after it.
         var sessions = new ClientSessions(settings.Timing.ClientSessionTimeout);
+        var split = SplitBootstrapState.Empty;
         if (state.Snapshot is not null)
         {
             var stream = await storage.OpenSnapshotAsync(ct).ConfigureAwait(false)
                 ?? throw new InvalidDataException("The storage lists a snapshot but has no snapshot data.");
             await using (stream.ConfigureAwait(false))
             {
-                sessions = SnapshotFormat.ReadHeader(stream, settings.Timing.ClientSessionTimeout);
+                sessions = SnapshotFormat.ReadHeader(stream, settings.Timing.ClientSessionTimeout, out split);
                 await settings.StateMachine.RestoreSnapshotAsync(stream, ct).ConfigureAwait(false);
             }
         }
@@ -508,7 +521,7 @@ internal sealed partial class RaftNode : IRaftNode
             state,
             log,
             settings.TimeProvider.GetUtcNow());
-        return new RaftNode(settings, machine, persisted, state, sessions);
+        return new RaftNode(settings, machine, persisted, state, sessions, split);
     }
 
     private static NodeId ChooseId(RaftNodeSettings settings, RaftStorageState state)
@@ -610,6 +623,7 @@ internal sealed partial class RaftNode : IRaftNode
                 {
                     ObserveDiscovery(envelope);
                     OnNodeHeard(envelope);
+                    ObserveSplitBootstrap(envelope);
                 }
 
                 ObserveBootstrap(envelope);
@@ -631,6 +645,11 @@ internal sealed partial class RaftNode : IRaftNode
             || (envelope.Body is Removed && envelope.IsBroadcast))
         {
             return default;
+        }
+
+        if (envelope.Body is AppendEntries or InstallSnapshot)
+        {
+            NoteOwnLeader();
         }
 
         if (Interlocked.Increment(ref _queuedMessages) > InboundCapacity)
@@ -751,6 +770,13 @@ internal sealed partial class RaftNode : IRaftNode
                 break;
             case WriteCompleted { Error: { } error }:
                 throw new InvalidOperationException("A storage write failed, so the node stopped.", error);
+            case OtherClusterHeard heard:
+                Interlocked.Decrement(ref _queuedMessages);
+                await OnOtherClusterHeardAsync(heard, ct).ConfigureAwait(false);
+                break;
+            case DissolveDecision decision:
+                OnDissolveDecided(decision);
+                break;
             case ApplierFailed failed:
                 throw new InvalidOperationException("Applying committed entries failed, so the node stopped.", failed.Error);
             case WriteCompleted { Write: var write }:
@@ -767,9 +793,14 @@ internal sealed partial class RaftNode : IRaftNode
                 break;
         }
 
-        if (_machine.TransferTarget is null && (_transferWaiters.Count > 0 || _pausedProposals.Count > 0))
+        if (_machine.TransferTarget is null && _transferWaiters.Count > 0)
         {
-            await EndTransferAsync(ct).ConfigureAwait(false);
+            EndTransfer();
+        }
+
+        if (!ProposalsPaused && _pausedProposals.Count > 0 && !MustWipe)
+        {
+            await ResumeProposalsAsync(ct).ConfigureAwait(false);
         }
     }
 
@@ -790,9 +821,9 @@ internal sealed partial class RaftNode : IRaftNode
     }
 
     /// <summary>
-    /// Tells the transfer's callers how it ended and lets the proposals that waited for it go on.
+    /// Tells the transfer's callers how it ended.
     /// </summary>
-    private async ValueTask EndTransferAsync(CancellationToken ct)
+    private void EndTransfer()
     {
         var handedOver = _machine.Role != RaftRole.Leader;
         foreach (var waiter in _transferWaiters)
@@ -801,7 +832,13 @@ internal sealed partial class RaftNode : IRaftNode
         }
 
         _transferWaiters.Clear();
+    }
 
+    /// <summary>
+    /// Lets the proposals that waited for a transfer or a Dissolve decision go on.
+    /// </summary>
+    private async ValueTask ResumeProposalsAsync(CancellationToken ct)
+    {
         // One at a time, so that if the loop fails the rest are still listed and fail with it.
         while (_pausedProposals.Count > 0)
         {
@@ -827,8 +864,9 @@ internal sealed partial class RaftNode : IRaftNode
             return;
         }
 
-        // Proposals wait while leadership is handed over (dissertation §3.10).
-        if (_machine.TransferTarget is not null)
+        // Proposals wait while leadership is handed over (dissertation §3.10), and while the
+        // leader decides whether its cluster dissolves after a split bootstrap.
+        if (ProposalsPaused)
         {
             _pausedProposals.Add(request);
             return;
@@ -1173,7 +1211,7 @@ internal sealed partial class RaftNode : IRaftNode
     private Exception Stopped() => Volatile.Read(ref _disposed) != 0
         ? new ObjectDisposedException(nameof(RaftNode))
         : Volatile.Read(ref _removed) != 0
-            ? new InvalidOperationException(_abandoned ? AbandonedMessage : RemovedMessage)
+            ? new InvalidOperationException(_abandoned ? AbandonedMessage : _dissolved ? DissolvedMessage : RemovedMessage)
             : new InvalidOperationException("The node stopped after a failure.");
 
     private void ScheduleTick()

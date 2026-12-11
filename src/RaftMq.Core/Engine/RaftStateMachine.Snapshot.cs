@@ -197,6 +197,7 @@ internal sealed partial class RaftStateMachine
         {
             _log.ResetTo(index, snapshot.LastIncludedTerm);
             _configurationEntries.Clear();
+            _dissolveEntries.Clear();
         }
 
         OnLogRebased(snapshot.Configuration);
