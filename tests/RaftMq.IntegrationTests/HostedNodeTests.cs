@@ -181,6 +181,9 @@ public sealed class HostedNodeTests : IAsyncLifetime
 
             second.Node.Id.Should().Be(id);
             await HostedCluster.WaitUntilAsync(() => second.State.TryGetValue("durable", out _), "the restarted node to apply its log again");
+
+            // The node holds the directory's lock file until its host is disposed.
+            await second.DisposeAsync();
         }
         finally
         {

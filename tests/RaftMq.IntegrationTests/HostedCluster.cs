@@ -157,9 +157,17 @@ internal sealed class HostedNode(IHost host) : IAsyncDisposable
         await Host.StopAsync(TestContext.Current.CancellationToken);
     }
 
+    private bool _disposed;
+
     public async ValueTask DisposeAsync()
     {
         Stopped = true;
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         if (Host is IAsyncDisposable disposable)
         {
             await disposable.DisposeAsync();
