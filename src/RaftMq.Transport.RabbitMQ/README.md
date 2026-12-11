@@ -12,6 +12,7 @@ It depends on [RaftMq.Core](https://www.nuget.org/packages/RaftMq.Core), which h
 
 ## Links
 
+- [Documentation](https://github.com/LukaszStrz/raft-mq/blob/main/docs/README.md)
 - [Source code and issues](https://github.com/LukaszStrz/raft-mq)
 - [Specification](https://github.com/LukaszStrz/raft-mq/blob/main/spec/SPEC.md)
 - [Release notes](https://github.com/LukaszStrz/raft-mq/releases)
