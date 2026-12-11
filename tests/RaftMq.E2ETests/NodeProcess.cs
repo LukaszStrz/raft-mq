@@ -70,6 +70,9 @@ internal sealed class NodeProcess : IAsyncDisposable
         }
 
         info.Environment["Logging__LogLevel__Default"] = "Information";
+
+        // ASP.NET Core logs every request at Information, which would flood the output under load.
+        info.Environment["Logging__LogLevel__Microsoft.AspNetCore"] = "Warning";
         var process = new Process { StartInfo = info };
         var node = new NodeProcess(name, process, new Uri($"http://127.0.0.1:{port}/"));
         process.Start();
