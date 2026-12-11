@@ -78,6 +78,11 @@ public sealed class RabbitMqBroker : IAsyncLifetime
                 // Not up yet.
             }
 
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException($"RabbitMQ did not accept a connection within {timeout}.");
+            }
+
             await Task.Delay(250);
         }
     }

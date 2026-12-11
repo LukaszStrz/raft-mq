@@ -12,7 +12,8 @@ internal sealed class TestCluster : IAsyncDisposable
 
     private readonly string _rabbitMq;
     private readonly ITestOutputHelper? _log;
-    private readonly List<NodeProcess> _nodes = [];
+    // Replaced, never changed, on each start: the write load reads it from another thread.
+    private volatile NodeProcess[] _nodes = [];
     private int _started;
 
     public TestCluster(RabbitMqBroker broker, string prefix, ITestOutputHelper? log)
@@ -36,7 +37,7 @@ internal sealed class TestCluster : IAsyncDisposable
         for (var i = 0; i < count; i++)
         {
             started[i] = NodeProcess.Start($"{Name[..1]}{++_started}", Name, _rabbitMq);
-            _nodes.Add(started[i]);
+            _nodes = [.. _nodes, started[i]];
         }
 
         await Task.WhenAll(started.Select(static n => n.WaitUntilRunningAsync(TimeSpan.FromSeconds(30))));
