@@ -194,6 +194,7 @@ internal sealed partial class RaftStateMachine
             _progress.Remove(member);
             _followerContacts.Remove(member);
             _readRoundAcks.Remove(member);
+            _lastSeen.Remove(member);
         }
 
         foreach (var node in _promotions.Keys.Where(n => !Configuration.IsLearner(n)).ToList())
@@ -213,7 +214,8 @@ internal sealed partial class RaftStateMachine
 
     /// <summary>
     /// The leader heard a discovery message from <paramref name="heard"/>'s node: it answers a node
-    /// whose removal committed with <see cref="Removed"/> and, with automatic membership, adds an
+    /// whose removal committed with <see cref="Removed"/> and, with automatic membership, records
+    /// that it heard a member (for stale removal), adds an
     /// unknown node as a learner and promotes a learner once it has caught up. A node it cannot add
     /// now, because another change is not committed yet, is added on one of its next heartbeats.
     /// </summary>
@@ -226,6 +228,7 @@ internal sealed partial class RaftStateMachine
         }
 
         var current = Configuration;
+        RecordSeen(node, now);
         if (current.IsVoter(node) || current.IsTombstoned(node))
         {
             return;

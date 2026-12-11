@@ -44,6 +44,14 @@ internal sealed record RaftTimingOptions
     public TimeSpan BootstrapPeerExpiry => DiscoveryHeartbeatInterval * 5;
 
     /// <summary>
+    /// Gets how long a member may stay silent (no discovery heartbeat and no Raft answer reaching
+    /// the leader) before the leader, with automatic membership, demotes it from voter to learner,
+    /// or removes it if it is a learner. Must be longer than the longest election timeout and the
+    /// discovery heartbeat interval; the spec's default is 30 s.
+    /// </summary>
+    public TimeSpan StaleNodeTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// Gets how long a client session may stay idle, in cluster time (the leaders' entry stamps),
     /// before every node expires it.
     /// </summary>
@@ -60,7 +68,8 @@ internal sealed record RaftTimingOptions
 
     /// <summary>
     /// Throws if the timing cannot work: a non-positive value, an empty-or-inverted election range,
-    /// a heartbeat interval not shorter than the shortest election timeout, a non-positive client
+    /// a heartbeat interval not shorter than the shortest election timeout, a stale node timeout not
+    /// longer than the longest election timeout and the discovery heartbeat interval, a non-positive client
     /// session timeout, or a proposal retry window that is not positive and shorter than the
     /// client session timeout.
     /// </summary>
@@ -73,6 +82,8 @@ internal sealed record RaftTimingOptions
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(HeartbeatInterval, ElectionTimeoutMin, nameof(HeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DiscoveryHeartbeatInterval, TimeSpan.Zero, nameof(DiscoveryHeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(BootstrapTimeout, TimeSpan.Zero, nameof(BootstrapTimeout));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(StaleNodeTimeout, ElectionTimeoutMax, nameof(StaleNodeTimeout));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(StaleNodeTimeout, DiscoveryHeartbeatInterval, nameof(StaleNodeTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ClientSessionTimeout, TimeSpan.Zero, nameof(ClientSessionTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ProposalRetryWindow, TimeSpan.Zero, nameof(ProposalRetryWindow));
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(ProposalRetryWindow, ClientSessionTimeout, nameof(ProposalRetryWindow));

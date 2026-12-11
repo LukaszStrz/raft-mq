@@ -236,6 +236,7 @@ internal sealed partial class RaftStateMachine
             }
 
             CheckPromotions(now);
+            CheckStaleMembers(now);
             return;
         }
 
@@ -450,6 +451,7 @@ internal sealed partial class RaftStateMachine
         Role = RaftRole.Leader;
         Leader = Self;
         ResetFollowerContacts(now);
+        ResetLastSeen();
         _votesGranted.Clear();
         StartReplication(now);
 
@@ -481,6 +483,7 @@ internal sealed partial class RaftStateMachine
         Leader = leader;
         EndTransfer();
         _promotions.Clear();
+        ResetLastSeen();
         _votesGranted.Clear();
         _preVotesGranted.Clear();
         _progress.Clear();

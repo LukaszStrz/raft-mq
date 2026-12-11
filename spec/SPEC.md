@@ -439,8 +439,16 @@ removed ─► wipe storage, stop ─► host starts a new node with a new NodeI
    heartbeat or any Raft response). A voter silent for `StaleNodeTimeout` (default 30 s, must be
    ≫ election timeout) is demoted to learner; a learner silent for the same timeout is removed.
    Demoting first means a node that comes back quickly re-promotes without a snapshot.
+   A demoted node's clock starts again at its demotion, so it gets a full `StaleNodeTimeout` as a
+   learner before it is removed, and the leader promotes it again as in step 3 once it answers
+   and has caught up.
    A new leader has no last-seen history, so it starts every member's last-seen time at its own
    election time: every member gets a full `StaleNodeTimeout` after a leader change.
+   The leader demotes or removes one node at a time (lowest NodeId first, stale voters before
+   stale learners), each as an ordinary configuration change. Stale removal is part of automatic
+   membership: in manual mode (below) the leader never demotes or removes anyone on its own.
+   `StaleNodeTimeout` must be longer than the longest election timeout and the discovery
+   heartbeat interval.
 
 Rules that keep this safe:
 
@@ -461,9 +469,14 @@ Rules that keep this safe:
   elect a leader (its longer log refuses them its vote). Votes are always counted among the voters
   of the candidate's configuration in effect, so this does not weaken safety.
 - **Minimum size floor.** Neither demotion nor removal ever takes the voter count below `MinVoters`
-  (default 3, or the initial size if smaller). Below the floor, stale nodes stay as voters and the
-  cluster reports `Degraded`. This prevents a slow broker outage from shrinking the cluster to a
-  single node that then believes it alone is the majority.
+  (default 3, or the initial size if smaller). The initial size is the size of the set the node's
+  bootstrap mode forms (`n` for `ExpectInitialMembers(n)`, 1 for `Single`); each node applies the
+  floor it computes when it leads. Below the floor, stale nodes stay as voters and the leader
+  reports `Degraded` (`RaftNodeStatus.IsDegraded`, which the health check maps to Degraded).
+  This prevents a slow broker outage from shrinking the cluster to a single node that then
+  believes it alone is the majority. The simulation suite runs slow outages, cutting nodes off
+  the broker one at a time, and checks that no node's configuration has fewer voters than the
+  floor.
 - **Removal needs a quorum of the current configuration**, like any entry. A leader cut off with a
   minority cannot remove anyone; CheckQuorum makes it step down.
 - **Removed NodeIds never return.** The replicated configuration keeps a set of **tombstoned**

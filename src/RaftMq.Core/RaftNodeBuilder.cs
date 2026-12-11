@@ -243,17 +243,22 @@ public sealed class RaftNodeBuilder
         }
 
         _started = true;
+        var bootstrap = _bootstrap ?? BootstrapMode.ExpectInitialMembers(3);
         var settings = new RaftNodeSettings(
             _clusterName,
             _nodeId,
-            _bootstrap ?? BootstrapMode.ExpectInitialMembers(3),
+            bootstrap,
             _staticConfiguration,
             _transport,
             _storage ?? new InMemoryStorage(),
             _timeProvider,
             _loggerFactory,
             _timing,
-            _replication with { AutoMembership = _autoMembership },
+            _replication with
+            {
+                AutoMembership = _autoMembership,
+                MinVoters = Math.Min(_replication.MinVoters, InitialSize(bootstrap)),
+            },
             _random ?? new Random(),
             JsonMessageSerializer.Default,
             _stateMachine,
@@ -261,6 +266,14 @@ public sealed class RaftNodeBuilder
             _forwardProposals);
         return await RaftNode.StartAsync(settings, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Gets how many voters the cluster starts with: the spec's <c>MinVoters</c> floor is capped to
+    /// it, so a cluster started smaller than the floor may shrink back to its initial size.
+    /// </summary>
+    private int InitialSize(BootstrapMode bootstrap) => _staticConfiguration is { } configuration
+        ? Math.Max(configuration.Voters.Count, 1)
+        : bootstrap is BootstrapMode.ExpectInitialMembersMode expect ? expect.Count : 1;
 
     /// <summary>
     /// Test hook: forms the cluster from a fixed configuration instead of a bootstrap mode, to run

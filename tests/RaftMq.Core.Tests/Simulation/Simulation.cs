@@ -36,6 +36,8 @@ internal sealed class Simulation : IDisposable
     private readonly Queue<string> _trace = new();
     private readonly TimeSpan _maxDiskLatency;
     private DateTimeOffset? _healAt;
+    private DateTimeOffset _nextOutage;
+    private readonly List<NodeId> _cutOff = [];
     private int _crashes;
     private int _partitions;
     private int _transfers;
@@ -96,7 +98,8 @@ internal sealed class Simulation : IDisposable
         }
 
         ChangeFaults();
-        var chaosEnd = Now + Options.ChaosDuration;
+        var chaosEnd = Now + (Options.SlowOutage ? Options.OutageInterval * (Nodes.Count + 1) : Options.ChaosDuration);
+        _nextOutage = Now + Options.OutageInterval;
         while (Now < chaosEnd)
         {
             StepAll();
@@ -234,12 +237,17 @@ internal sealed class Simulation : IDisposable
             }
         }
 
-        if (_random.NextDouble() < 1.0 / 150 && Nodes.FirstOrDefault(n => n.IsUp && n.Machine is { Role: RaftRole.Leader }) is { } changer)
+        if (Options.SlowOutage)
+        {
+            CutOffNextNode();
+        }
+        else if (_random.NextDouble() < 1.0 / 150 && Nodes.FirstOrDefault(n => n.IsUp && n.Machine is { Role: RaftRole.Leader }) is { } changer)
         {
             ChangeMembership(changer);
         }
 
-        if (_healAt is null && _random.NextDouble() < 1.0 / 400)
+        // In a slow outage the outage owns the links: random partitions would heal them.
+        if (!Options.SlowOutage && _healAt is null && _random.NextDouble() < 1.0 / 400)
         {
             var side = Nodes.Where(_ => _random.NextDouble() < 0.5).Select(n => n.Id).ToList();
             if (side.Count > 0 && side.Count < Nodes.Count)
@@ -322,6 +330,35 @@ internal sealed class Simulation : IDisposable
         }
     }
 
+    /// <summary>
+    /// In a slow broker outage, cuts one more node off from every other node once the interval has
+    /// passed, until every node is cut off.
+    /// </summary>
+    private void CutOffNextNode()
+    {
+        if (Now < _nextOutage)
+        {
+            return;
+        }
+
+        _nextOutage = Now + Options.OutageInterval;
+        var connected = Nodes.Where(n => !_cutOff.Contains(n.Id)).ToList();
+        if (connected.Count == 0)
+        {
+            return;
+        }
+
+        var node = connected[_random.Next(connected.Count)];
+        _cutOff.Add(node.Id);
+        foreach (var other in Nodes.Where(n => n != node))
+        {
+            Hub.BlockLink(node.Id, other.Id);
+            Hub.BlockLink(other.Id, node.Id);
+        }
+
+        Trace($"outage: {node.Id} loses the broker ({_cutOff.Count} of {Nodes.Count} cut off)");
+    }
+
     private void AddClient()
     {
         var id = new Guid(_random.NextInt64().ToString("x16", CultureInfo.InvariantCulture) + _random.NextInt64().ToString("x16", CultureInfo.InvariantCulture));
@@ -355,6 +392,7 @@ internal sealed class Simulation : IDisposable
         Trace("recovery: network healed, every node up");
         Hub.HealPartitions();
         _healAt = null;
+        _cutOff.Clear();
         Hub.Faults = new FaultPolicy { MinDelay = TimeSpan.FromMilliseconds(1), MaxDelay = TimeSpan.FromMilliseconds(10) };
         foreach (var node in Nodes.Where(n => !n.IsUp))
         {

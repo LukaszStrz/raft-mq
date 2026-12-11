@@ -19,6 +19,7 @@ internal sealed partial class RaftStateMachine
         if (Role == RaftRole.Leader && term == CurrentTerm && follower != Self && Configuration.IsMember(follower))
         {
             _followerContacts[follower] = now;
+            RecordSeen(follower, now);
         }
     }
 
