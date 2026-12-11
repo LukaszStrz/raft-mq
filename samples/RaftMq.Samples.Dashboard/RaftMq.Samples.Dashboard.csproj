@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>RaftMq.Samples.Dashboard</RootNamespace>
+    <!-- A sample, not a package: internal types need no XML docs. -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/RaftMq.Core/RaftMq.Core.csproj" />
+    <!-- The dashboard starts the node as `dotnet RaftMq.Samples.Node.dll`, from its own output folder. -->
+    <ProjectReference Include="../RaftMq.Samples.Node/RaftMq.Samples.Node.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RaftMq.Samples.Dashboard.Tests" />
+  </ItemGroup>
+
+</Project>

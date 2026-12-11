@@ -35,6 +35,13 @@ internal static partial class NodeApp
         builder.Services.AddSingleton(networkSwitch);
         builder.Services.AddSingleton(settings);
         builder.Services.AddSingleton(new ControlEndpoint(controlUrl));
+        if (settings.ParentProcessId is { } parentProcessId)
+        {
+            builder.Services.AddHostedService(provider => new ParentProcessWatcher(
+                parentProcessId,
+                provider.GetRequiredService<IHostApplicationLifetime>(),
+                provider.GetRequiredService<ILogger<ParentProcessWatcher>>()));
+        }
 
         var raft = builder.Services
             .AddRaftMq(options =>

@@ -9,6 +9,31 @@ docker compose -f samples/docker-compose.yml up -d
 This starts `rabbitmq:4-management`: AMQP on `localhost:5672` and the management UI on
 <http://localhost:15672> (user and password `guest`).
 
+## Dashboard
+
+`RaftMq.Samples.Dashboard` is a Blazor web app that starts and stops sample nodes for you, each as a
+child process. With RabbitMQ running:
+
+```sh
+dotnet run --project samples/RaftMq.Samples.Dashboard
+```
+
+and open <http://localhost:5100>. **Start cluster** spawns the three nodes that form a cluster,
+**Spawn node** adds one more, which joins the running cluster. Each node has buttons for a graceful
+**Stop** (it leaves the cluster, then exits), **Kill** (a hard crash) and **Pause network** /
+**Resume network** (the node's chaos switch). Each row also keeps the node's last 200 output lines.
+
+Nodes never outlive the dashboard: it kills them when it stops, and each node watches the dashboard's
+process (`--parent-pid`) and stops on its own if the dashboard crashes.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--cluster <name>` | `demo` | Cluster name passed to every node. |
+| `--rabbitmq <uri>` | the node's default | Broker connection string passed to every node. |
+| `--node-assembly <path>` | `RaftMq.Samples.Node.dll` next to the dashboard | The node to start, as `dotnet <path> ...`. |
+| `--stop-timeout <seconds>` | `30` | How long a graceful stop waits for a node to exit after it has left before killing it. |
+| `--urls <url>` | `http://localhost:5100` with `dotnet run` | Where the dashboard listens. |
+
 ## Sample node
 
 `RaftMq.Samples.Node` runs one Raft node with `KeyValueStateMachine` over RabbitMQ, and a small HTTP
@@ -34,6 +59,7 @@ A fourth or fifth node started the same way later joins the running cluster and 
 | `--node-id <id>` | new id | The node's id (32 hex characters). |
 | `--storage <dir>` | none (in memory) | File storage in `<dir>`. The node keeps its id in `<dir>/node-id`, so it restarts as the same member. |
 | `--leave-on-shutdown <bool>` | `true` in memory, `false` with `--storage` | Whether Ctrl+C or SIGTERM leaves the cluster before the node stops. A node with file storage stays a member by default, so it can restart with its state. |
+| `--parent-pid <pid>` | none | Stop the node when that process exits. The dashboard passes its own id, so no node outlives it. |
 
 ### Control endpoint
 
