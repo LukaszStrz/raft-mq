@@ -1,0 +1,40 @@
+name: Weekly simulation
+
+# Runs the slow broker outage simulation over fresh random seeds once a week, but only when main
+# has changed since the last finished run of this workflow. A manual run always runs. It takes
+# about half an hour.
+
+on:
+  schedule:
+    - cron: '30 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Number of random seeds
+        required: false
+        default: '10000'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-simulation
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: Check for changes
+    permissions:
+      actions: read
+    uses: ./.github/workflows/simulation-changes.yml
+
+  outage:
+    name: Slow broker outage
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    uses: ./.github/workflows/simulation-seeds.yml
+    with:
+      classes: '*.OutageSimulationTests'
+      seeds: ${{ inputs.seeds || '10000' }}
+      artifact: simulation-results-outage
+      timeout-minutes: 60
