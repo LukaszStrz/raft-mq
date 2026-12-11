@@ -1,4 +1,7 @@
+using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
+using RaftMq.Samples.Dashboard.Monitoring;
 
 namespace RaftMq.Samples.Dashboard.Processes;
 
@@ -10,9 +13,42 @@ internal sealed class HttpNodeControlClient(HttpClient http) : INodeControlClien
     public Task SetNetworkPausedAsync(Uri controlUrl, bool paused, CancellationToken ct) =>
         PostAsync(controlUrl, paused ? "network/pause" : "network/resume", ct);
 
+    public async Task<NodeStatusReport> GetStatusAsync(Uri controlUrl, CancellationToken ct)
+    {
+        using var response = await http.GetAsync(new Uri(controlUrl, "status"), ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync(MonitorJsonContext.Default.NodeStatusReport, ct).ConfigureAwait(false)
+            ?? throw new HttpRequestException("The node answered an empty status.");
+    }
+
+    public async Task<IReadOnlyDictionary<string, string>> GetItemsAsync(Uri controlUrl, CancellationToken ct)
+    {
+        using var response = await http.GetAsync(new Uri(controlUrl, "kv"), ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync(MonitorJsonContext.Default.DictionaryStringString, ct).ConfigureAwait(false)
+            ?? [];
+    }
+
+    public async Task<string?> WriteAsync(Uri controlUrl, string key, string? value, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        var url = new Uri(controlUrl, "kv/" + Uri.EscapeDataString(key));
+        using var response = value is null
+            ? await http.DeleteAsync(url, ct).ConfigureAwait(false)
+            : await http.PutAsync(url, new StringContent(value, Encoding.UTF8, "text/plain"), ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
+        var report = await response.Content.ReadFromJsonAsync(MonitorJsonContext.Default.WriteReport, ct).ConfigureAwait(false);
+        return report?.Previous;
+    }
+
     private async Task PostAsync(Uri controlUrl, string path, CancellationToken ct)
     {
         using var response = await http.PostAsync(new Uri(controlUrl, path), content: null, ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
+    }
+
+    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    {
         if (!response.IsSuccessStatusCode)
         {
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);

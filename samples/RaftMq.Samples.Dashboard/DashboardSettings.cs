@@ -1,4 +1,5 @@
 using System.Globalization;
+using RaftMq.Transport.RabbitMQ;
 
 namespace RaftMq.Samples.Dashboard;
 
@@ -22,6 +23,15 @@ internal sealed record DashboardSettings
     /// <summary>How long a graceful stop waits for a node to exit after it has left, before killing it.</summary>
     public required TimeSpan StopTimeout { get; init; }
 
+    /// <summary>How often the monitor polls every node's status; it also polls at once when a node process changes.</summary>
+    public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>The RabbitMQ management UI the dashboard links to, or <see langword="null"/> for no link.</summary>
+    public Uri? RabbitMqManagement { get; init; }
+
+    /// <summary>The broker the dashboard's passive observer connects to: the one the nodes use.</summary>
+    public string ObserverConnectionString => RabbitMq ?? RabbitMqTransportOptions.DefaultConnectionString;
+
     public static DashboardSettings From(IConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
@@ -35,6 +45,19 @@ internal sealed record DashboardSettings
             StopTimeout = configuration["stop-timeout"] is { Length: > 0 } seconds
                 ? TimeSpan.FromSeconds(double.Parse(seconds, NumberStyles.Float, CultureInfo.InvariantCulture))
                 : TimeSpan.FromSeconds(30),
+            PollInterval = configuration["poll-interval"] is { Length: > 0 } poll
+                ? TimeSpan.FromSeconds(double.Parse(poll, NumberStyles.Float, CultureInfo.InvariantCulture))
+                : TimeSpan.FromSeconds(1),
+            RabbitMqManagement = configuration["rabbitmq-management"] is { Length: > 0 } management
+                ? new Uri(management, UriKind.Absolute)
+                : DefaultManagement(configuration["rabbitmq"]),
         };
     }
+
+    /// <summary>The management UI next to the broker: the same host, port 15672 (the management plugin's default).</summary>
+    internal static Uri? DefaultManagement(string? rabbitMq) =>
+        Uri.TryCreate(rabbitMq is { Length: > 0 } ? rabbitMq : RabbitMqTransportOptions.DefaultConnectionString, UriKind.Absolute, out var broker)
+            && broker.Host.Length > 0
+            ? new UriBuilder(Uri.UriSchemeHttp, broker.Host, 15672).Uri
+            : null;
 }

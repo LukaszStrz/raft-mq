@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using RaftMq.Samples.Dashboard.Monitoring;
 using RaftMq.Samples.Dashboard.Processes;
 
 namespace RaftMq.Samples.Dashboard.Tests;
@@ -74,6 +76,28 @@ internal sealed class FakeControlClient : INodeControlClient
 
     public Task SetNetworkPausedAsync(Uri controlUrl, bool paused, CancellationToken ct) =>
         RecordAsync(controlUrl, paused ? "pause" : "resume");
+
+    /// <summary>The status each control URL answers; a URL that has none fails as unreachable.</summary>
+    public ConcurrentDictionary<Uri, NodeStatusReport> Statuses { get; } = new();
+
+    public ConcurrentDictionary<Uri, Dictionary<string, string>> Items { get; } = new();
+
+    /// <summary>Control URLs whose status call throws this instead, as a malformed answer would.</summary>
+    public ConcurrentDictionary<Uri, Exception> StatusFailures { get; } = new();
+
+    public Task<NodeStatusReport> GetStatusAsync(Uri controlUrl, CancellationToken ct) =>
+        StatusFailures.TryGetValue(controlUrl, out var failure) ? Task.FromException<NodeStatusReport>(failure)
+        : Statuses.TryGetValue(controlUrl, out var status) ? Task.FromResult(status)
+        : Task.FromException<NodeStatusReport>(new HttpRequestException("Connection refused"));
+
+    public Task<IReadOnlyDictionary<string, string>> GetItemsAsync(Uri controlUrl, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyDictionary<string, string>>(Items.GetValueOrDefault(controlUrl) ?? []);
+
+    public async Task<string?> WriteAsync(Uri controlUrl, string key, string? value, CancellationToken ct)
+    {
+        await RecordAsync(controlUrl, value is null ? $"delete {key}" : $"set {key}={value}");
+        return null;
+    }
 
     private async Task RecordAsync(Uri controlUrl, string action)
     {
