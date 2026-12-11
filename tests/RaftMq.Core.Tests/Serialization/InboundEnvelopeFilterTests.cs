@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using RaftMq.Messages;
 using RaftMq.Serialization;
 
@@ -12,11 +13,12 @@ public sealed class InboundEnvelopeFilterTests
     private static readonly NodeId Third = NodeId.New();
 
     private readonly ListLogger logger = new();
+    private readonly FakeTimeProvider time = new();
     private readonly InboundEnvelopeFilter filter;
 
     public InboundEnvelopeFilterTests()
     {
-        filter = new InboundEnvelopeFilter("orders", ProtocolVersion.Current, JsonMessageSerializer.Default, logger);
+        filter = new InboundEnvelopeFilter("orders", ProtocolVersion.Current, JsonMessageSerializer.Default, logger, time);
     }
 
     [Fact]
@@ -114,10 +116,42 @@ public sealed class InboundEnvelopeFilterTests
         filter.TryAccept(Payload(Other, version: version), out _);
         logger.Entries[^1].Level.Should().Be(LogLevel.Debug);
 
+        // Past the global warning limit's window, so that only the per-sender memory decides.
+        time.Advance(TimeSpan.FromMinutes(1));
         filter.TryAccept(Payload(NodeId.New(), version: version), out _);
         filter.TryAccept(Payload(Other, version: version), out _);
 
         logger.Entries[^1].Level.Should().Be(LogLevel.Warning);
+    }
+
+    [Fact]
+    public void Writes_at_most_a_few_warnings_a_minute_across_all_senders()
+    {
+        var version = new ProtocolVersion(9, 9);
+        for (var i = 0; i < InboundEnvelopeFilter.MaxWarningsPerMinute + 5; i++)
+        {
+            filter.TryAccept(Payload(NodeId.New(), version: version), out _);
+        }
+
+        logger.Entries.Count(e => e.Level == LogLevel.Warning).Should().Be(InboundEnvelopeFilter.MaxWarningsPerMinute);
+        logger.Entries.Skip(InboundEnvelopeFilter.MaxWarningsPerMinute).Should().AllSatisfy(e => e.Level.Should().Be(LogLevel.Debug));
+
+        time.Advance(TimeSpan.FromMinutes(1));
+        filter.TryAccept(Payload(NodeId.New(), version: version), out _);
+
+        logger.Entries[^1].Level.Should().Be(LogLevel.Warning, "a new minute allows warnings again");
+    }
+
+    [Fact]
+    public void Says_why_it_dropped_a_message()
+    {
+        filter.TryAccept(Payload(Other, version: new ProtocolVersion(9, 9)), out _, out var version).Should().BeFalse();
+        filter.TryAccept(Payload(Other, cluster: "billing"), out _, out var cluster).Should().BeFalse();
+        filter.TryAccept("garbage"u8.ToArray(), out _, out var unreadable).Should().BeFalse();
+
+        version.Should().Be(InboundEnvelopeFilter.DropReason.VersionMismatch);
+        cluster.Should().Be(InboundEnvelopeFilter.DropReason.ForeignCluster);
+        unreadable.Should().Be(InboundEnvelopeFilter.DropReason.Malformed);
     }
 
     [Fact]

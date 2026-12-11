@@ -73,14 +73,16 @@ internal sealed class HostedCluster : IAsyncDisposable
     /// Starts <paramref name="count"/> nodes at once with <see cref="BootstrapMode.ExpectInitialMembers"/>
     /// and waits until one of them leads all of them as voters.
     /// </summary>
-    public async Task<IReadOnlyList<HostedNode>> StartClusterAsync(int count, Action<RaftMqOptions>? configure = null)
+    public async Task<IReadOnlyList<HostedNode>> StartClusterAsync(int count, Action<RaftMqOptions>? configure = null, Action<IRaftMqBuilder>? build = null)
     {
         var nodes = Enumerable.Range(0, count)
-            .Select(_ => Create(options =>
-            {
-                options.Bootstrap = BootstrapMode.ExpectInitialMembers(count);
-                configure?.Invoke(options);
-            }))
+            .Select(_ => Create(
+                options =>
+                {
+                    options.Bootstrap = BootstrapMode.ExpectInitialMembers(count);
+                    configure?.Invoke(options);
+                },
+                build))
             .ToList();
         await Task.WhenAll(nodes.Select(node => node.Host.StartAsync(TestContext.Current.CancellationToken)));
         await WaitUntilAsync(() => Leader(nodes) is { } leader && leader.Node.Configuration.Voters.Count == count, "the bootstrap set to elect a leader");

@@ -90,10 +90,8 @@ internal sealed partial class RaftNode
             return;
         }
 
-        if (Interlocked.Increment(ref _queuedMessages) > InboundCapacity)
+        if (!TryReserveInbound(envelope.Type))
         {
-            Interlocked.Decrement(ref _queuedMessages);
-            Interlocked.Increment(ref _droppedMessages);
             return;
         }
 

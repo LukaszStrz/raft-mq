@@ -1,5 +1,7 @@
-using System.Threading.Channels;
 using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using RaftMq.Discovery;
 using RaftMq.Messages;
@@ -27,7 +29,8 @@ internal sealed record RaftNodeSettings(
     IMessageSerializer Serializer,
     IStateMachine StateMachine,
     ImmutableDictionary<string, string> Metadata,
-    bool ForwardProposals = true);
+    bool ForwardProposals = true,
+    IMeterFactory? MeterFactory = null);
 
 /// <summary>
 /// The node runtime around <see cref="RaftStateMachine"/>: one actor loop that steps the state
@@ -95,6 +98,8 @@ internal sealed partial class RaftNode : IRaftNode
     private readonly SnapshotStore _snapshots;
     private readonly int _snapshotChunkBytes;
     private readonly TimeSpan _staleNodeTimeout;
+    private readonly RaftMetrics _metrics;
+    private readonly List<(long Index, Activity Activity)> _tracedProposals = [];
 
     private Task _loop = Task.CompletedTask;
     private StatusBox _status;
@@ -141,7 +146,14 @@ internal sealed partial class RaftNode : IRaftNode
             settings.ClusterName,
             ProtocolVersion.Current,
             settings.Serializer,
-            settings.LoggerFactory.CreateLogger<InboundEnvelopeFilter>());
+            settings.LoggerFactory.CreateLogger<InboundEnvelopeFilter>(),
+            settings.TimeProvider);
+        _metrics = settings.MeterFactory is { } meterFactory ? RaftMetrics.For(meterFactory) : RaftMetrics.Shared;
+        MetricTags =
+        [
+            new KeyValuePair<string, object?>("raftmq.cluster", settings.ClusterName),
+            new KeyValuePair<string, object?>("raftmq.node", machine.Self.ToString()),
+        ];
         _status = new StatusBox(machine.Status);
         _configuration = machine.Configuration;
         _commitIndex = machine.CommitIndex;
@@ -228,6 +240,16 @@ internal sealed partial class RaftNode : IRaftNode
     internal long AppliedIndex => _applier.AppliedIndex;
 
     /// <summary>
+    /// Gets the index of the last entry in the node's log, durable or not.
+    /// </summary>
+    internal long LastLogIndex => Volatile.Read(ref _lastLogIndex);
+
+    /// <summary>
+    /// Gets the tags every metric of this node carries: its cluster and id.
+    /// </summary>
+    internal KeyValuePair<string, object?>[] MetricTags { get; }
+
+    /// <summary>
     /// Gets the index of the last entry the node's snapshot covers, which its log starts after.
     /// </summary>
     internal long LogBaseIndex => Volatile.Read(ref _logBaseIndex);
@@ -265,6 +287,7 @@ internal sealed partial class RaftNode : IRaftNode
         try
         {
             node = await CreateAsync(settings, cancellationToken).ConfigureAwait(false);
+            node._metrics.Track(node);
             var context = new TransportContext(settings.ClusterName, node.Id, node.OnMessageAsync);
             await settings.Transport.StartAsync(context, cancellationToken).ConfigureAwait(false);
             node._loop = Task.Run(node.RunAsync, CancellationToken.None);
@@ -346,15 +369,36 @@ internal sealed partial class RaftNode : IRaftNode
     /// </summary>
     private Task<ReadOnlyMemory<byte>> ProposeAsync(ReadOnlyMemory<byte> command, ProposalHeader header, CancellationToken cancellationToken)
     {
+        var started = _time.GetTimestamp();
+        var activity = StartProposalActivity(RaftTelemetry.ProposeActivity, ActivityKind.Internal, header.Id, command.Length, root: false);
         var completion = new TaskCompletionSource<ReadOnlyMemory<byte>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!Enqueue(new ProposeRequest(command.ToArray(), completion, header)))
+        if (!Enqueue(new ProposeRequest(command.ToArray(), completion, header, activity)))
         {
             // Never proposed, so this attempt's outcome is known.
             _client.End(header.Id.Sequence, outcomeKnown: true);
-            return Task.FromException<ReadOnlyMemory<byte>>(Stopped());
+            var stopped = Stopped();
+            RaftTelemetry.Stop(activity, RaftTelemetry.Outcome(stopped), stopped);
+            return Task.FromException<ReadOnlyMemory<byte>>(stopped);
         }
 
-        return OutcomeAsync(completion.Task, header.Id, cancellationToken);
+        return OutcomeAsync(completion.Task, header.Id, started, activity, cancellationToken);
+    }
+
+    /// <summary>
+    /// Starts the activity that traces a proposal, if anyone listens.
+    /// </summary>
+    private Activity? StartProposalActivity(string name, ActivityKind kind, ProposalId id, int commandLength, bool root)
+    {
+        var activity = RaftTelemetry.StartDetached(name, kind, root);
+        if (activity is { IsAllDataRequested: true })
+        {
+            activity.SetTag("raftmq.cluster", _clusterName);
+            activity.SetTag("raftmq.node", Id.ToString());
+            activity.SetTag("raftmq.proposal.id", id.ToString());
+            activity.SetTag("raftmq.command.size", commandLength);
+        }
+
+        return activity;
     }
 
     /// <inheritdoc/>
@@ -463,6 +507,7 @@ internal sealed partial class RaftNode : IRaftNode
         await _writer.DisposeAsync().ConfigureAwait(false);
         await DisposeQuietlyAsync(_storage).ConfigureAwait(false);
         _snapshots.Dispose();
+        _metrics.Untrack(this);
         _stopping.Dispose();
     }
 
@@ -572,9 +617,15 @@ internal sealed partial class RaftNode : IRaftNode
     /// stopped waiting for counts as unknown even if it applies later, since the caller never saw
     /// its result.
     /// </summary>
-    private async Task<ReadOnlyMemory<byte>> OutcomeAsync(Task<ReadOnlyMemory<byte>> result, ProposalId id, CancellationToken cancellationToken)
+    private async Task<ReadOnlyMemory<byte>> OutcomeAsync(
+        Task<ReadOnlyMemory<byte>> result,
+        ProposalId id,
+        long started,
+        Activity? activity,
+        CancellationToken cancellationToken)
     {
         var known = true;
+        Exception? error = null;
         try
         {
             return await result.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -582,21 +633,37 @@ internal sealed partial class RaftNode : IRaftNode
         catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested && !result.IsCompleted)
         {
             known = false;
-            throw new ProposalOutcomeUnknownException(id, ex);
+            error = new ProposalOutcomeUnknownException(id, ex);
+            throw error;
         }
         catch (ProposalOutcomeUnknownException ex)
         {
             known = false;
-            if (ex.ProposalId == id)
+            error = ex.ProposalId == id ? ex : new ProposalOutcomeUnknownException(id, ex);
+            if (ReferenceEquals(error, ex))
             {
                 throw;
             }
 
-            throw new ProposalOutcomeUnknownException(id, ex);
+            throw error;
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+            throw;
         }
         finally
         {
             _client.End(id.Sequence, known);
+            var outcome = RaftTelemetry.Outcome(error);
+            if (_metrics.ProposalDuration.Enabled)
+            {
+                _metrics.ProposalDuration.Record(
+                    _time.GetElapsedTime(started).TotalSeconds,
+                    new TagList { MetricTags[0], MetricTags[1], { "raftmq.proposal.outcome", outcome } });
+            }
+
+            RaftTelemetry.Stop(activity, outcome, error);
         }
     }
 
@@ -614,12 +681,23 @@ internal sealed partial class RaftNode : IRaftNode
 
     private ValueTask OnMessageAsync(InboundMessage message)
     {
-        if (!_filter.TryAccept(message.Payload, out var envelope)
-            || envelope.From == Id
-            || (envelope.To is { } to && to != Id))
+        if (!_filter.TryAccept(message.Payload, out var envelope, out var rejected))
+        {
+            CountDropped(null, rejected switch
+            {
+                InboundEnvelopeFilter.DropReason.VersionMismatch => "version_mismatch",
+                InboundEnvelopeFilter.DropReason.ForeignCluster => "foreign_cluster",
+                _ => "malformed",
+            });
+            return default;
+        }
+
+        if (envelope.From == Id || (envelope.To is { } to && to != Id))
         {
             return default;
         }
+
+        CountReceived(envelope);
 
         if (envelope.Body is Leave)
         {
@@ -652,6 +730,7 @@ internal sealed partial class RaftNode : IRaftNode
         var incarnation = Volatile.Read(ref _incarnation);
         if (incarnation.Length == 0 || envelope.Incarnation != incarnation)
         {
+            CountDropped(envelope.Type, incarnation.Length == 0 ? "discovering" : "other_incarnation");
             return default;
         }
 
@@ -668,10 +747,8 @@ internal sealed partial class RaftNode : IRaftNode
             NoteOwnLeader();
         }
 
-        if (Interlocked.Increment(ref _queuedMessages) > InboundCapacity)
+        if (!TryReserveInbound(envelope.Type))
         {
-            Interlocked.Decrement(ref _queuedMessages);
-            Interlocked.Increment(ref _droppedMessages);
             return default;
         }
 
@@ -682,6 +759,62 @@ internal sealed partial class RaftNode : IRaftNode
 
         return default;
     }
+
+    /// <summary>
+    /// Reserves a place for a received message in the loop's queue, or drops it if
+    /// <see cref="InboundCapacity"/> messages already wait.
+    /// </summary>
+    private bool TryReserveInbound(MessageType type)
+    {
+        if (Interlocked.Increment(ref _queuedMessages) > InboundCapacity)
+        {
+            Interlocked.Decrement(ref _queuedMessages);
+            Interlocked.Increment(ref _droppedMessages);
+            CountDropped(type, "queue_full");
+            return false;
+        }
+
+        return true;
+    }
+
+    private void CountReceived(Envelope envelope)
+    {
+        if (_metrics.MessagesReceived.Enabled)
+        {
+            _metrics.MessagesReceived.Add(1, MessageTags(envelope.Type));
+        }
+
+        LogMessageReceived(_logger, Id, envelope.Type, envelope.From, envelope.Term);
+    }
+
+    private void CountSent(Envelope envelope)
+    {
+        if (_metrics.MessagesSent.Enabled)
+        {
+            _metrics.MessagesSent.Add(1, MessageTags(envelope.Type));
+        }
+
+        LogMessageSent(_logger, Id, envelope.Type, envelope.To, envelope.Term);
+    }
+
+    private void CountDropped(MessageType? type, string reason)
+    {
+        if (!_metrics.MessagesDropped.Enabled)
+        {
+            return;
+        }
+
+        var tags = new TagList { MetricTags[0], MetricTags[1], { "raftmq.drop.reason", reason } };
+        if (type is { } known)
+        {
+            tags.Add("raftmq.message.type", RaftMetrics.TypeName(known));
+        }
+
+        _metrics.MessagesDropped.Add(1, tags);
+    }
+
+    private TagList MessageTags(MessageType type) =>
+        new() { MetricTags[0], MetricTags[1], { "raftmq.message.type", RaftMetrics.TypeName(type) } };
 
     private void OnWriteCompleted(StorageWrite write, Exception? error) =>
         Enqueue(new WriteCompleted(write, error));
@@ -896,7 +1029,7 @@ internal sealed partial class RaftNode : IRaftNode
         try
         {
             var payload = request.Header.Prepend(request.Command.Span);
-            await StepAsync(new Propose(LogEntryKind.Command, payload), ct, request.Completion).ConfigureAwait(false);
+            await StepAsync(new Propose(LogEntryKind.Command, payload), ct, request.Completion, request.Activity).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -906,7 +1039,7 @@ internal sealed partial class RaftNode : IRaftNode
         }
     }
 
-    private async ValueTask StepAsync(RaftInput input, CancellationToken ct, TaskCompletionSource<ReadOnlyMemory<byte>>? proposal = null)
+    private async ValueTask StepAsync(RaftInput input, CancellationToken ct, TaskCompletionSource<ReadOnlyMemory<byte>>? proposal = null, Activity? activity = null)
     {
         var result = _machine.Step(input, _time.GetUtcNow());
         Volatile.Write(ref _logBaseIndex, _machine.Log.BaseIndex);
@@ -956,6 +1089,7 @@ internal sealed partial class RaftNode : IRaftNode
             var index = install.Metadata.LastIncludedIndex;
             _applier.Restore(install);
             _applier.Truncated(_machine.Log.LastIndex + 1);
+            UntraceFrom(_machine.Log.LastIndex + 1);
             _handedToApplier = Math.Max(_handedToApplier, index);
             Volatile.Write(ref _lastLogIndex, _machine.Log.LastIndex);
         }
@@ -965,6 +1099,7 @@ internal sealed partial class RaftNode : IRaftNode
             if (log.TruncateFrom is { } truncateFrom)
             {
                 _applier.Truncated(truncateFrom);
+                UntraceFrom(truncateFrom);
             }
 
             Volatile.Write(ref _lastLogIndex, _machine.Log.LastIndex);
@@ -975,6 +1110,15 @@ internal sealed partial class RaftNode : IRaftNode
             // A leader's proposal appends exactly one entry, which cannot commit before this.
             var entry = result.Log!.Entries[^1];
             _applier.Register(entry.Index, entry.Term, proposal);
+            if (activity is not null)
+            {
+                activity.AddEvent(new ActivityEvent("raftmq.appended", tags: new ActivityTagsCollection
+                {
+                    { "raftmq.log.index", entry.Index },
+                    { "raftmq.term", entry.Term },
+                }));
+                _tracedProposals.Add((entry.Index, activity));
+            }
         }
 
         if (result.StatusChanged is { } status)
@@ -982,6 +1126,10 @@ internal sealed partial class RaftNode : IRaftNode
             Publish(status);
             FailForwards(status.Leader);
             LogStatusChanged(_logger, Id, status.Role, status.Term, status.Leader);
+            if (status.Role == RaftRole.Candidate)
+            {
+                _metrics.Elections.Add(1, MetricTags[0], MetricTags[1]);
+            }
         }
 
         foreach (var read in result.Reads)
@@ -1007,6 +1155,7 @@ internal sealed partial class RaftNode : IRaftNode
         if (result.CommitIndex is { } commit)
         {
             Volatile.Write(ref _commitIndex, commit);
+            TraceCommitted(commit);
             for (var index = _handedToApplier + 1; index <= commit; index++)
             {
                 _applier.Enqueue(_machine.Log[index]);
@@ -1027,6 +1176,31 @@ internal sealed partial class RaftNode : IRaftNode
             await SendSnapshotChunkAsync(request, ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// Marks the traced proposals up to <paramref name="commit"/> as committed.
+    /// </summary>
+    private void TraceCommitted(long commit)
+    {
+        var count = 0;
+        foreach (var (index, activity) in _tracedProposals)
+        {
+            if (index > commit)
+            {
+                break;
+            }
+
+            activity.AddEvent(new ActivityEvent("raftmq.committed"));
+            count++;
+        }
+
+        _tracedProposals.RemoveRange(0, count);
+    }
+
+    /// <summary>
+    /// Forgets the traced proposals whose entries, from <paramref name="index"/> on, were removed from the log.
+    /// </summary>
+    private void UntraceFrom(long index) => _tracedProposals.RemoveAll(p => p.Index >= index);
 
     /// <summary>
     /// Reads a chunk of the stored snapshot and sends it. A chunk that cannot be read now (a newer
@@ -1147,11 +1321,13 @@ internal sealed partial class RaftNode : IRaftNode
         try
         {
             await _transport.SendAsync(message.To, _serializer.Serialize(envelope), ct).ConfigureAwait(false);
+            CountSent(envelope);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             // Raft tolerates a lost message; the transport reports its own trouble.
             LogSendFailed(_logger, ex, envelope.Type, message.To);
+            CountDropped(envelope.Type, "send_failed");
         }
     }
 
@@ -1269,6 +1445,12 @@ internal sealed partial class RaftNode : IRaftNode
     [LoggerMessage(EventId = 2004, Level = LogLevel.Warning, Message = "Reading snapshot {Index} to send to {Recipient} failed.")]
     private static partial void LogSnapshotReadFailed(ILogger logger, Exception exception, long index, NodeId recipient);
 
+    [LoggerMessage(EventId = 2006, Level = LogLevel.Trace, Message = "Node {Node} sent {Type} to {Recipient} in term {Term}.")]
+    private static partial void LogMessageSent(ILogger logger, NodeId node, MessageType type, NodeId? recipient, long term);
+
+    [LoggerMessage(EventId = 2007, Level = LogLevel.Trace, Message = "Node {Node} received {Type} from {Sender} in term {Term}.")]
+    private static partial void LogMessageReceived(ILogger logger, NodeId node, MessageType type, NodeId sender, long term);
+
     private sealed record StatusBox(RaftStatus Status);
 
     private sealed record WriteCompleted(StorageWrite Write, Exception? Error);
@@ -1281,7 +1463,7 @@ internal sealed partial class RaftNode : IRaftNode
     /// A proposal for the loop, with its id and floor: an attempt of a local proposal, or one another
     /// node forwarded that waited for a leadership transfer.
     /// </summary>
-    private sealed record ProposeRequest(ReadOnlyMemory<byte> Command, TaskCompletionSource<ReadOnlyMemory<byte>> Completion, ProposalHeader Header);
+    private sealed record ProposeRequest(ReadOnlyMemory<byte> Command, TaskCompletionSource<ReadOnlyMemory<byte>> Completion, ProposalHeader Header, Activity? Activity = null);
 
     private sealed record TransferRequest(NodeId? Target, TaskCompletionSource<bool> Completion);
 }

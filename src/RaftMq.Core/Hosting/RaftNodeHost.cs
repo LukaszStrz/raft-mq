@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -38,6 +39,7 @@ internal sealed partial class RaftNodeHost : IHostedService
     private readonly IOptions<RaftMqOptions> _options;
     private readonly ILoggerFactory _loggerFactory;
     private readonly TimeProvider _timeProvider;
+    private readonly IMeterFactory? _meterFactory;
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _stopping = new();
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
@@ -53,6 +55,7 @@ internal sealed partial class RaftNodeHost : IHostedService
         _options = options;
         _loggerFactory = (ILoggerFactory?)services.GetService(typeof(ILoggerFactory)) ?? NullLoggerFactory.Instance;
         _timeProvider = (TimeProvider?)services.GetService(typeof(TimeProvider)) ?? TimeProvider.System;
+        _meterFactory = (IMeterFactory?)services.GetService(typeof(IMeterFactory));
         _logger = _loggerFactory.CreateLogger("RaftMq.Hosting");
     }
 
@@ -65,6 +68,12 @@ internal sealed partial class RaftNodeHost : IHostedService
     /// Gets the current node, for tests.
     /// </summary>
     internal RaftNode? CurrentNode => Volatile.Read(ref _current)?.Node;
+
+    /// <summary>
+    /// Gets whether the application made the node leave the cluster, so that the host starts no
+    /// new node once it has left.
+    /// </summary>
+    internal bool HasLeft => Volatile.Read(ref _left) != 0;
 
     /// <summary>
     /// Starts the first node, then a supervisor that replaces nodes that gave up their identity.
@@ -247,6 +256,11 @@ internal sealed partial class RaftNodeHost : IHostedService
             if (id is { } nodeId)
             {
                 builder.WithNodeId(nodeId);
+            }
+
+            if (_meterFactory is not null)
+            {
+                builder.UseMeterFactory(_meterFactory);
             }
 
             foreach (var (key, value) in options.Metadata)

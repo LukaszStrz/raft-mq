@@ -803,3 +803,9 @@ static Microsoft.Extensions.DependencyInjection.RaftMqBuilderExtensions.UseTrans
 static Microsoft.Extensions.DependencyInjection.RaftMqServiceCollectionExtensions.AddRaftMq(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<RaftMq.Hosting.RaftMqOptions!>! configure) -> RaftMq.Hosting.IRaftMqBuilder!
 RaftMq.Hosting.RaftMqOptions.MinVoters.get -> int
 RaftMq.Hosting.RaftMqOptions.MinVoters.set -> void
+Microsoft.Extensions.DependencyInjection.RaftMqHealthChecksBuilderExtensions
+RaftMq.RaftMqDiagnostics
+RaftMq.RaftNodeBuilder.UseMeterFactory(System.Diagnostics.Metrics.IMeterFactory! meterFactory) -> RaftMq.RaftNodeBuilder!
+const RaftMq.RaftMqDiagnostics.ActivitySourceName = "RaftMq" -> string!
+const RaftMq.RaftMqDiagnostics.MeterName = "RaftMq" -> string!
+static Microsoft.Extensions.DependencyInjection.RaftMqHealthChecksBuilderExtensions.AddRaftMqHealthCheck(this Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder! builder, string! name = "raftmq", Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus? failureStatus = null, System.Collections.Generic.IEnumerable<string!>? tags = null) -> Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder!

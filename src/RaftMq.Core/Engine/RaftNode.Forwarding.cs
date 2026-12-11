@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using RaftMq.Messages;
 
 namespace RaftMq.Engine;
@@ -54,6 +55,10 @@ internal sealed partial class RaftNode
             },
             (this, id));
 
+        request.Activity?.AddEvent(new ActivityEvent("raftmq.forwarded", tags: new ActivityTagsCollection
+        {
+            { "raftmq.leader", leader.ToString() },
+        }));
         var body = new ForwardProposal(id, header.AckedUpTo, request.Command);
         await DispatchAsync(new OutboundMessage(leader, _machine.CurrentTerm, body), ct).ConfigureAwait(false);
     }
@@ -88,14 +93,19 @@ internal sealed partial class RaftNode
             return;
         }
 
+        // The leader's side is a trace of its own: the forward carries no trace context.
+        var activity = StartProposalActivity(RaftTelemetry.ForwardedProposeActivity, ActivityKind.Server, proposal.ProposalId, proposal.Command.Length, root: true);
+        activity?.SetTag("raftmq.proposal.from", from.ToString());
         var completion = new TaskCompletionSource<ReadOnlyMemory<byte>>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = completion.Task.ContinueWith(
             static (outcome, state) =>
             {
-                var (node, to, id) = ((RaftNode, NodeId, ProposalId))state!;
+                var (node, to, id, activity) = ((RaftNode, NodeId, ProposalId, Activity?))state!;
+                var error = outcome.Exception?.InnerException;
+                RaftTelemetry.Stop(activity, RaftTelemetry.Outcome(error), error);
                 node.Enqueue(new ForwardReply(to, id, outcome));
             },
-            (this, from, proposal.ProposalId),
+            (this, from, proposal.ProposalId, activity),
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
@@ -104,12 +114,12 @@ internal sealed partial class RaftNode
         // proposal: then it is proposed here, or forwarded to the new leader, or answered NotLeader.
         if (ProposalsPaused)
         {
-            _pausedProposals.Add(new ProposeRequest(proposal.Command, completion, new ProposalHeader(proposal.ProposalId, proposal.AckedUpTo)));
+            _pausedProposals.Add(new ProposeRequest(proposal.Command, completion, new ProposalHeader(proposal.ProposalId, proposal.AckedUpTo), activity));
             return;
         }
 
         var payload = new ProposalHeader(proposal.ProposalId, proposal.AckedUpTo).Prepend(proposal.Command.Span);
-        await StepAsync(new Propose(LogEntryKind.Command, payload), ct, completion).ConfigureAwait(false);
+        await StepAsync(new Propose(LogEntryKind.Command, payload), ct, completion, activity).ConfigureAwait(false);
     }
 
     /// <summary>

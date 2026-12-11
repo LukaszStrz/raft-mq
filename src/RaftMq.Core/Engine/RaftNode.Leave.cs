@@ -141,13 +141,13 @@ internal sealed partial class RaftNode
         }
     }
 
-    [LoggerMessage(EventId = 2016, Level = LogLevel.Information, Message = "Node {Node} is leaving the cluster.")]
+    [LoggerMessage(EventId = 2020, Level = LogLevel.Information, Message = "Node {Node} is leaving the cluster.")]
     private static partial void LogLeaving(ILogger logger, NodeId node);
 
-    [LoggerMessage(EventId = 2017, Level = LogLevel.Warning, Message = "Node {Node} was not removed within {Timeout} and gave up leaving.")]
+    [LoggerMessage(EventId = 2021, Level = LogLevel.Warning, Message = "Node {Node} was not removed within {Timeout} and gave up leaving.")]
     private static partial void LogLeaveTimedOut(ILogger logger, NodeId node, TimeSpan timeout);
 
-    [LoggerMessage(EventId = 2018, Level = LogLevel.Information, Message = "Node {Node} left while still discovering; it stops and wipes its storage.")]
+    [LoggerMessage(EventId = 2022, Level = LogLevel.Information, Message = "Node {Node} left while still discovering; it stops and wipes its storage.")]
     private static partial void LogLeftUnjoined(ILogger logger, NodeId node);
 
     private sealed record LeaveRequest(TaskCompletionSource Completion);
