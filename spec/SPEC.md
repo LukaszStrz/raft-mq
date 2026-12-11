@@ -363,6 +363,34 @@ Integrates with `Microsoft.Extensions.Hosting` (node runs as an `IHostedService`
 `Microsoft.Extensions.Options` and `Microsoft.Extensions.Logging`. A non-DI builder
 (`RaftNodeBuilder`) exists for console tools and tests.
 
+**Hosting.** `AddRaftMq` registers one node per service collection, configured by `RaftMqOptions`
+(cluster name, node id, bootstrap mode, automatic membership, proposal forwarding, metadata,
+`LeaveOnShutdown`, `MinVoters`, and every setting in the Timing table plus `MaxBatchBytes`,
+`SnapshotChunkBytes` and the snapshot thresholds). The builder it returns chooses the transport
+(`UseInMemoryTransport`, `UseRabbitMq`, or `UseTransport(factory)` for plugins), the storage
+(`UseInMemoryStorage`, the default, `UseFileStorage(dir)`, or `UseStorage(factory)`) and the state
+machine (`UseStateMachine<T>()` or a factory).
+
+- Options are validated when the host starts, and every problem is reported at once
+  (`OptionsValidationException`): a cluster name is required, timings are positive,
+  `HeartbeatInterval < ElectionTimeoutMin ≤ ElectionTimeoutMax`,
+  `StaleNodeTimeout ≥ 2 × max(ElectionTimeoutMax, DiscoveryHeartbeatInterval)`,
+  `ProposalRetryWindow < ClientSessionTimeout`, `MinVoters ≥ 1`, and metadata stays within the discovery limits.
+  When the node starts (also through `RaftNodeBuilder`), a full `AppendEntries` batch and a
+  base64-encoded snapshot chunk, plus room for the envelope, must fit the transport's
+  `MaxMessageSize`, or the start fails naming the setting to lower.
+- The hosted service starts the node in `StartAsync`, so a node that cannot start stops the host.
+  On shutdown it calls `LeaveAsync` (unless `LeaveOnShutdown` is off; a failed leave is logged and
+  the node stops as a member), then disposes the node.
+- `IRaftNode` resolved from the container always talks to the node the host runs now, and raises
+  the events of every node it runs. When a node gives up its identity (removed, bootstrap timed
+  out, cluster dissolved), the host starts a **new** node with a new id, a new transport, the same
+  storage location (wiped) and a **new** state machine instance, which joins like any new node; a
+  failed start is retried with backoff. The old state machine is disposed: it holds the old
+  identity's state, and the new node rebuilds its state from the cluster's log and snapshots.
+  `IStateMachineAccessor<T>.Current` gives the current instance. A node that stopped after a
+  failure, or that the application told to leave with `LeaveAsync`, is not replaced.
+
 A ready-made `KeyValueStateMachine` ships in the core package for demos, tests, and simple use.
 It is useful enough to ship rather than keep in the sample.
 
@@ -447,7 +475,7 @@ removed ─► wipe storage, stop ─► host starts a new node with a new NodeI
    storage and stops at once.
 5. **Stale removal.** The leader tracks the last time it heard from each member (discovery
    heartbeat or any Raft response). A voter silent for `StaleNodeTimeout` (default 30 s, must be
-   ≫ election timeout) is demoted to learner; a learner silent for the same timeout is removed.
+   at least twice the longest election timeout and the discovery heartbeat interval) is demoted to learner; a learner silent for the same timeout is removed.
    Demoting first means a node that comes back quickly re-promotes without a snapshot.
    A demoted node's clock starts again at its demotion, so it gets a full `StaleNodeTimeout` as a
    learner before it is removed, and the leader promotes it again as in step 3 once it answers

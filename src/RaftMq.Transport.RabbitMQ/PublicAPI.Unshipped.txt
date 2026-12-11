@@ -30,3 +30,5 @@ RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.ReconnectMaxDelay.get -> Syst
 RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.ReconnectMaxDelay.set -> void
 static readonly RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultReconnectInitialDelay -> System.TimeSpan
 static readonly RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultReconnectMaxDelay -> System.TimeSpan
+Microsoft.Extensions.DependencyInjection.RabbitMqRaftMqBuilderExtensions
+static Microsoft.Extensions.DependencyInjection.RabbitMqRaftMqBuilderExtensions.UseRabbitMq(this RaftMq.Hosting.IRaftMqBuilder! builder, System.Action<RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions!>! configure) -> RaftMq.Hosting.IRaftMqBuilder!
