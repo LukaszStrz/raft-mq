@@ -100,17 +100,19 @@ internal sealed partial class RaftNode
         try
         {
             await _transport.BroadcastAsync(_serializer.Serialize(envelope), ct).ConfigureAwait(false);
+            CountSent(envelope);
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             // The next round repeats a heartbeat; the caller retries a failed Announce.
             LogBroadcastFailed(_logger, ex, envelope.Type);
+            CountDropped(envelope.Type, "send_failed");
             return false;
         }
     }
 
-    [LoggerMessage(EventId = 2004, Level = LogLevel.Debug, Message = "Broadcasting {Type} failed.")]
+    [LoggerMessage(EventId = 2005, Level = LogLevel.Debug, Message = "Broadcasting {Type} failed.")]
     private static partial void LogBroadcastFailed(ILogger logger, Exception exception, MessageType type);
 
     private sealed class DiscoveryTick

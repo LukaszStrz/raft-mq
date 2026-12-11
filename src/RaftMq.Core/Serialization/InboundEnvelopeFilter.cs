@@ -30,11 +30,20 @@ internal sealed partial class InboundEnvelopeFilter
     /// <summary>The number of (reason, sender) pairs remembered before the memory is cleared.</summary>
     internal const int MaxRememberedSenders = 1024;
 
+    /// <summary>The most warnings the filter writes in a minute, across all senders and reasons.</summary>
+    internal const int MaxWarningsPerMinute = 10;
+
+    private static readonly TimeSpan WarningWindow = TimeSpan.FromMinutes(1);
+
     private readonly ConcurrentDictionary<(DropReason Reason, NodeId Sender), byte> warned = new();
     private readonly string clusterName;
     private readonly ProtocolVersion version;
     private readonly IMessageSerializer serializer;
     private readonly ILogger logger;
+    private readonly TimeProvider time;
+    private readonly Lock windowLock = new();
+    private long windowStart;
+    private int warningsInWindow;
 
     /// <summary>
     /// Creates a filter.
@@ -43,7 +52,8 @@ internal sealed partial class InboundEnvelopeFilter
     /// <param name="version">The local protocol version, normally <see cref="ProtocolVersion.Current"/>.</param>
     /// <param name="serializer">Reads the payloads.</param>
     /// <param name="logger">Receives a warning per kind of drop and sender.</param>
-    public InboundEnvelopeFilter(string clusterName, ProtocolVersion version, IMessageSerializer serializer, ILogger logger)
+    /// <param name="time">The clock for the warning rate limit, or <see langword="null"/> for the system clock.</param>
+    public InboundEnvelopeFilter(string clusterName, ProtocolVersion version, IMessageSerializer serializer, ILogger logger, TimeProvider? time = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(clusterName);
         ArgumentNullException.ThrowIfNull(serializer);
@@ -52,6 +62,8 @@ internal sealed partial class InboundEnvelopeFilter
         this.version = version;
         this.serializer = serializer;
         this.logger = logger;
+        this.time = time ?? TimeProvider.System;
+        windowStart = this.time.GetTimestamp();
     }
 
     /// <summary>
@@ -75,9 +87,20 @@ internal sealed partial class InboundEnvelopeFilter
     /// <param name="payload">The payload a transport received.</param>
     /// <param name="envelope">The envelope, if the message is accepted.</param>
     /// <returns><see langword="true"/> if the message is accepted; <see langword="false"/> if it was dropped.</returns>
-    public bool TryAccept(ReadOnlyMemory<byte> payload, [NotNullWhen(true)] out Envelope? envelope)
+    public bool TryAccept(ReadOnlyMemory<byte> payload, [NotNullWhen(true)] out Envelope? envelope) =>
+        TryAccept(payload, out envelope, out _);
+
+    /// <summary>
+    /// Reads a payload and decides whether the engine should see it, and says why not.
+    /// </summary>
+    /// <param name="payload">The payload a transport received.</param>
+    /// <param name="envelope">The envelope, if the message is accepted.</param>
+    /// <param name="reason">Why the message was dropped, if it was.</param>
+    /// <returns><see langword="true"/> if the message is accepted; <see langword="false"/> if it was dropped.</returns>
+    public bool TryAccept(ReadOnlyMemory<byte> payload, [NotNullWhen(true)] out Envelope? envelope, out DropReason reason)
     {
         envelope = null;
+        reason = DropReason.Malformed;
 
         EnvelopeHeader header;
         try
@@ -94,6 +117,7 @@ internal sealed partial class InboundEnvelopeFilter
 
         if (header.Version != version)
         {
+            reason = DropReason.VersionMismatch;
             var level = Level(DropReason.VersionMismatch, header.From);
             LogVersionMismatch(logger, level, header.From, header.Version, version);
             return false;
@@ -101,6 +125,7 @@ internal sealed partial class InboundEnvelopeFilter
 
         if (!string.Equals(header.Cluster, clusterName, StringComparison.Ordinal))
         {
+            reason = DropReason.ForeignCluster;
             var level = Level(DropReason.ForeignCluster, header.From);
             LogForeignCluster(logger, level, header.From, header.Cluster, clusterName);
             return false;
@@ -119,8 +144,30 @@ internal sealed partial class InboundEnvelopeFilter
         }
     }
 
+    /// <summary>
+    /// Warns for the first drop of each (reason, sender) pair while the global limit allows it.
+    /// A pair is remembered only once it was warned about, so a warning the limit held back comes
+    /// with that sender's next drop after the window.
+    /// </summary>
     private LogLevel Level(DropReason reason, NodeId sender) =>
-        ShouldWarn(reason, sender) ? LogLevel.Warning : LogLevel.Debug;
+        !warned.ContainsKey((reason, sender)) && TakeWarning() && ShouldWarn(reason, sender) ? LogLevel.Warning : LogLevel.Debug;
+
+    /// <summary>
+    /// Counts a warning against the global limit, and returns whether it may be written.
+    /// </summary>
+    private bool TakeWarning()
+    {
+        lock (windowLock)
+        {
+            if (time.GetElapsedTime(windowStart) >= WarningWindow)
+            {
+                windowStart = time.GetTimestamp();
+                warningsInWindow = 0;
+            }
+
+            return ++warningsInWindow <= MaxWarningsPerMinute;
+        }
+    }
 
     private bool ShouldWarn(DropReason reason, NodeId sender)
     {

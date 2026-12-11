@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using RaftMq.Discovery;
@@ -41,6 +42,7 @@ public sealed class RaftNodeBuilder
     private IStateMachine? _stateMachine;
     private TimeProvider _timeProvider = TimeProvider.System;
     private ILoggerFactory _loggerFactory = NullLoggerFactory.Instance;
+    private IMeterFactory? _meterFactory;
     private ClusterConfiguration? _staticConfiguration;
     private RaftTimingOptions _timing = RaftTimingOptions.Default;
     private RaftReplicationOptions _replication = RaftReplicationOptions.Default;
@@ -156,6 +158,21 @@ public sealed class RaftNodeBuilder
     {
         ArgumentNullException.ThrowIfNull(loggerFactory);
         _loggerFactory = loggerFactory;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the factory that creates the meter the node reports its metrics to (see
+    /// <see cref="RaftMqDiagnostics"/>). Without one, the node reports to a meter shared by the
+    /// whole process. The hosted service passes the application's <see cref="IMeterFactory"/>.
+    /// </summary>
+    /// <param name="meterFactory">The meter factory.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="meterFactory"/> is <see langword="null"/>.</exception>
+    public RaftNodeBuilder UseMeterFactory(IMeterFactory meterFactory)
+    {
+        ArgumentNullException.ThrowIfNull(meterFactory);
+        _meterFactory = meterFactory;
         return this;
     }
 
@@ -276,7 +293,8 @@ public sealed class RaftNodeBuilder
             JsonMessageSerializer.Default,
             _stateMachine,
             _metadata,
-            _forwardProposals);
+            _forwardProposals,
+            _meterFactory);
         return await RaftNode.StartAsync(settings, cancellationToken).ConfigureAwait(false);
     }
 

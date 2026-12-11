@@ -678,15 +678,49 @@ the docs. Optional message signing (HMAC with a shared cluster key) is deferred 
 
 ## Observability
 
-- `ILogger` categories per component (`RaftMq.Engine`, `RaftMq.Discovery`, `RaftMq.Transport.*`).
-  Elections, role changes and membership changes at Information; per-message traffic at Trace.
-- `System.Diagnostics.Metrics` meter `RaftMq`: term, role, commit index, applied index, log size,
-  messages sent/received/dropped by type, election count, proposal latency histogram.
-- `ActivitySource` `RaftMq` for proposals (propose → commit → apply), so OpenTelemetry users get
-  traces for free.
-- `IRaftNode.GetStatus()` returns a snapshot DTO (role, term, leader, indexes, members with
-  last-seen times) used by health checks and the sample dashboard.
-- An `IHealthCheck` (`AddRaftMqHealthCheck()`) reporting Healthy / Degraded / Unhealthy.
+- `ILogger` categories per component: `RaftMq.Engine.*` (node loop, applier, event dispatcher;
+  membership, bootstrap and leave are logged by the node loop), `RaftMq.Discovery`,
+  `RaftMq.Serialization.*` (dropped inbound messages), `RaftMq.Hosting` and `RaftMq.Transport.*`.
+  Elections, role changes and membership changes at Information; per-message traffic (each
+  message sent and received) at Trace. Drops by the inbound filter (another protocol version or
+  cluster, malformed) warn once per sender and reason, and at most 10 times a minute in all;
+  repeats go to Debug. Event ids are unique per assembly.
+- `System.Diagnostics.Metrics` meter `RaftMq` (`RaftMqDiagnostics.MeterName`). A node started by the
+  hosted service uses the application's `IMeterFactory`; `RaftNodeBuilder.UseMeterFactory` sets one
+  otherwise, and without one nodes share a process-wide meter. Every measurement is tagged
+  `raftmq.cluster` and `raftmq.node`:
+  - gauges `raftmq.node.term`, `raftmq.node.role` (1 for the node's role and 0 for the others,
+    tagged `raftmq.role`), `raftmq.log.commit_index`, `raftmq.log.applied_index`,
+    `raftmq.log.last_index` and `raftmq.log.entries` (log size: entries after the snapshot);
+  - counters `raftmq.messages.sent`, `raftmq.messages.received` (tagged `raftmq.message.type`,
+    such as `append_entries`) and `raftmq.messages.dropped` (tagged `raftmq.drop.reason`:
+    `malformed`, `version_mismatch`, `foreign_cluster`, `discovering`, `other_incarnation`,
+    `queue_full`, `send_failed`; and the message type where it is known); `raftmq.elections`
+    (elections the node started as a candidate);
+  - histogram `raftmq.proposal.duration` in seconds, from the call to the outcome, tagged
+    `raftmq.proposal.outcome` (`applied`, `failed` when the state machine threw, `not_leader`,
+    `unknown`). Proposals that fail before reaching the node's loop (too large, cancelled, no
+    leader known with forwarding off) are not recorded.
+- `ActivitySource` `RaftMq` (`RaftMqDiagnostics.ActivitySourceName`) for proposals, so
+  OpenTelemetry users get traces for free. `raftmq.propose` runs from the call until its outcome,
+  as a child of the caller's current activity, with the events `raftmq.forwarded` (on a follower,
+  with the leader), `raftmq.appended` (log index and term) and `raftmq.committed`; its end is the
+  apply. A leader traces a forwarded proposal as `raftmq.propose.forwarded` (kind Server), a new
+  trace correlated by the `raftmq.proposal.id` tag: the wire does not carry trace context in V1.
+  A failed proposal's activity has status Error and the tag `error.type`.
+- `IRaftNode.GetStatus()` returns a snapshot DTO (role, term, leader, indexes, configuration,
+  degraded and split-bootstrap state) used by health checks and the sample dashboard; members'
+  last-seen times are in `IRaftNode.DiscoveredNodes`.
+- An `IHealthCheck` (`services.AddHealthChecks().AddRaftMqHealthCheck()`), for the hosted node (or
+  else the registered `IRaftNode`), reporting:
+  - **Unhealthy** when the node has not started, stopped after a failure, left the cluster, or
+    runs beside another cluster of the same name after a split bootstrap (`SplitBootstrap`);
+  - **Degraded** when the leader keeps a stale voter because of `MinVoters`
+    (`RaftNodeStatus.IsDegraded`), the node knows no leader, it is still discovering, or the host
+    is replacing a node that gave up its identity;
+  - **Healthy** otherwise, with role, term, leader, member counts and indexes in the data.
+  A leaderless spell during an election shows as Degraded, so liveness probes should fail only on
+  Unhealthy.
 
 ## Capability map
 
