@@ -75,6 +75,7 @@ Focused test runs use xUnit v3 filters, e.g.
 - [#47](https://github.com/LukaszStrz/raft-mq/issues/47) T35: Live cluster view
 - [#48](https://github.com/LukaszStrz/raft-mq/issues/48) T36: RabbitMQ end-to-end tests
 - [#49](https://github.com/LukaszStrz/raft-mq/issues/49) T37: Failover timing and throughput benchmark
+- [#110](https://github.com/LukaszStrz/raft-mq/issues/110) T41: Aspire stack for the sample and dashboard
 
 ## Phase 7: Packaging, docs and release
 
