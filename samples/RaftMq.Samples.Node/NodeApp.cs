@@ -26,7 +26,6 @@ internal static partial class NodeApp
     {
         var builder = WebApplication.CreateSlimBuilder(args);
         var settings = NodeSettings.From(builder.Configuration);
-        var nodeId = settings.ResolveNodeId();
         var controlUrl = string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{settings.ResolvePort()}");
         builder.WebHost.UseUrls(controlUrl);
         builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.TypeInfoResolverChain.Insert(0, ControlJsonContext.Default));
@@ -47,7 +46,7 @@ internal static partial class NodeApp
             .AddRaftMq(options =>
             {
                 options.ClusterName = settings.Cluster;
-                options.NodeId = nodeId;
+                options.NodeId = settings.NodeId;
                 options.Bootstrap = settings.Bootstrap;
                 options.LeaveOnShutdown = settings.LeaveOnShutdown;
                 options.Metadata[ControlUrlMetadataKey] = controlUrl;

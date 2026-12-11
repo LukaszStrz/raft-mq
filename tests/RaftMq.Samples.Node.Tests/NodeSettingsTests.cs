@@ -47,38 +47,15 @@ public sealed class NodeSettingsTests
     }
 
     [Fact]
-    public void File_storage_keeps_the_node_id_and_does_not_leave_on_shutdown()
+    public void File_storage_does_not_leave_on_shutdown()
     {
         var directory = Path.Combine(Path.GetTempPath(), "raftmq-sample-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var settings = NodeSettings.From(Configuration("--storage", directory));
 
-            var first = settings.ResolveNodeId();
-            var second = NodeSettings.From(Configuration("--storage", directory)).ResolveNodeId();
+        var settings = NodeSettings.From(Configuration("--storage", directory));
 
-            settings.Storage.Should().Be(Path.GetFullPath(directory));
-            settings.LeaveOnShutdown.Should().BeFalse();
-            first.Should().NotBeNull();
-            second.Should().Be(first);
-            File.ReadAllText(Path.Combine(directory, NodeSettings.NodeIdFileName)).Should().Be(first.ToString());
-        }
-        finally
-        {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-        }
-    }
-
-    [Fact]
-    public void A_configured_node_id_wins_over_the_stored_one()
-    {
-        var id = NodeId.New();
-        var settings = NodeSettings.From(Configuration("--node-id", id.ToString(), "--storage", Path.GetTempPath()));
-
-        settings.ResolveNodeId().Should().Be(id);
+        settings.Storage.Should().Be(Path.GetFullPath(directory));
+        settings.LeaveOnShutdown.Should().BeFalse();
+        settings.NodeId.Should().BeNull();
     }
 
     [Fact]
