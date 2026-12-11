@@ -94,8 +94,17 @@ public sealed class RaftNodeStatus
     /// </summary>
     public ImmutableSortedSet<string> SplitBootstrapIncarnations { get; }
 
+    /// <summary>
+    /// Gets whether the node leads a cluster that keeps a stale voter, one that has been silent for
+    /// the stale node timeout, because demoting it would take the voter count below the minimum
+    /// (<c>MinVoters</c>). Only the leader tracks stale members, so this is always
+    /// <see langword="false"/> on other nodes, and with automatic membership off.
+    /// </summary>
+    public bool IsDegraded { get; init; }
+
     /// <inheritdoc/>
     public override string ToString() =>
         $"{Id}: {Role} in term {Term}, leader {LeaderId?.ToString() ?? "unknown"}, log {LastLogIndex}, commit {CommitIndex}, applied {AppliedIndex}"
+        + (IsDegraded ? ", degraded" : string.Empty)
         + (SplitBootstrapIncarnations.IsEmpty ? string.Empty : $", split from {string.Join(", ", SplitBootstrapIncarnations)}");
 }

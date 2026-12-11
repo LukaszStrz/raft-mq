@@ -742,5 +742,7 @@ RaftMq.MembershipChangedEventArgs.PreviousConfiguration.get -> RaftMq.ClusterCon
 RaftMq.MembershipChangedEventArgs.Term.get -> long
 static RaftMq.BootstrapMode.ExpectInitialMembers(int count) -> RaftMq.BootstrapMode!
 RaftMq.RaftNodeBuilder.WithAutoMembership(bool enabled) -> RaftMq.RaftNodeBuilder!
+RaftMq.RaftNodeStatus.IsDegraded.get -> bool
+RaftMq.RaftNodeStatus.IsDegraded.init -> void
 RaftMq.RaftNodeStatus.SplitBootstrapIncarnations.get -> System.Collections.Immutable.ImmutableSortedSet<string!>!
 RaftMq.IRaftNode.LeaveAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!

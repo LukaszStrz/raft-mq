@@ -23,6 +23,7 @@ internal sealed class InvariantChecker(Simulation simulation)
     public const string ChunkSize = "Chunks within SnapshotChunkBytes";
     public const string OneChangeAtATime = "One membership change at a time";
     public const string RemovedStayOut = "Removed nodes stay out";
+    public const string MinVotersFloor = "Never below MinVoters";
     public const string DissolveAgrees = "Every member decides a Dissolve alike";
     public const string DataNeverDissolves = "A cluster dissolves only without data";
     public const string DataKeepsIdentity = "A member holding data never gives up its identity";
@@ -303,6 +304,14 @@ internal sealed class InvariantChecker(Simulation simulation)
         if (result.StatusChanged is { Leader: { } leader } && leader != node.Id && committed.IsTombstoned(leader))
         {
             simulation.Fail(RemovedStayOut, $"{node.Id} follows {leader} in term {result.StatusChanged.Value.Term}, whose removal it knows to be committed.");
+        }
+
+        // Without removals by the application, only stale removal shrinks the cluster, and it never
+        // takes the voter count below the floor: MinVoters, or the initial size if smaller.
+        var floor = Math.Min(simulation.Options.Replication.MinVoters, simulation.Configuration.Voters.Count);
+        if (simulation.Options.SlowOutage && node.Machine.Configuration.Voters.Count < floor)
+        {
+            simulation.Fail(MinVotersFloor, $"{node.Id} runs with {node.Machine.Configuration}, fewer voters than the floor of {floor}.");
         }
     }
 

@@ -153,7 +153,9 @@ internal sealed class SimNode : IDisposable
             Id,
             InitialConfiguration,
             _simulation.Options.Timing,
-            _simulation.Options.Replication,
+            _simulation.Options.BrokenRule == BrokenRule.NoMinVotersFloor
+                ? _simulation.Options.Replication with { MinVoters = 1 }
+                : _simulation.Options.Replication,
             random,
             state,
             entries,

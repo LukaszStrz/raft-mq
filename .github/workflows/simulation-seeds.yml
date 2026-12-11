@@ -1,0 +1,104 @@
+name: Simulation seeds
+
+# Reusable: runs the Every_invariant_holds simulations of the given test classes over fresh random
+# seeds and summarizes them. Called by nightly-simulation.yml and weekly-simulation.yml, which
+# decide whether main changed since their last run.
+
+on:
+  workflow_call:
+    inputs:
+      classes:
+        description: Space-separated test class filters, such as "*.SimulationTests"
+        required: true
+        type: string
+      seeds:
+        description: Number of random seeds per class
+        required: true
+        type: string
+      artifact:
+        description: Name of the report artifact uploaded when a seed fails; unique per call
+        required: true
+        type: string
+      timeout-minutes:
+        description: Job timeout
+        required: false
+        type: number
+        default: 60
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  simulation:
+    name: Random-seed simulation
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: dotnet build tests/RaftMq.Core.Tests --configuration Release
+
+      # RAFTMQ_SEEDS makes each simulation class draw that many random seeds; each test case is
+      # named after its seed, so the TRX report holds every seed that ran.
+      - name: Simulate
+        env:
+          RAFTMQ_SEEDS: ${{ inputs.seeds }}
+          CLASSES: ${{ inputs.classes }}
+        shell: bash
+        run: |
+          args=()
+          for class in $CLASSES; do
+            args+=(--filter-class "$class")
+          done
+          dotnet test --project tests/RaftMq.Core.Tests \
+            --configuration Release --no-build \
+            --report-trx \
+            --results-directory "${{ github.workspace }}/artifacts/simulation" \
+            -- "${args[@]}" --filter-method "*Every_invariant_holds"
+
+      - name: Summarize seeds
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          CLASSES: ${{ inputs.classes }}
+        run: |
+          trx=$(find artifacts/simulation -name '*.trx' | head -n 1)
+          if [ -z "$trx" ]; then
+            echo "No test report was written." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          total=$(grep -oP 'testName="[^"]*Every_invariant_holds\(seed: -?\d+\)"' "$trx" | wc -l)
+          failed=$(grep -oP '<UnitTestResult [^>]*outcome="Failed"[^>]*>' "$trx" \
+            | grep -oP 'testName="\K[^"]*\(seed: -?\d+\)' | sort | uniq || true)
+          {
+            echo "### Simulation ($CLASSES): $total random seed runs"
+            if [ -z "$failed" ]; then
+              echo "All seeds held every invariant."
+            else
+              echo "Failing seeds (replay with \`RAFTMQ_SEED=<n> dotnet test --project tests/RaftMq.Core.Tests -- --filter-class \"*<Class>\"\`):"
+              echo '```'
+              echo "$failed"
+              echo '```'
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload failing seed report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact }}
+          path: artifacts/simulation/
+          if-no-files-found: warn
+          retention-days: 30

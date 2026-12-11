@@ -35,6 +35,11 @@ public enum BrokenRule
     /// or a command at or below its client's floor.
     /// </summary>
     NoDeduplication,
+
+    /// <summary>
+    /// Leaders demote stale voters down to one voter, ignoring the <c>MinVoters</c> floor.
+    /// </summary>
+    NoMinVotersFloor,
 }
 
 /// <summary>
@@ -91,9 +96,9 @@ internal sealed record SimulationOptions(int Seed)
         ElectionTimeoutMax = TimeSpan.FromMilliseconds(600),
         HeartbeatInterval = TimeSpan.FromMilliseconds(50),
         DiscoveryHeartbeatInterval = TimeSpan.FromMilliseconds(200),
+        StaleNodeTimeout = TimeSpan.FromSeconds(10),
         ClientSessionTimeout = TimeSpan.FromSeconds(2),
         ProposalRetryWindow = TimeSpan.FromSeconds(1),
-        StaleNodeTimeout = TimeSpan.FromSeconds(10),
     };
 
     /// <summary>
@@ -118,4 +123,18 @@ internal sealed record SimulationOptions(int Seed)
     /// Gets the rule the run breaks on purpose.
     /// </summary>
     public BrokenRule BrokenRule { get; init; }
+
+    /// <summary>
+    /// Gets whether the run is a slow broker outage: every <see cref="OutageInterval"/> one more
+    /// node loses the broker (every link to and from it is cut) until none is left, and the
+    /// application never changes the membership and the network never partitions otherwise. The
+    /// checker then also holds the voter count to the <c>MinVoters</c> floor.
+    /// </summary>
+    public bool SlowOutage { get; init; }
+
+    /// <summary>
+    /// Gets how long a slow outage waits before cutting off the next node: long enough for the
+    /// leader to demote and then remove the one cut off before.
+    /// </summary>
+    public TimeSpan OutageInterval { get; init; } = TimeSpan.FromSeconds(5);
 }
