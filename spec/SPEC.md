@@ -440,7 +440,9 @@ removed ─► wipe storage, stop ─► host starts a new node with a new NodeI
    The leaving node waits (bounded by `LeaveTimeout`) for the `Removed` message the leader sends
    once that entry commits (or learns of the commit from the log), then wipes its storage and
    stops like any removed node. If `LeaveTimeout` passes first, the node gives up leaving, stays a
-   member and `LeaveAsync` throws `TimeoutException`. The only voter of a cluster cannot leave
+   member and `LeaveAsync` throws `TimeoutException`. The leader forgets a leaver it has not heard
+   for 2.5 discovery heartbeat intervals, so a node that gave up (or crashed) is not removed long
+   after; only a leader that heard it just before it gave up may still remove it. The only voter of a cluster cannot leave
    (`LeaveAsync` throws), and a node still discovering has no cluster to leave: it wipes its
    storage and stops at once.
 5. **Stale removal.** The leader tracks the last time it heard from each member (discovery

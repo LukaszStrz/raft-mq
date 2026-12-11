@@ -12,11 +12,18 @@ namespace RaftMq.Engine;
 /// </content>
 internal sealed partial class RaftStateMachine
 {
-    // The nodes that asked this leader to remove them, in id order so that a run replays.
-    private readonly SortedSet<NodeId> _leavers = [];
+    // The nodes that asked this leader to remove them, with when it last heard them ask, in id
+    // order so that a run replays.
+    private readonly SortedDictionary<NodeId, DateTimeOffset> _leavers = [];
 
     // Whether this leader already tried to hand leadership over since it was elected.
     private bool _leaveTransferTried;
+
+    /// <summary>
+    /// Gets how long after it last heard a node ask to leave the leader still removes it: two
+    /// discovery heartbeat intervals and a half, so one lost <see cref="Leave"/> does not drop it.
+    /// </summary>
+    private TimeSpan LeaverExpiry => _timing.DiscoveryHeartbeatInterval * 2.5;
 
     /// <summary>
     /// Gets whether this node is leaving the cluster: it was stepped with <see cref="StartLeave"/>
@@ -73,7 +80,7 @@ internal sealed partial class RaftStateMachine
             return;
         }
 
-        _leavers.Add(node);
+        _leavers[node] = now;
         RemoveLeavers(now);
     }
 
@@ -81,7 +88,9 @@ internal sealed partial class RaftStateMachine
     /// Removes the first node that asked to leave and is not removed yet, if the leader may change
     /// the configuration now. A node that is not a member is still tombstoned, so that automatic
     /// membership never adds it back. Leavers whose removal is already in the log are forgotten:
-    /// once it commits, they are told.
+    /// once it commits, they are told. So is a leaver not heard for <see cref="LeaverExpiry"/>: a
+    /// leaving node repeats its request with every discovery heartbeat, so its silence means it
+    /// gave up leaving (or crashed), and must not be removed later.
     /// </summary>
     private void RemoveLeavers(DateTimeOffset now)
     {
@@ -91,13 +100,20 @@ internal sealed partial class RaftStateMachine
         }
 
         var current = Configuration;
-        _leavers.RemoveWhere(current.IsTombstoned);
+        foreach (var (leaver, heard) in _leavers.ToList())
+        {
+            if (current.IsTombstoned(leaver) || now - heard > LeaverExpiry)
+            {
+                _leavers.Remove(leaver);
+            }
+        }
+
         if (_leavers.Count == 0 || !CanChangeConfiguration)
         {
             return;
         }
 
-        var node = _leavers.Min;
+        var node = _leavers.First().Key;
         _leavers.Remove(node);
         _promotions.Remove(node);
         AppendConfiguration(new ClusterConfiguration(current.Voters.Remove(node), current.Learners.Remove(node), current.Tombstones.Add(node)), now);

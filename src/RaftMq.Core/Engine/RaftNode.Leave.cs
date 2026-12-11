@@ -94,7 +94,7 @@ internal sealed partial class RaftNode
             foreach (var waiter in _leaveWaiters)
             {
                 waiter.TrySetException(new TimeoutException(
-                    $"The cluster did not remove the node within {_leaveTimeout}. The node gave up leaving and still runs as a member; call again, or dispose of it."));
+                    $"The cluster did not remove the node within {_leaveTimeout}. The node gave up leaving and still runs as a member, unless a leader that heard it just before removes it in the next few seconds; call again, or dispose of it."));
             }
 
             _leaveWaiters.Clear();

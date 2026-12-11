@@ -40,6 +40,29 @@ public sealed class RaftStateMachineLeaveTests
     }
 
     [Fact]
+    public void Leaver_that_goes_silent_before_the_leader_can_remove_it_is_forgotten()
+    {
+        // The node gave up leaving (or crashed) while the leader could not change the
+        // configuration yet: it must not be removed later, after its caller was told it stayed.
+        var (node, now) = Leader();
+        node.Step(new LeaveHeard(C), now).Log.Should().BeNull("the leader's first entry is not committed yet");
+
+        var at = now;
+        while (at < now + (Timing.DiscoveryHeartbeatInterval * 3))
+        {
+            at += Timing.HeartbeatInterval;
+            node.Step(Ack(B, node.CurrentTerm, 0), at);
+            node.Step(Tick.Instance, at);
+        }
+
+        Commit(node, at);
+        node.Step(Tick.Instance, at + Timing.HeartbeatInterval);
+
+        node.Role.Should().Be(RaftRole.Leader);
+        node.Configuration.Should().Be(ThreeVoters, "C stopped asking to leave");
+    }
+
+    [Fact]
     public void Node_that_leaves_without_being_a_member_is_tombstoned_so_it_is_never_added()
     {
         var (node, now) = CommittedLeader();

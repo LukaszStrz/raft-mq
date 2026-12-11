@@ -172,7 +172,8 @@ public interface IRaftNode : IAsyncDisposable
     /// <exception cref="TimeoutException">
     /// The cluster did not remove the node within the leave timeout (10 seconds), for example
     /// because no leader is reachable. The node gave up leaving and still runs as a member; call
-    /// again, or dispose of it.
+    /// again, or dispose of it. A leader that heard the node just before it gave up may still
+    /// remove it within a few discovery heartbeats; the node then wipes its storage and stops.
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// The node is the only voter of its cluster, so there is no one to hand the cluster to; or the
