@@ -385,6 +385,12 @@ commit                               a node commits once every member has locked
   incarnation = hash(A,B,C); Raft messages flow; an election follows
 ```
 
+A node does not lock within one and a half discovery intervals of its start, nor while it hears
+a `Heartbeat` from a member of an existing incarnation (any role, with an `incarnationSet` that
+hashes to the sender's incarnation) within the peer expiry, unless it first heard one more than
+`BootstrapTimeout` ago. This only delays a lock: it keeps new nodes from forming a rival cluster
+while an existing one elects a leader, and needs no extra message field.
+
 A node locks at most one set, ever. If it has not committed within `BootstrapTimeout` of locking,
 it gives up its node id, wipes its storage and stops, and the host starts a new node. With
 `Single`, a node forms a one-node cluster at once, without messages.

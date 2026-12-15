@@ -30,6 +30,16 @@ namespace RaftMq.Engine;
 /// member locked it, so two committed sets never share a member.
 /// </para>
 /// <para>
+/// Wait: a node never locks within <see cref="ListeningWindow"/> of its start, so that it hears
+/// every live node once, and it does not lock while it hears members of an existing cluster of its
+/// name (any role, as long as their heartbeat names a first configuration that hashes to their
+/// incarnation), for at most <see cref="Timeout"/> after it first heard one (counted again after
+/// a silence longer than <see cref="PeerExpiry"/>). Such a cluster may be
+/// electing a leader; once the leader is heard, the node joins it. Without this wait, nodes that
+/// start together while that cluster has no leader would form a rival cluster of the same name.
+/// Waiting only delays a lock, so it does not touch the safety rule below.
+/// </para>
+/// <para>
 /// Join: a node that has not locked and hears a leader of a cluster it does not belong to joins
 /// it (<see cref="JoinCluster"/>). Abandon: a node that has locked but not committed within the
 /// bootstrap timeout gives up its identity (<see cref="AbandonIdentity"/>); a node that has not
@@ -46,7 +56,10 @@ internal sealed class BootstrapHandshake
 
     private readonly Dictionary<NodeId, Peer> _peers = [];
     private readonly Dictionary<NodeId, ImmutableSortedSet<NodeId>> _locks = [];
+    private readonly DateTimeOffset _startedAt;
     private DateTimeOffset _lockedAt;
+    private DateTimeOffset? _memberFirstHeard;
+    private DateTimeOffset _memberLastHeard;
     private bool _done;
 
     /// <summary>
@@ -56,23 +69,31 @@ internal sealed class BootstrapHandshake
     /// <param name="expected">How many nodes form the first configuration.</param>
     /// <param name="storedLock">The set this node locked before it restarted, or <see langword="null"/>.</param>
     /// <param name="peerExpiry">How long a node stays in the proposals after it was last heard.</param>
-    /// <param name="timeout">How long after locking the node may take to commit before it abandons its identity.</param>
+    /// <param name="listeningWindow">How long after its start the node listens before it may lock a set.</param>
+    /// <param name="timeout">
+    /// How long after locking the node may take to commit before it abandons its identity, and how
+    /// long at most it waits for a leader of an existing cluster whose members it hears.
+    /// </param>
     /// <param name="now">The current time.</param>
     public BootstrapHandshake(
         NodeId self,
         int expected,
         ImmutableSortedSet<NodeId>? storedLock,
         TimeSpan peerExpiry,
+        TimeSpan listeningWindow,
         TimeSpan timeout,
         DateTimeOffset now)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(expected, 1);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(peerExpiry, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThan(listeningWindow, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
         Self = self;
         Expected = expected;
         PeerExpiry = peerExpiry;
+        ListeningWindow = listeningWindow;
         Timeout = timeout;
+        _startedAt = now;
         if (storedLock is not null)
         {
             Lock = storedLock;
@@ -100,7 +121,13 @@ internal sealed class BootstrapHandshake
     public TimeSpan PeerExpiry { get; }
 
     /// <summary>
-    /// Gets how long after locking the node may take to commit.
+    /// Gets how long after its start the node listens before it may lock a set.
+    /// </summary>
+    public TimeSpan ListeningWindow { get; }
+
+    /// <summary>
+    /// Gets how long after locking the node may take to commit, and how long at most it waits for
+    /// a leader of an existing cluster whose members it hears.
     /// </summary>
     public TimeSpan Timeout { get; }
 
@@ -174,8 +201,20 @@ internal sealed class BootstrapHandshake
         Track(from, new Peer(now, incarnation.Length == 0, proposed));
         RecordLock(from, locked);
 
-        if (isLeader && incarnation.Length > 0 && incarnationSet.Count > 0
-            && IncarnationOf(incarnationSet) == incarnation)
+        var member = incarnation.Length > 0 && incarnationSet.Count > 0 && IncarnationOf(incarnationSet) == incarnation;
+        if (member)
+        {
+            // A member of an existing cluster, of any role: wait for its leader rather than form a rival.
+            // After a silence longer than the peer expiry, a new wait starts with its own timeout.
+            if (_memberFirstHeard is null || now - _memberLastHeard > PeerExpiry)
+            {
+                _memberFirstHeard = now;
+            }
+
+            _memberLastHeard = now;
+        }
+
+        if (member && isLeader)
         {
             if (Lock is not null)
             {
@@ -253,7 +292,7 @@ internal sealed class BootstrapHandshake
         }
 
         Proposal = ChooseProposal(now);
-        if (Proposal.Count > 0 && Proposal.Contains(Self)
+        if (!IsWaiting(now) && Proposal.Count > 0 && Proposal.Contains(Self)
             && Proposal.All(m => m == Self || (Heard(m, now, out var peer) && peer.Proposed.SetEquals(Proposal))))
         {
             Lock = Proposal;
@@ -263,6 +302,14 @@ internal sealed class BootstrapHandshake
 
         return BootstrapDecision.None;
     }
+
+    /// <summary>
+    /// Whether the node may not lock yet: it is still listening after its start, or it hears
+    /// members of an existing cluster and has not waited for their leader longer than the timeout.
+    /// </summary>
+    private bool IsWaiting(DateTimeOffset now) =>
+        now - _startedAt < ListeningWindow
+        || (_memberFirstHeard is { } first && now - _memberLastHeard <= PeerExpiry && now - first < Timeout);
 
     private ImmutableSortedSet<NodeId> ChooseProposal(DateTimeOffset now)
     {

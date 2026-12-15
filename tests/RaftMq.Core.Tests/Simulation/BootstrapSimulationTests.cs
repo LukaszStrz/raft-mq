@@ -2,7 +2,8 @@ namespace RaftMq.Tests.Simulation;
 
 /// <summary>
 /// Runs the deterministic bootstrap simulation over the same seeds as <see cref="SimulationTests"/>:
-/// concurrent starts of <c>n</c>, <c>n + 1</c> and <c>2n</c> nodes under loss, reordering, partitions
+/// concurrent starts of <c>n</c>, <c>n + 1</c> and <c>2n</c> nodes, and of <c>n</c> new nodes beside a
+/// cluster that is electing a leader, under loss, reordering, partitions
 /// and crashes must never commit two sets that share a node, and must eventually give every node a
 /// configuration.
 /// </summary>
@@ -32,7 +33,7 @@ public sealed class BootstrapSimulationTests
             joined |= !summary.Contains(", 0 joins", StringComparison.Ordinal);
         }
 
-        scenarios.Should().BeEquivalentTo(["n", "n + 1", "2n"]);
+        scenarios.Should().BeEquivalentTo(["n", "n + 1", "2n", "burst"]);
         joined.Should().BeTrue("nodes outside the first set join it");
         abandoned.Should().BeTrue("crashes and loss leave some locked sets that never form");
     }

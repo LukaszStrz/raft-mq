@@ -8,8 +8,10 @@ public sealed class BootstrapHandshakeTests
 {
     private static readonly TimeSpan Expiry = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Window = TimeSpan.FromSeconds(1.5);
     private static readonly ImmutableSortedSet<NodeId> Abc = [A, B, C];
     private static readonly ImmutableSortedSet<NodeId> Empty = [];
+    private static readonly string Incarnation = RaftNode.IncarnationOf(ThreeVoters);
 
     [Fact]
     public void Proposes_nothing_until_it_heard_enough_nodes_then_the_lowest_ids()
@@ -235,7 +237,7 @@ public sealed class BootstrapHandshakeTests
     [Fact]
     public void A_node_restarted_with_a_stored_lock_resumes_it()
     {
-        var handshake = new BootstrapHandshake(B, 3, Abc, Expiry, Timeout, T0);
+        var handshake = new BootstrapHandshake(B, 3, Abc, Expiry, TimeSpan.Zero, Timeout, T0);
 
         handshake.Proposal.Should().Equal(A, B, C);
         handshake.IsLockStored.Should().BeTrue();
@@ -249,7 +251,7 @@ public sealed class BootstrapHandshakeTests
     [Fact]
     public void One_expected_member_locks_and_commits_alone()
     {
-        var handshake = new BootstrapHandshake(A, 1, null, Expiry, Timeout, T0);
+        var handshake = new BootstrapHandshake(A, 1, null, Expiry, TimeSpan.Zero, Timeout, T0);
 
         handshake.Tick(T0).Should().BeOfType<LockSet>().Which.Set.Should().Equal(A);
         handshake.LockPersisted(T0).Should().BeOfType<CommitSet>();
@@ -268,13 +270,110 @@ public sealed class BootstrapHandshakeTests
     }
 
     [Fact]
+    public void Does_not_lock_within_the_listening_window()
+    {
+        var handshake = Create(A, Window);
+
+        Hear(handshake, B, proposed: Abc).Should().Be(BootstrapDecision.None);
+        Hear(handshake, C, proposed: Abc, at: T0 + Window - TimeSpan.FromTicks(1)).Should().Be(BootstrapDecision.None);
+        handshake.Proposal.Should().Equal(A, B, C);
+        handshake.Lock.Should().BeNull();
+
+        handshake.Tick(T0 + Window).Should().BeOfType<LockSet>().Which.Set.Should().Equal(A, B, C);
+    }
+
+    [Fact]
+    public void Waits_while_it_hears_a_follower_of_an_existing_cluster_and_joins_its_leader()
+    {
+        var handshake = Create(D, Window);
+        ImmutableSortedSet<NodeId> own = [D, E, L];
+        var at = T0 + Window;
+
+        // B follows the cluster of A, B, C, whose leader is gone: without the wait, D, E and L would form a rival.
+        Hear(handshake, B, incarnation: Incarnation, incarnationSet: Abc, at: at);
+        Hear(handshake, E, proposed: own, at: at);
+        Hear(handshake, L, proposed: own, at: at).Should().Be(BootstrapDecision.None);
+        handshake.Tick(at + TimeSpan.FromSeconds(1)).Should().Be(BootstrapDecision.None);
+        handshake.Proposal.Should().Equal(D, E, L);
+        handshake.Lock.Should().BeNull("a follower of an existing cluster was heard");
+
+        Hear(handshake, B, incarnation: Incarnation, incarnationSet: Abc, at: at + TimeSpan.FromSeconds(2));
+        var decision = Hear(handshake, C, incarnation: Incarnation, isLeader: true, incarnationSet: Abc, at: at + TimeSpan.FromSeconds(3));
+
+        decision.Should().BeOfType<JoinCluster>().Which.Set.Should().Equal(A, B, C);
+    }
+
+    [Fact]
+    public void Locks_once_the_members_it_heard_fall_silent()
+    {
+        var handshake = Create(D, Window);
+        ImmutableSortedSet<NodeId> own = [D, E, L];
+        Hear(handshake, B, incarnation: Incarnation, incarnationSet: Abc, at: T0);
+        var later = T0 + Expiry;
+        Hear(handshake, E, proposed: own, at: later);
+        Hear(handshake, L, proposed: own, at: later).Should().Be(BootstrapDecision.None, "B was heard within the peer expiry");
+
+        handshake.Tick(later + TimeSpan.FromTicks(1)).Should().BeOfType<LockSet>().Which.Set.Should().Equal(D, E, L);
+    }
+
+    [Fact]
+    public void Locks_after_the_timeout_when_members_are_heard_but_no_leader()
+    {
+        var handshake = Create(D, Window);
+        ImmutableSortedSet<NodeId> own = [D, E, L];
+        var first = T0 + TimeSpan.FromSeconds(1);
+        for (var at = first; at < first + Timeout; at += TimeSpan.FromSeconds(1))
+        {
+            Hear(handshake, B, incarnation: Incarnation, incarnationSet: Abc, at: at);
+            Hear(handshake, E, proposed: own, at: at);
+            Hear(handshake, L, proposed: own, at: at).Should().Be(BootstrapDecision.None);
+        }
+
+        handshake.Tick(first + Timeout).Should().BeOfType<LockSet>().Which.Set.Should().Equal(D, E, L);
+    }
+
+    [Fact]
+    public void A_member_heard_again_after_a_silence_starts_a_new_wait()
+    {
+        var handshake = Create(D, Window);
+        ImmutableSortedSet<NodeId> own = [D, E, L];
+        Hear(handshake, B, incarnation: Incarnation, incarnationSet: Abc, at: T0);
+
+        // Long after B fell silent and the timeout passed, C of the same cluster is heard.
+        var later = T0 + Timeout + Expiry;
+        Hear(handshake, C, incarnation: Incarnation, incarnationSet: Abc, at: later);
+        Hear(handshake, E, proposed: own, at: later);
+        Hear(handshake, L, proposed: own, at: later).Should().Be(BootstrapDecision.None, "a new wait started when C was heard");
+
+        handshake.Tick(later + Expiry).Should().Be(BootstrapDecision.None);
+        handshake.Lock.Should().BeNull();
+    }
+
+    [Fact]
+    public void A_heartbeat_whose_set_does_not_hash_to_its_incarnation_does_not_hold_the_lock()
+    {
+        var handshake = Create(D, Window);
+        ImmutableSortedSet<NodeId> own = [D, E, L];
+        var at = T0 + Window;
+        Hear(handshake, B, incarnation: "forged", incarnationSet: Abc, at: at);
+        Hear(handshake, C, incarnation: Incarnation, incarnationSet: [], at: at);
+        Hear(handshake, E, proposed: own, at: at);
+
+        Hear(handshake, L, proposed: own, at: at).Should().BeOfType<LockSet>().Which.Set.Should().Equal(D, E, L);
+    }
+
+    [Fact]
     public void Incarnation_is_independent_of_order_and_matches_the_configuration_hash()
     {
         BootstrapHandshake.IncarnationOf([C, A, B]).Should().Be(RaftNode.IncarnationOf(ThreeVoters));
         BootstrapHandshake.IncarnationOf([A, B, D]).Should().NotBe(RaftNode.IncarnationOf(ThreeVoters));
     }
 
-    private static BootstrapHandshake Create(NodeId self) => new(self, 3, null, Expiry, Timeout, T0);
+    /// <summary>
+    /// A handshake of <paramref name="self"/> started at <see cref="T0"/>. Most tests leave out the
+    /// listening window, so that they can lock at once; the gate tests set it.
+    /// </summary>
+    private static BootstrapHandshake Create(NodeId self, TimeSpan? window = null) => new(self, 3, null, Expiry, window ?? TimeSpan.Zero, Timeout, T0);
 
     /// <summary>
     /// A handshake of <paramref name="self"/> that just decided to lock A, B, C.

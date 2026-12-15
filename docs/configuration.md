@@ -73,7 +73,7 @@ The defaults suit a broker hop of about 1 to 10 ms.
 | `ElectionTimeoutMin` | 1 s | Shortest election timeout. A follower that hears no leader for a random time between the minimum and maximum starts an election. |
 | `ElectionTimeoutMax` | 2 s | Longest election timeout. |
 | `DiscoveryHeartbeatInterval` | 1 s | How often the node announces itself on the control channel. |
-| `BootstrapTimeout` | 30 s | How long a node that locked a bootstrap set waits for it to form before it gives up its identity. |
+| `BootstrapTimeout` | 30 s | How long a node that locked a bootstrap set waits for it to form before it gives up its identity. Also how long, at most, a starting node waits for the leader of an existing cluster whose members it hears before it bootstraps on its own. |
 | `StaleNodeTimeout` | 30 s | How long a member may stay silent before the leader demotes it (a voter) or removes it (a learner). |
 | `LeaveTimeout` | 10 s | How long `LeaveAsync` waits for the cluster to remove the node before it throws `TimeoutException`. |
 | `ClientSessionTimeout` | 1 h | How long, in cluster time, a node's client session may stay idle before every node forgets it. |

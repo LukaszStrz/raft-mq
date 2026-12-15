@@ -102,7 +102,8 @@ public sealed class RaftMqOptions
 
     /// <summary>
     /// Gets or sets how long a node that locked a bootstrap set waits for it to commit before it
-    /// gives up its identity. The default is 30 s.
+    /// gives up its identity, and how long at most a starting node waits for the leader of an
+    /// existing cluster whose members it hears before it bootstraps on its own. The default is 30 s.
     /// </summary>
     public TimeSpan BootstrapTimeout { get; set; } = RaftTimingOptions.Default.BootstrapTimeout;
 

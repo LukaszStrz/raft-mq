@@ -33,7 +33,8 @@ internal sealed record RaftTimingOptions
 
     /// <summary>
     /// Gets how long a node that locked a bootstrap set may take to commit it before it gives up
-    /// its identity: it wipes its storage and stops.
+    /// its identity: it wipes its storage and stops. Also how long at most a starting node waits
+    /// for the leader of an existing cluster whose members it hears before it locks a set of its own.
     /// </summary>
     public TimeSpan BootstrapTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -42,6 +43,13 @@ internal sealed record RaftTimingOptions
     /// still counts it: five discovery heartbeat intervals.
     /// </summary>
     public TimeSpan BootstrapPeerExpiry => DiscoveryHeartbeatInterval * 5;
+
+    /// <summary>
+    /// Gets how long a bootstrapping node listens on the control channel before it may lock a
+    /// set: one and a half discovery heartbeat intervals, so that it hears every live node,
+    /// members of an existing cluster included, at least once.
+    /// </summary>
+    public TimeSpan BootstrapListeningWindow => DiscoveryHeartbeatInterval * 1.5;
 
     /// <summary>
     /// Gets how long a leaving node waits to be removed before it gives up leaving. The node
