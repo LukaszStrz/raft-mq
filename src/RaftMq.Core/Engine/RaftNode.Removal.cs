@@ -60,7 +60,7 @@ internal sealed partial class RaftNode
         Publish(new RaftStatus(RaftRole.Follower, _machine.CurrentTerm, null));
         FailQueuedProposals();
         FailReads();
-        FailForwards(null);
+        FailAllForwards();
         FailMembershipWaiters();
         await DisposeQuietlyAsync(_transport).ConfigureAwait(false);
         await _applier.DisposeAsync().ConfigureAwait(false);

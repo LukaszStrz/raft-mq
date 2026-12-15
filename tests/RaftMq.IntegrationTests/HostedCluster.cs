@@ -116,6 +116,37 @@ internal sealed class HostedCluster : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Proposes <paramref name="command"/> through <paramref name="node"/> the way an application
+    /// should when elections can happen: until <see cref="WaitTimeout"/>, a
+    /// <see cref="NotLeaderException"/> is retried (with the same id once one was issued), and a
+    /// <see cref="ProposalOutcomeUnknownException"/> with the same id, so the command applies at most once.
+    /// </summary>
+    public static async Task<ReadOnlyMemory<byte>> ProposeAsync(HostedNode node, byte[] command)
+    {
+        var deadline = DateTime.UtcNow + WaitTimeout;
+        ProposalId? id = null;
+        while (true)
+        {
+            try
+            {
+                return id is { } retry
+                    ? await node.Node.ProposeAsync(command, retry, TestContext.Current.CancellationToken)
+                    : await node.Node.ProposeAsync(command, TestContext.Current.CancellationToken);
+            }
+            catch (NotLeaderException) when (DateTime.UtcNow < deadline)
+            {
+                // No leader known, or the leader just changed: nothing new was proposed.
+            }
+            catch (ProposalOutcomeUnknownException e) when (e.ProposalId is { } unknown && DateTime.UtcNow < deadline)
+            {
+                id = unknown;
+            }
+
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
+    }
+
     public static byte[] Set(string key, string value) => KeyValueStateMachine.SetCommand(key, Encoding.UTF8.GetBytes(value));
 
     public async ValueTask DisposeAsync()

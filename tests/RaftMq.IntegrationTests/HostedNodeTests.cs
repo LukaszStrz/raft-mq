@@ -30,7 +30,7 @@ public sealed class HostedNodeTests : IAsyncLifetime
 
         var leader = HostedCluster.Leader(nodes)!;
         leader.Node.Configuration.Voters.Should().BeEquivalentTo(nodes.Select(node => node.Node.Id));
-        await nodes[0].Node.ProposeAsync(HostedCluster.Set("k", "v"), TestContext.Current.CancellationToken);
+        await HostedCluster.ProposeAsync(nodes[0], HostedCluster.Set("k", "v"));
         await HostedCluster.WaitUntilAsync(() => nodes.All(node => node.State.Count == 1), "every node to apply the command");
     }
 
@@ -44,7 +44,7 @@ public sealed class HostedNodeTests : IAsyncLifetime
         await HostedCluster.WaitUntilAsync(
             () => HostedCluster.Leader(_cluster.Nodes) is { } leader && leader.Node.Configuration.IsVoter(joiner.Node.Id),
             "the joiner to become a voter");
-        await nodes[0].Node.ProposeAsync(HostedCluster.Set("after", "join"), TestContext.Current.CancellationToken);
+        await HostedCluster.ProposeAsync(nodes[0], HostedCluster.Set("after", "join"));
         await HostedCluster.WaitUntilAsync(() => joiner.State.TryGetValue("after", out _), "the joiner to apply a command");
     }
 
@@ -78,7 +78,7 @@ public sealed class HostedNodeTests : IAsyncLifetime
             "a remaining node to lead without the old leader");
         var next = HostedCluster.Leader(rest)!;
         next.Node.Configuration.IsTombstoned(id).Should().BeTrue();
-        await rest[0].Node.ProposeAsync(HostedCluster.Set("after", "leader left"), TestContext.Current.CancellationToken);
+        await HostedCluster.ProposeAsync(rest[0], HostedCluster.Set("after", "leader left"));
     }
 
     [Fact]
@@ -148,7 +148,7 @@ public sealed class HostedNodeTests : IAsyncLifetime
         var nodes = await _cluster.StartClusterAsync(3, SmallSnapshots);
         for (var i = 0; i < 30; i++)
         {
-            await nodes[0].Node.ProposeAsync(HostedCluster.Set($"key{i}", $"value{i}"), TestContext.Current.CancellationToken);
+            await HostedCluster.ProposeAsync(nodes[0], HostedCluster.Set($"key{i}", $"value{i}"));
         }
 
         await HostedCluster.WaitUntilAsync(
@@ -170,7 +170,7 @@ public sealed class HostedNodeTests : IAsyncLifetime
         var victim = nodes.First(node => node != leader);
         var oldId = victim.Node.Id;
         var oldState = victim.State;
-        await leader.Node.ProposeAsync(HostedCluster.Set("before", "removal"), TestContext.Current.CancellationToken);
+        await HostedCluster.ProposeAsync(leader, HostedCluster.Set("before", "removal"));
 
         await leader.Node.RemoveMemberAsync(oldId, TestContext.Current.CancellationToken);
 

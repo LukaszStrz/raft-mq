@@ -208,6 +208,82 @@ public sealed class ProposalForwardingTests
         node.LeaderId.Should().Be(C);
     }
 
+    [Fact]
+    public async Task Forward_survives_a_pre_vote_and_completes_with_the_leaders_later_answer()
+    {
+        await using var kit = new NodeTestKit();
+        var (node, leader) = await StartFollowerOfAsync(kit, B);
+
+        var proposal = node.ProposeAsync(new byte[] { 1 }, TestContext.Current.CancellationToken);
+        var forward = await ReceiveForwardAsync(leader);
+        await PreVoteAsync(kit, node);
+
+        proposal.IsCompleted.Should().BeFalse("a pre-vote keeps the term, so the leader may still answer");
+        node.PendingForwardCount.Should().Be(1);
+        await leader.SendAsync(A, 1, new AppendEntries(0, 0, [], 0), ThreeVotersIncarnation);
+        await leader.SendAsync(A, 1, new ForwardProposalResult(forward.ProposalId, ForwardProposalStatus.Applied, "done"u8.ToArray(), null), ThreeVotersIncarnation);
+
+        (await proposal).ToArray().Should().Equal("done"u8.ToArray());
+        node.LeaderId.Should().Be(B);
+        node.Term.Should().Be(1);
+        node.PendingForwardCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Forward_kept_through_a_pre_vote_fails_once_the_term_moves_on()
+    {
+        await using var kit = new NodeTestKit();
+        var (node, leader) = await StartFollowerOfAsync(kit, B);
+        var candidate = await kit.StartPeerAsync(C);
+
+        var proposal = node.ProposeAsync(new byte[] { 1 }, TestContext.Current.CancellationToken);
+        await ReceiveForwardAsync(leader);
+        await PreVoteAsync(kit, node);
+        proposal.IsCompleted.Should().BeFalse();
+
+        await candidate.SendAsync(A, 2, new RequestVote(0, 0, PreVote: false, LeadershipTransfer: false), ThreeVotersIncarnation);
+
+        var wait = () => proposal;
+        await wait.Should().ThrowAsync<ProposalOutcomeUnknownException>();
+        node.Term.Should().Be(2);
+        node.LeaderId.Should().BeNull();
+        node.PendingForwardCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Forward_kept_through_a_pre_vote_fails_at_the_message_ttl_without_an_answer()
+    {
+        await using var kit = new NodeTestKit();
+        var (node, leader) = await StartFollowerOfAsync(kit, B);
+
+        var proposal = node.ProposeAsync(new byte[] { 1 }, TestContext.Current.CancellationToken);
+        await ReceiveForwardAsync(leader);
+        await PreVoteAsync(kit, node);
+        proposal.IsCompleted.Should().BeFalse();
+
+        // Nobody answers the pre-vote, so A keeps pre-voting in term 1 until the TTL ends the wait.
+        kit.Time.Advance(RaftTimingOptions.Default.ElectionTimeoutMax * 2);
+        await kit.SettleAsync();
+
+        var wait = () => proposal;
+        await wait.Should().ThrowAsync<ProposalOutcomeUnknownException>();
+        node.Term.Should().Be(1);
+        node.PendingForwardCount.Should().Be(0);
+    }
+
+    /// <summary>
+    /// Lets node A miss its leader's heartbeats until it starts a pre-vote, which clears the leader
+    /// but keeps the term.
+    /// </summary>
+    private static async Task PreVoteAsync(NodeTestKit kit, RaftNode node)
+    {
+        kit.Time.Advance(RaftTimingOptions.Default.ElectionTimeoutMax);
+        await kit.SettleAsync();
+        node.Role.Should().Be(RaftRole.PreCandidate);
+        node.LeaderId.Should().BeNull();
+        node.Term.Should().Be(1);
+    }
+
     private static async Task<RaftNode> StartSingleAsync(NodeTestKit kit)
     {
         var node = await kit.StartAsync(A, OneVoter);

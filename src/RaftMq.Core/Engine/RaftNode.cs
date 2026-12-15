@@ -556,7 +556,7 @@ internal sealed partial class RaftNode : IRaftNode
         await _discoveryTimer.DisposeAsync().ConfigureAwait(false);
         FailQueuedProposals();
         FailReads();
-        FailForwards(null);
+        FailAllForwards();
         FailMembershipWaiters();
         FinishLeaveWaiters();
         await _applier.DisposeAsync().ConfigureAwait(false);
@@ -932,7 +932,7 @@ internal sealed partial class RaftNode : IRaftNode
             Publish(new RaftStatus(RaftRole.Follower, _machine.CurrentTerm, null));
             FailQueuedProposals();
             FailReads();
-            FailForwards(null);
+            FailAllForwards();
             FailMembershipWaiters();
             FinishLeaveWaiters();
             await DisposeQuietlyAsync(_transport).ConfigureAwait(false);
@@ -1192,7 +1192,7 @@ internal sealed partial class RaftNode : IRaftNode
         if (result.StatusChanged is { } status)
         {
             Publish(status);
-            FailForwards(status.Leader);
+            FailStaleForwards(status.Leader, status.Term);
             LogStatusChanged(_logger, Id, status.Role, status.Term, status.Leader);
             if (status.Role == RaftRole.Candidate)
             {
