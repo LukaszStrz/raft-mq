@@ -14,8 +14,8 @@ public sealed class LogEndpointTests
         await using var cluster = new SampleCluster();
         var nodes = await cluster.StartAsync(3, "3");
         var leader = await SampleCluster.WaitForLeaderAsync(nodes);
-        await nodes[0].Http.PutAsync(Uri("/kv/color"), Text("blue"), Ct);
-        await nodes[0].Http.DeleteAsync(Uri("/kv/color"), Ct);
+        (await nodes[0].Http.PutAsync(Uri("/kv/color"), Text("blue"), Ct)).EnsureSuccessStatusCode();
+        (await nodes[0].Http.DeleteAsync(Uri("/kv/color"), Ct)).EnsureSuccessStatusCode();
 
         foreach (var node in nodes)
         {

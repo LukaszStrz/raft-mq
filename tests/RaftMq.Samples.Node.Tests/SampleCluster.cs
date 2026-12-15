@@ -43,7 +43,10 @@ internal sealed class SampleCluster : IAsyncDisposable
         await EventuallyAsync(async () =>
         {
             var statuses = await Task.WhenAll(members.Select(static node => node.StatusAsync()));
-            leader = statuses.SingleOrDefault(static status => status is { Role: "Leader" });
+            // Right after an election, a deposed leader can still report Leader until it hears the
+            // new term, so two leaders can show at once: wait until only one is left.
+            var leaders = statuses.Where(static status => status is { Role: "Leader" }).ToList();
+            leader = leaders.Count == 1 ? leaders[0] : null;
             return leader is not null
                 && statuses.All(status => status is not null && status.LeaderId == leader.Id && status.Voters.Length == members.Count);
         });
@@ -68,13 +71,18 @@ internal sealed class SampleCluster : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Faster than the defaults, but with election timeouts long enough that a busy CI runner
+    /// (test assemblies run in parallel) doesn't start elections the tests don't expect: these
+    /// tests write over HTTP, which has no proposal id to retry with after a leader change.
+    /// </summary>
     private static void FastTiming(RaftMqOptions options)
     {
-        options.HeartbeatInterval = TimeSpan.FromMilliseconds(30);
-        options.ElectionTimeoutMin = TimeSpan.FromMilliseconds(200);
-        options.ElectionTimeoutMax = TimeSpan.FromMilliseconds(400);
+        options.HeartbeatInterval = TimeSpan.FromMilliseconds(100);
+        options.ElectionTimeoutMin = TimeSpan.FromMilliseconds(1000);
+        options.ElectionTimeoutMax = TimeSpan.FromMilliseconds(2000);
         options.DiscoveryHeartbeatInterval = TimeSpan.FromMilliseconds(100);
-        options.StaleNodeTimeout = TimeSpan.FromSeconds(2);
+        options.StaleNodeTimeout = TimeSpan.FromSeconds(5);
         options.LeaveTimeout = TimeSpan.FromSeconds(5);
         options.BootstrapTimeout = TimeSpan.FromSeconds(10);
     }
