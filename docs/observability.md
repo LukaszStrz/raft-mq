@@ -123,6 +123,7 @@ Event ids are unique within each assembly. These are the ones worth an alert or 
 | 2, 8 | Warning | `RabbitMqTransport` | The connection was lost, and a reconnect attempt failed. |
 | 9 | Information | `RabbitMqTransport` | Reconnected. |
 | 10 | Warning | `RabbitMqTransport` | The broker blocks publishing (for example on a memory alarm); messages are dropped until it unblocks. |
+| 13 | Warning | `RabbitMqTransport` | An incoming message larger than `MaxMessageSize` was dropped: a peer sends larger messages than this node accepts. At most one warning a minute; the rest are logged at Debug. |
 
 ## Metrics
 
@@ -169,7 +170,8 @@ Message types are tagged in snake case, such as `append_entries`, `request_vote`
 A transport drops messages of its own, which it reports in its own meter. The RabbitMQ plugin's
 meter, `RaftMq.Transport.RabbitMQ` (`RabbitMqTransport.MeterName`), has the counter
 `raftmq.transport.rabbitmq.dropped_messages`, tagged `reason`: `disconnected`, `blocked`,
-`oversized` or `publish_failed`.
+`oversized` or `publish_failed` for outgoing messages, and `oversized_inbound` for incoming
+messages larger than the node's `MaxMessageSize`.
 
 ### Histogram
 

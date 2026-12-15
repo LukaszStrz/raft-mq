@@ -9,6 +9,7 @@ public sealed class RabbitMqTransportOptionsTests
 
         options.ConnectionString.Should().Be("amqp://guest:guest@localhost:5672");
         options.MaxMessageSize.Should().Be(16 * 1024 * 1024);
+        options.PrefetchCount.Should().Be(256);
         options.MessageTtl.Should().Be(TimeSpan.FromSeconds(4), "the RPC TTL is 2 x the max election timeout of 2 s");
         options.ReconnectInitialDelay.Should().Be(TimeSpan.FromMilliseconds(250));
         options.ReconnectMaxDelay.Should().Be(TimeSpan.FromSeconds(5));
@@ -48,6 +49,28 @@ public sealed class RabbitMqTransportOptionsTests
 
         options.Invoking(o => o.Validate()).Should().Throw<ArgumentException>()
             .WithParameterName(nameof(RabbitMqTransportOptions.MaxMessageSize));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(65536)]
+    public void Validate_rejects_an_out_of_range_prefetch_count(int count)
+    {
+        var options = new RabbitMqTransportOptions { PrefetchCount = count };
+
+        options.Invoking(o => o.Validate()).Should().Throw<ArgumentException>()
+            .WithParameterName(nameof(RabbitMqTransportOptions.PrefetchCount));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(65535)]
+    public void Validate_accepts_a_prefetch_count_in_range(int count)
+    {
+        var options = new RabbitMqTransportOptions { PrefetchCount = count };
+
+        options.Invoking(o => o.Validate()).Should().NotThrow();
     }
 
     [Fact]

@@ -21,8 +21,14 @@ namespace RaftMq.Transport.RabbitMQ;
 /// </para>
 /// <para>
 /// A node holds one connection with two channels, one to publish and one to consume. Messages are
-/// published without publisher confirms and without <c>mandatory</c>, and consumed with auto-ack:
-/// Raft tolerates lost messages and resends what matters. Because the inbox is exclusive, a second
+/// published without publisher confirms and without <c>mandatory</c>: Raft tolerates lost messages
+/// and resends what matters. The inbox is consumed with manual acks and a prefetch of
+/// <see cref="RabbitMqTransportOptions.PrefetchCount"/>, and every message is acked, in batches of up
+/// to a quarter of the prefetch, once <see cref="TransportContext.OnMessage"/> has handled it (or it
+/// was dropped), so a node that falls
+/// behind leaves the rest in the broker, where <see cref="RabbitMqTransportOptions.MessageTtl"/>
+/// discards stale ones, instead of buffering them in memory. An incoming message larger than
+/// <see cref="MaxMessageSize"/> is dropped before it is copied. Because the inbox is exclusive, a second
 /// process that starts with a node id that is already live fails to declare it, and
 /// <see cref="StartAsync"/> throws <see cref="InvalidOperationException"/>.
 /// </para>
@@ -54,14 +60,18 @@ public sealed partial class RabbitMqTransport : ITransport
 {
     /// <summary>
     /// The name of the <see cref="Meter"/> the transport reports to. Its counter
-    /// <c>raftmq.transport.rabbitmq.dropped_messages</c> counts outgoing messages the transport dropped,
-    /// with the tag <c>reason</c>: <c>disconnected</c>, <c>blocked</c>, <c>oversized</c> or
-    /// <c>publish_failed</c>.
+    /// <c>raftmq.transport.rabbitmq.dropped_messages</c> counts messages the transport dropped, with
+    /// the tag <c>reason</c>: <c>disconnected</c>, <c>blocked</c>, <c>oversized</c> or
+    /// <c>publish_failed</c> for outgoing messages, and <c>oversized_inbound</c> for incoming ones.
     /// </summary>
     public const string MeterName = "RaftMq.Transport.RabbitMQ";
 
     // AMQP reply code a broker sends when another connection holds an exclusive queue.
     private const ushort ResourceLocked = 405;
+
+    // At most one warning per this many milliseconds for dropped oversized incoming messages; the
+    // others are logged at Debug, so a misconfigured peer that retries does not flood the log.
+    private const long OversizedInboundWarningIntervalMs = 60_000;
 
     // How long closing a session waits for the broker to delete the inbox before it closes anyway.
     private static readonly TimeSpan s_inboxDeleteTimeout = TimeSpan.FromSeconds(5);
@@ -70,7 +80,7 @@ public sealed partial class RabbitMqTransport : ITransport
     private static readonly Counter<long> s_droppedMessages = s_meter.CreateCounter<long>(
         "raftmq.transport.rabbitmq.dropped_messages",
         unit: "{message}",
-        description: "Outgoing messages the RabbitMQ transport dropped instead of sending.");
+        description: "Messages the RabbitMQ transport dropped: outgoing ones it did not send, and incoming ones larger than MaxMessageSize.");
 
     // Set while the supervisor runs a StateChanged handler, so DisposeAsync called from that handler
     // does not wait for the supervisor and deadlock.
@@ -78,6 +88,7 @@ public sealed partial class RabbitMqTransport : ITransport
 
     private readonly RabbitMqTransportOptions _options;
     private readonly ILogger _logger;
+    private readonly int _ackBatch;
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _publishLock = new(1, 1);
     private readonly SemaphoreSlim _sessionLost = new(0, 1);
@@ -94,6 +105,7 @@ public sealed partial class RabbitMqTransport : ITransport
     private bool _started;
     private bool _disposed;
     private long _droppedMessageCount;
+    private long _nextOversizedInboundWarning;
     private volatile TransportState _state;
 
     /// <summary>
@@ -122,10 +134,12 @@ public sealed partial class RabbitMqTransport : ITransport
             ConnectionString = options.ConnectionString,
             MessageTtl = options.MessageTtl,
             MaxMessageSize = options.MaxMessageSize,
+            PrefetchCount = options.PrefetchCount,
             ReconnectInitialDelay = options.ReconnectInitialDelay,
             ReconnectMaxDelay = options.ReconnectMaxDelay,
         };
         _logger = logger;
+        _ackBatch = Math.Max(1, _options.PrefetchCount / 4);
     }
 
     /// <inheritdoc />
@@ -142,9 +156,10 @@ public sealed partial class RabbitMqTransport : ITransport
     public TransportState State => _state;
 
     /// <summary>
-    /// Gets how many outgoing messages this transport dropped instead of sending: while it was not
+    /// Gets how many messages this transport dropped: outgoing ones it did not send (while it was not
     /// connected, while the broker blocked publishers, because they were larger than
-    /// <see cref="MaxMessageSize"/>, or because publishing failed.
+    /// <see cref="MaxMessageSize"/>, or because publishing failed), and incoming ones larger than
+    /// <see cref="MaxMessageSize"/>.
     /// </summary>
     public long DroppedMessageCount => Interlocked.Read(ref _droppedMessageCount);
 
@@ -425,9 +440,13 @@ public sealed partial class RabbitMqTransport : ITransport
             var publishChannel = await connection.CreateChannelAsync(cancellationToken: ct).ConfigureAwait(false);
             var session = new Session(connection, consumeChannel, publishChannel, inbox);
 
+            // Manual acks with a prefetch bound what the client buffers: with auto-ack the broker pushes
+            // as fast as it can, and the client queues deliveries without limit while the handler lags.
+            await consumeChannel.BasicQosAsync(prefetchSize: 0, prefetchCount: (ushort)_options.PrefetchCount, global: false, ct).ConfigureAwait(false);
+
             var consumer = new AsyncEventingBasicConsumer(consumeChannel);
             var onMessage = context.OnMessage;
-            consumer.ReceivedAsync += (_, args) => DeliverAsync(onMessage, args);
+            consumer.ReceivedAsync += (_, args) => DeliverAsync(session, onMessage, args);
 
             // Any of these ends the session: a lost connection, a closed channel, or the broker
             // cancelling the consumer because the inbox was deleted.
@@ -452,7 +471,7 @@ public sealed partial class RabbitMqTransport : ITransport
                 return Task.CompletedTask;
             };
 
-            await consumeChannel.BasicConsumeAsync(inbox, autoAck: true, consumerTag: string.Empty, noLocal: false, exclusive: true, arguments: null, consumer, ct).ConfigureAwait(false);
+            await consumeChannel.BasicConsumeAsync(inbox, autoAck: false, consumerTag: string.Empty, noLocal: false, exclusive: true, arguments: null, consumer, ct).ConfigureAwait(false);
             return session;
         }
         catch
@@ -591,20 +610,67 @@ public sealed partial class RabbitMqTransport : ITransport
         }
     }
 
-    private async Task DeliverAsync(Func<InboundMessage, ValueTask> onMessage, BasicDeliverEventArgs args)
+    private async Task DeliverAsync(Session session, Func<InboundMessage, ValueTask> onMessage, BasicDeliverEventArgs args)
     {
-        // The client reuses the body buffer after this handler returns, and the engine keeps the
-        // payload, so it is copied.
-        var payload = args.Body.ToArray();
+        if (args.Body.Length > _options.MaxMessageSize)
+        {
+            // The client accepts up to its own, larger limit (see ConnectAsync), so the node's limit
+            // is applied here, before the body is copied or read.
+            CountDropped("oversized_inbound");
+            LogOversizedInbound(args.Body.Length);
+        }
+        else
+        {
+            // The client reuses the body buffer after this handler returns, and the engine keeps the
+            // payload, so it is copied.
+            var payload = args.Body.ToArray();
+            try
+            {
+                await onMessage(new InboundMessage(payload)).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // A failing callback must not stop the consumer; the message is dropped.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                LogCallbackFailed(_logger, ex);
+            }
+        }
+
+        // Every delivery is acked, dropped ones too, or the prefetch window would fill and stop delivery.
+        // Acks go out in batches (one ack with multiple covers every earlier delivery), which saves a
+        // frame per message. A batch is at most a quarter of the prefetch, so the handled deliveries
+        // still waiting for their ack never fill the window, even when no more messages arrive.
+        session.HandledUnacked++;
+        if (session.HandledUnacked < _ackBatch)
+        {
+            return;
+        }
+
+        session.HandledUnacked = 0;
         try
         {
-            await onMessage(new InboundMessage(payload)).ConfigureAwait(false);
+            await session.ConsumeChannel.BasicAckAsync(args.DeliveryTag, multiple: true, CancellationToken.None).ConfigureAwait(false);
         }
-#pragma warning disable CA1031 // A failing callback must not stop the consumer; the message is dropped.
-        catch (Exception ex)
-#pragma warning restore CA1031
+        catch (Exception ex) when (ex is AlreadyClosedException or OperationInterruptedException or ObjectDisposedException or IOException)
         {
-            LogCallbackFailed(_logger, ex);
+            // The channel is gone, so the session is lost and the supervisor reconnects; the inbox,
+            // with any unacked message, goes away with the connection.
+            LogAckFailed(_logger, ex);
+        }
+    }
+
+    private void LogOversizedInbound(int size)
+    {
+        var now = Environment.TickCount64;
+        var next = Interlocked.Read(ref _nextOversizedInboundWarning);
+        if (now >= next
+            && Interlocked.CompareExchange(ref _nextOversizedInboundWarning, now + OversizedInboundWarningIntervalMs, next) == next)
+        {
+            LogOversizedInboundDropped(_logger, LogLevel.Warning, size, _options.MaxMessageSize);
+        }
+        else
+        {
+            LogOversizedInboundDropped(_logger, LogLevel.Debug, size, _options.MaxMessageSize);
         }
     }
 
@@ -709,6 +775,12 @@ public sealed partial class RabbitMqTransport : ITransport
     [LoggerMessage(EventId = 11, Level = LogLevel.Information, Message = "The RabbitMQ broker unblocked publishing.")]
     private static partial void LogUnblocked(ILogger logger);
 
+    [LoggerMessage(EventId = 13, Message = "Dropped an incoming message of {Size} bytes: larger than MaxMessageSize ({MaxMessageSize} bytes). A peer sends larger messages than this node accepts; use the same MaxMessageSize, MaxBatchBytes and SnapshotChunkBytes on every node. Further drops within a minute are logged at Debug.")]
+    private static partial void LogOversizedInboundDropped(ILogger logger, LogLevel level, int size, int maxMessageSize);
+
+    [LoggerMessage(EventId = 14, Level = LogLevel.Debug, Message = "Acknowledging an incoming message failed: the inbox channel is closed.")]
+    private static partial void LogAckFailed(ILogger logger, Exception exception);
+
     [LoggerMessage(EventId = 12, Level = LogLevel.Debug, Message = "Deleting the inbox before closing the RabbitMQ connection failed; the broker deletes it when the connection is gone.")]
     private static partial void LogInboxDeleteFailed(ILogger logger, Exception exception);
 
@@ -734,5 +806,11 @@ public sealed partial class RabbitMqTransport : ITransport
         }
 
         public bool IsOpen => Connection.IsOpen && ConsumeChannel.IsOpen && PublishChannel.IsOpen;
+
+        /// <summary>
+        /// Gets or sets how many handled deliveries wait for an ack. Only the consumer's handler uses
+        /// it, and the client runs that handler one delivery at a time.
+        /// </summary>
+        public int HandledUnacked { get; set; }
     }
 }

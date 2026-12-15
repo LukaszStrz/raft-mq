@@ -43,7 +43,11 @@ When the node starts, a full batch of `MaxBatchBytes` and a base64-encoded snaps
 largest message (`RabbitMqTransportOptions.MaxMessageSize`). If not, the start fails and the
 message names the setting to lower.
 
-Every node of a cluster should use the same timing settings.
+Every node of a cluster should use the same timing settings. Use the same `MaxMessageSize`,
+`MaxBatchBytes` and `SnapshotChunkBytes` on every node too, or at least make sure each node's
+`MaxMessageSize` is as large as the largest message any other node sends. A node drops incoming
+messages larger than its own `MaxMessageSize`, so a peer that sends bigger batches or snapshot
+chunks can never replicate to it. The node logs a warning (event 13) when that happens.
 
 ## Cluster and identity
 
@@ -104,15 +108,17 @@ chunk sizes with care.
 | --- | --- | --- |
 | `ConnectionString` | `amqp://guest:guest@localhost:5672` | The broker's AMQP URI, such as `amqp://user:password@host:5672/vhost`. Use `amqps://` for TLS. |
 | `MessageTtl` | 4 s | How long a message may wait in a node's inbox before the broker drops it. Keep it about twice `ElectionTimeoutMax`. |
-| `MaxMessageSize` | 16 MiB | Largest message the transport sends or receives. Keep it at or below the broker's `max_message_size`. |
+| `MaxMessageSize` | 16 MiB | Largest message the transport sends or receives. Larger messages are dropped, outgoing and incoming. Keep it at or below the broker's `max_message_size`, and the same on every node. |
+| `PrefetchCount` | 256 | How many delivered messages the node may hold before it has handled them. While the node falls behind, the rest wait in the broker, where `MessageTtl` discards stale ones, instead of filling the node's memory. 1 to 65535. |
 | `ReconnectInitialDelay` | 250 ms | Wait before the first reconnect attempt after the connection is lost. Doubles with each failure. |
 | `ReconnectMaxDelay` | 5 s | Longest wait between reconnect attempts. The transport keeps trying until it is disposed. |
 
 Invalid settings fail the host's start with an `ArgumentException` naming the setting. The broker
 must be reachable when the node starts: the first connection is not retried, so the host's start
 fails. Connections lost later are retried with backoff and jitter, and while the transport is
-disconnected, outgoing messages are dropped (Raft resends what matters). The transport logs through
-the host's `ILoggerFactory`.
+disconnected, outgoing messages are dropped (Raft resends what matters). An incoming message
+larger than `MaxMessageSize` is dropped before it is read, without closing the connection, and
+counted in the transport's metric. The transport logs through the host's `ILoggerFactory`.
 
 ### In memory
 

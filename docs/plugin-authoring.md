@@ -61,8 +61,12 @@ check each one.
 - **Loss is fine, misdelivery is not.** You may lose, duplicate, delay or reorder messages: Raft
   resends what matters. Delivering a message to the wrong node or the wrong cluster breaks the
   cluster.
-- **No acknowledgements, no persistence.** Use the cheapest delivery the broker offers: no
-  publisher confirms, no durable queues, auto-acknowledged consumers. A message that waited for
+- **No persistence, bounded delivery.** Use the cheapest delivery the broker offers: no publisher
+  confirms, no durable queues. Do bound how many delivered messages the plugin holds, though: with
+  auto-acknowledged consumers many brokers and clients push as fast as they can, and a node that
+  falls behind buffers its inbox in memory without limit. The RabbitMQ plugin acks each message
+  once the callback has handled it, with a prefetch (`PrefetchCount`), so the backlog waits in the
+  broker, where it expires. A message that waited for
   seconds is worthless, so let the broker expire messages after about twice the longest election
   timeout (the RabbitMQ plugin's `MessageTtl` defaults to 4 seconds). Otherwise a node that comes
   back from a pause wades through a backlog of stale traffic before it sees anything current.
@@ -96,6 +100,11 @@ that, for example in a send queue, copy it.
   or return to a pool.
 - Catch and log anything the callback throws, and drop that message. One bad message must not
   stop delivery.
+- Drop any message larger than `MaxMessageSize` before you copy it or hand it to the engine, and
+  count it in your metric. Do not let a large message close the connection: if your client has a
+  limit of its own, keep it at least as large as the broker's, and apply `MaxMessageSize` yourself.
+- If you acknowledge messages, acknowledge every one, including dropped ones and ones whose
+  callback threw, or delivery stalls once the unacknowledged window is full.
 
 ### One process per node id
 

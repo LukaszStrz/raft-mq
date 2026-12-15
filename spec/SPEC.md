@@ -71,7 +71,7 @@ Raft is designed for an unreliable network: messages may be lost, duplicated, de
 reordered, and correctness never depends on delivery. The engine therefore asks very little of the
 broker:
 
-- **At-most-once is enough.** No acknowledgements, no redelivery, no persistence of RPC messages.
+- **At-most-once is enough.** No delivery guarantees, no redelivery, no persistence of RPC messages.
   Retries are Raft's own (heartbeats and re-sent AppendEntries).
 - **Stale messages are worthless.** RPC messages carry a short TTL (default 2 × election timeout)
   so a node returning from a pause is not flooded with an old backlog.
@@ -135,8 +135,12 @@ Contract rules for every plugin (enforced by a shared conformance test suite, se
 | Point-to-point | direct exchange `raftmq.{cluster}.rpc`, routing key = nodeId | non-durable |
 | Broadcast | fanout exchange `raftmq.{cluster}.control`, bound to every inbox | non-durable |
 
-Messages are published without publisher confirms and without `mandatory`; consumers use
-auto-ack. Using one inbox for both channels keeps one consumer per node. One
+Messages are published without publisher confirms and without `mandatory`. The inbox consumer
+acks each message, in batches, once the engine has queued it, with a bounded prefetch
+(`PrefetchCount`, default 256), so a node that falls behind leaves its backlog in the broker, where
+the TTL discards it, instead of in memory. This is flow control, not redelivery: the inbox is exclusive, so unacked
+messages go away with the connection. Incoming messages larger than the node's `MaxMessageSize`
+are dropped. Using one inbox for both channels keeps one consumer per node. One
 connection and two channels per node (publish / consume) are enough for V1.
 
 ### Message envelope
