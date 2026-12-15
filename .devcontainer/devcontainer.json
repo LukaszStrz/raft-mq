@@ -1,0 +1,41 @@
+// A dev container for GitHub Codespaces (or VS Code Dev Containers) that runs the sample with
+// `aspire run`: the .NET SDK from global.json, the Aspire CLI, and Docker-in-Docker for the RabbitMQ
+// container. Based on Aspire's template (github.com/microsoft/aspire-devcontainer).
+// See samples/README.md, "Run it in GitHub Codespaces".
+{
+  "name": "raft-mq",
+  "image": "mcr.microsoft.com/devcontainers/base:3-ubuntu24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/dotnet:2": {
+      // global.json pins SDK 11.0.100 with rollForward latestFeature.
+      "version": "11.0"
+    },
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/microsoft/aspire-devcontainer-feature/aspire:3": {}
+  },
+  // The smallest Codespaces machine (2 cores, 8 GB) runs the sample. A bigger one builds faster but
+  // uses the free monthly quota faster too.
+  "hostRequirements": {
+    "cpus": 2,
+    "memory": "8gb"
+  },
+  "remoteEnv": {
+    "SSL_CERT_DIR": "/usr/lib/ssl/certs:/home/vscode/.aspnet/dev-certs/trust"
+  },
+  "postCreateCommand": "dotnet restore RaftMq.slnx",
+  "postStartCommand": "aspire certs trust --non-interactive",
+  // Forwarded ports are private by default: only your GitHub account can open them. Keep them that
+  // way. The raft-mq dashboard has no login and its buttons kill nodes and write keys.
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-dotnettools.csdevkit"
+      ]
+    },
+    "codespaces": {
+      "openFiles": [
+        "samples/README.md"
+      ]
+    }
+  }
+}
