@@ -23,11 +23,12 @@ internal sealed class SampleCluster : IAsyncDisposable
 
     public IReadOnlyList<SampleNode> Nodes => _nodes;
 
-    public async Task<IReadOnlyList<SampleNode>> StartAsync(int count, string bootstrap)
+    /// <summary>Starts <paramref name="count"/> nodes, each with <paramref name="extraArgs"/> after the usual ones.</summary>
+    public async Task<IReadOnlyList<SampleNode>> StartAsync(int count, string bootstrap, params string[] extraArgs)
     {
         var nodes = Enumerable.Range(0, count)
             .Select(_ => new SampleNode(NodeApp.Build(
-                ["--cluster", ClusterName, "--bootstrap", bootstrap, "--leave-on-shutdown", "false", "--Logging:LogLevel:Default", "None"],
+                ["--cluster", ClusterName, "--bootstrap", bootstrap, "--leave-on-shutdown", "false", "--Logging:LogLevel:Default", "None", .. extraArgs],
                 _ => new InMemoryTransport(Hub),
                 FastTiming)))
             .ToList();

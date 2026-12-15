@@ -143,6 +143,10 @@ as a member. Once a second (and at once when a node process changes) it also pol
 | `--poll-interval <seconds>` | `1` | How often the live view polls every node's status. |
 | `--rabbitmq-management <url>` | `http://<broker host>:15672` | The RabbitMQ management UI the dashboard links to. |
 | `--urls <url>` | `http://localhost:5100` with `dotnet run` | Where the dashboard listens. |
+| `--AllowedHosts <hosts>` | `localhost;*.localhost;127.0.0.1;[::1]`, plus `*.app.github.dev` in a codespace | Host names the dashboard answers, separated by `;`; any other `Host` header gets 400. Set it if you open the dashboard under another name; `*` turns the check off. |
+
+The dashboard and the nodes are local demo tools with no login. Don't expose them to other machines
+(for example with `--urls http://0.0.0.0:5100`): anyone who can reach them can kill nodes and write keys.
 
 ## Sample node
 
@@ -170,11 +174,15 @@ A fourth or fifth node started the same way later joins the running cluster and 
 | `--storage <dir>` | none (in memory) | File storage in `<dir>`. The node keeps its id in `<dir>/node-id`, so it restarts as the same member. |
 | `--leave-on-shutdown <bool>` | `true` in memory, `false` with `--storage` | Whether Ctrl+C or SIGTERM leaves the cluster before the node stops. A node with file storage stays a member by default, so it can restart with its state. |
 | `--parent-pid <pid>` | none | Stop the node when that process exits. The dashboard passes its own id, so no node outlives it. |
+| `--AllowedHosts <hosts>` | `127.0.0.1;localhost;[::1]`, plus `*.app.github.dev` in a codespace | Host names the control endpoint answers, separated by `;`; any other `Host` header gets 400. |
 
 ### Control endpoint
 
 The endpoint has no authentication and listens on `127.0.0.1` only. It is meant for the dashboard
-and for trying things with `curl`.
+and for trying things with `curl`. Against web pages that try to reach it from your browser, it
+answers only `Host` headers on its allow-list (DNS rebinding), and refuses with 403 any change
+(`PUT`, `DELETE`, `POST`) that a browser marks as coming from another site (`Sec-Fetch-Site`, or an
+`Origin` that isn't the endpoint's own). `curl` and the dashboard send neither header.
 
 | Request | What it does |
 |---|---|

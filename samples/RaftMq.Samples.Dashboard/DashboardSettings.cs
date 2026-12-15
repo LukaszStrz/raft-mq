@@ -15,6 +15,12 @@ internal sealed record DashboardSettings
     /// <summary>The name of the RabbitMQ resource in the Aspire AppHost, and so of its connection string.</summary>
     public const string AspireConnectionName = "rabbitmq";
 
+    /// <summary>
+    /// The Host headers the dashboard accepts when <c>AllowedHosts</c> is not configured. <c>*.localhost</c>
+    /// covers names such as <c>dashboard.dev.localhost</c> that Aspire can serve resources on.
+    /// </summary>
+    public static readonly string[] LocalHosts = ["localhost", "*.localhost", "127.0.0.1", "[::1]"];
+
     public required string Cluster { get; init; }
 
     /// <summary>

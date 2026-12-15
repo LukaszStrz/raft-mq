@@ -14,6 +14,9 @@ internal static partial class NodeApp
     /// <summary>The discovery metadata key that carries the control endpoint's URL.</summary>
     public const string ControlUrlMetadataKey = "controlUrl";
 
+    /// <summary>The Host headers the control endpoint accepts when <c>AllowedHosts</c> is not configured.</summary>
+    public static readonly string[] LocalHosts = ["127.0.0.1", "localhost", "[::1]"];
+
     /// <summary>
     /// Builds the app from command-line <paramref name="args"/>. Tests pass
     /// <paramref name="transport"/> to replace RabbitMQ and <paramref name="configure"/> to change the
@@ -28,6 +31,9 @@ internal static partial class NodeApp
         var settings = NodeSettings.From(builder.Configuration);
         var controlUrl = string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{settings.ResolvePort()}");
         builder.WebHost.UseUrls(controlUrl);
+
+        // Against DNS rebinding: only loopback Host headers, unless --AllowedHosts says otherwise.
+        builder.UseDefaultAllowedHosts(LocalHosts);
 
         // OpenTelemetry (the RaftMq meter and activity source included) and health checks. Telemetry is
         // exported only when OTEL_EXPORTER_OTLP_ENDPOINT is set, as the dashboard passes on under Aspire.
