@@ -1,0 +1,249 @@
+@* The Raft log of one node, as that node holds it: read from its own control endpoint (GET /log),
+   refreshed on every monitor round, newest entry first. *@
+@implements IDisposable
+@inject ClusterMonitor Monitor
+
+<section class="panel log-panel">
+    <h2>Raft log</h2>
+    @if (Readable.Count == 0)
+    {
+        <p class="empty">Each node's replicated log shows up here once a node answers.</p>
+    }
+    else
+    {
+        <div class="log-controls">
+            <div class="node-tabs" role="tablist" aria-label="Node">
+                @foreach (var row in Readable)
+                {
+                    <button role="tab" aria-selected="@(row.Id == _node)" class="@(row.Id == _node ? "selected" : "")"
+                            @onclick="() => SelectAsync(row.Id)"
+                            title="@($"Show the log {row.Name} holds")">
+                        @row.Name <span class="muted">@row.Role.ToLowerInvariant()</span>
+                    </button>
+                }
+            </div>
+            <span class="spacer"></span>
+            <label>
+                Show
+                <select value="@_limit" @onchange="ChangeLimitAsync" aria-label="Entries per page">
+                    @foreach (var limit in LogPageFormat.Limits)
+                    {
+                        <option value="@limit">@limit</option>
+                    }
+                </select>
+            </label>
+            <button disabled="@(_page is null || LogPageFormat.OlderFrom(_page, _limit) is null)" @onclick="OlderAsync">Older</button>
+            <button disabled="@(_page is null || _from is null)" @onclick="NewerAsync">Newer</button>
+            <button disabled="@(_from is null)" @onclick="NewestAsync" title="Follow the newest entries">Newest</button>
+        </div>
+
+        @if (_error is not null)
+        {
+            <p class="error">@_error</p>
+        }
+
+        @if (_page is { } log)
+        {
+            <p class="muted log-summary">
+                @Name(log.Id) holds entries @(log.SnapshotIndex + 1)–@log.LastIndex ·
+                committed up to @log.CommitIndex · applied up to @log.AppliedIndex
+                @if (log.SnapshotIndex > 0)
+                {
+                    <text> · entries up to @log.SnapshotIndex are compacted into its snapshot (term @log.SnapshotTerm)</text>
+                }
+                @(_from is null ? " · following the newest entries" : "")
+            </p>
+            @if (log.Entries.Length == 0)
+            {
+                <p class="empty">The log holds no entries@(log.SnapshotIndex > 0 ? " after the snapshot" : "") yet.</p>
+            }
+            else
+            {
+                <table class="log">
+                    <thead>
+                        <tr>
+                            <th title="Log index">#</th>
+                            <th>Term</th>
+                            <th>Kind</th>
+                            <th>Entry</th>
+                            <th title="As far as this node knows">State</th>
+                            <th title="When the leader appended the entry">Time</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @for (var i = log.Entries.Length - 1; i >= 0; i--)
+                        {
+                            var entry = log.Entries[i];
+                            var state = LogPageFormat.State(log, entry);
+                            <tr class="@entry.Kind.ToLowerInvariant() @state.ToString().ToLowerInvariant()">
+                                <td>@entry.Index</td>
+                                <td>@entry.Term</td>
+                                <td class="kind">@KindText(entry.Kind)</td>
+                                <td class="entry" title="@EntryTitle(entry)">@LogPageFormat.Describe(entry, Name)</td>
+                                <td class="state">@StateText(state)</td>
+                                <td><time>@entry.Timestamp.ToLocalTime().ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)</time></td>
+                            </tr>
+                        }
+                        @if (log.SnapshotIndex > 0 && log.Entries[0].Index == log.SnapshotIndex + 1)
+                        {
+                            <tr class="snapshot">
+                                <td colspan="6">Snapshot: entries 1–@log.SnapshotIndex are compacted; their effect lives in the snapshot.</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+    }
+</section>
+
+@code {
+    private NodeId? _node;
+    private bool _picked;
+    private int _limit = 50;
+    private long? _from;
+    private NodeLogReport? _page;
+    private string? _error;
+    private bool _reading;
+    private bool _again;
+
+    private ClusterView View => Monitor.View;
+
+    private List<NodeRow> Readable => [.. View.Nodes.Where(static row => row.ControlUrl is not null && row.PollError is null)];
+
+    protected override Task OnInitializedAsync()
+    {
+        Monitor.Changed += OnChanged;
+        return RefreshAsync();
+    }
+
+    public void Dispose() => Monitor.Changed -= OnChanged;
+
+    // Each monitor round reads the page again, so the log stays live like the rest of the page.
+    private void OnChanged(object? sender, EventArgs e) => _ = InvokeAsync(RefreshAsync);
+
+    private async Task RefreshAsync()
+    {
+        if (_node is not { } node || !View.Nodes.Any(row => row.Id == node)
+            || (!_picked && Readable.FirstOrDefault(static row => row.Role == nameof(RaftRole.Leader)) is { } leader && leader.Id != node))
+        {
+            // Until a node is picked, or once the picked node is gone: show the leader's log, the one
+            // the others copy.
+            _picked = false;
+            var first = Readable.FirstOrDefault(static row => row.Role == nameof(RaftRole.Leader)) ?? Readable.FirstOrDefault();
+            (_node, _from, _page, _error) = (first?.Id, null, null, null);
+        }
+        else if (!Readable.Any(row => row.Id == node))
+        {
+            // Killed, paused or unreachable: keep its last page on screen and say why it is not live.
+            _error = $"{Name(node.ToString())} does not answer right now; showing the last page it sent.";
+            StateHasChanged();
+            return;
+        }
+
+        await ReadAsync();
+    }
+
+    private async Task SelectAsync(NodeId node)
+    {
+        (_node, _from, _page, _error, _picked) = (node, null, null, null, true);
+        await ReadAsync();
+    }
+
+    private async Task ChangeLimitAsync(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var limit) && LogPageFormat.Limits.Contains(limit))
+        {
+            _limit = limit;
+            await ReadAsync();
+        }
+    }
+
+    private async Task OlderAsync()
+    {
+        if (_page is not null && LogPageFormat.OlderFrom(_page, _limit) is { } from)
+        {
+            _from = from;
+            await ReadAsync();
+        }
+    }
+
+    private async Task NewerAsync()
+    {
+        if (_page is not null)
+        {
+            _from = LogPageFormat.NewerFrom(_page, _limit);
+            await ReadAsync();
+        }
+    }
+
+    private async Task NewestAsync()
+    {
+        _from = null;
+        await ReadAsync();
+    }
+
+    /// <summary>Reads the current page; a read asked for while one runs runs once more after it.</summary>
+    private async Task ReadAsync()
+    {
+        if (_reading)
+        {
+            _again = true;
+            return;
+        }
+
+        _reading = true;
+        try
+        {
+            do
+            {
+                _again = false;
+                if (_node is not { } node)
+                {
+                    return;
+                }
+
+                try
+                {
+                    var page = await Monitor.ReadLogAsync(node, _from, _limit, CancellationToken.None);
+                    if (node == _node)
+                    {
+                        (_page, _error) = (page, null);
+                    }
+                }
+                catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or OperationCanceledException)
+                {
+                    _error = $"Reading the log of {Name(node.ToString())} failed: {ex.Message}";
+                }
+            }
+            while (_again);
+        }
+        finally
+        {
+            _reading = false;
+            StateHasChanged();
+        }
+    }
+
+    private string Name(string id) =>
+        NodeId.TryParse(id, out var parsed) && View.Nodes.FirstOrDefault(row => row.Id == parsed) is { } row ? row.Name : id[..Math.Min(8, id.Length)];
+
+    private static string KindText(string kind) => kind switch
+    {
+        "NoOp" => "no-op",
+        "Configuration" => "config",
+        _ => kind.ToLowerInvariant(),
+    };
+
+    private static string StateText(LogEntryState state) => state switch
+    {
+        LogEntryState.Applied => "applied",
+        LogEntryState.Committed => "committed",
+        _ => "not committed",
+    };
+
+    private static string EntryTitle(LogEntryReport entry) =>
+        entry.Proposal is { } proposal
+            ? string.Create(CultureInfo.InvariantCulture, $"Proposal {proposal} · {entry.PayloadBytes} bytes")
+            : string.Create(CultureInfo.InvariantCulture, $"{entry.PayloadBytes} bytes");
+}

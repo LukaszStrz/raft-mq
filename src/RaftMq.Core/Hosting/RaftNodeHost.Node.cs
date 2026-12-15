@@ -76,6 +76,10 @@ internal sealed partial class RaftNodeHost : IRaftNode
     }
 
     /// <inheritdoc/>
+    public Task<RaftLogPage> ReadLogAsync(long fromIndex, int maxCount, CancellationToken cancellationToken = default) =>
+        Node().Node.ReadLogAsync(fromIndex, maxCount, cancellationToken);
+
+    /// <inheritdoc/>
     public RaftNodeStatus GetStatus() => Node().Node.GetStatus();
 
     /// <inheritdoc/>

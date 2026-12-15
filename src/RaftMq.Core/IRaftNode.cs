@@ -184,6 +184,26 @@ public interface IRaftNode : IAsyncDisposable
     Task LeaveAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Reads entries from this node's own log, for diagnostics and dashboards. The node does not
+    /// ask the leader: the result shows what this node holds, committed or not.
+    /// </summary>
+    /// <remarks>
+    /// The read runs on the node's event loop, so keep <paramref name="maxCount"/> small (a few
+    /// hundred at most) on a busy node. Entries compacted into the snapshot are gone: a read from
+    /// before <see cref="RaftLogPage.SnapshotIndex"/> starts right after it, and a read past
+    /// <see cref="RaftLogPage.LastIndex"/> returns no entries.
+    /// </remarks>
+    /// <param name="fromIndex">The first index to read, 1 or more.</param>
+    /// <param name="maxCount">The most entries to return, 1 or more.</param>
+    /// <param name="cancellationToken">Stops waiting.</param>
+    /// <returns>The entries and the bounds of the log at the time of the read.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="fromIndex"/> or <paramref name="maxCount"/> is less than 1.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="ObjectDisposedException">The node is disposed.</exception>
+    /// <exception cref="InvalidOperationException">The node stopped.</exception>
+    Task<RaftLogPage> ReadLogAsync(long fromIndex, int maxCount, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Gets a snapshot of the node's state for health checks and dashboards.
     /// </summary>
     /// <returns>The node's status. Its values are read one by one and may be slightly out of step.</returns>

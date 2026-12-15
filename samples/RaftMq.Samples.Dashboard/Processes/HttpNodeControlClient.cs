@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
@@ -27,6 +28,17 @@ internal sealed class HttpNodeControlClient(HttpClient http) : INodeControlClien
         await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
         return await response.Content.ReadFromJsonAsync(MonitorJsonContext.Default.DictionaryStringString, ct).ConfigureAwait(false)
             ?? [];
+    }
+
+    public async Task<NodeLogReport> GetLogAsync(Uri controlUrl, long? from, int limit, CancellationToken ct)
+    {
+        var query = from is { } index
+            ? string.Create(CultureInfo.InvariantCulture, $"log?from={index}&limit={limit}")
+            : string.Create(CultureInfo.InvariantCulture, $"log?limit={limit}");
+        using var response = await http.GetAsync(new Uri(controlUrl, query), ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync(MonitorJsonContext.Default.NodeLogReport, ct).ConfigureAwait(false)
+            ?? throw new HttpRequestException("The node answered an empty log.");
     }
 
     public async Task<string?> WriteAsync(Uri controlUrl, string key, string? value, CancellationToken ct)

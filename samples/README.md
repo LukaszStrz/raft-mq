@@ -123,6 +123,13 @@ as a member. Once a second (and at once when a node process changes) it also pol
 - **Membership timeline**: each configuration the cluster had, with the change that led to it.
 - **Key/value**: set or delete a key through any node (a follower forwards it to the leader), and see
   the value on every node once it has applied it.
+- **Raft log**: the replicated log one node holds, read from that node itself (`GET /log`), newest
+  entry first: index, term, kind (command, configuration, no-op, session, dissolve), what the entry
+  does (`set color = blue`, `delete color`, the voters and learners of a configuration) and whether
+  the node has it committed and applied. Pick a node to compare what each one holds: a node that was
+  paused or cut off shows a shorter log, or entries it has not committed yet, until it catches up.
+  Page through older entries or follow the newest; entries compacted into a snapshot are gone and the
+  panel says up to where. The page refreshes with every poll.
 - A link to the RabbitMQ management UI, to see the queues and exchanges the cluster created.
 
 ![Killing the leader: the dashboard shows it go silent and the other two nodes elect a new leader](../docs/images/dashboard-leader-kill.gif)
@@ -176,6 +183,7 @@ and for trying things with `curl`.
 | `GET /kv/{key}` | One value as text, or 404. Takes `?consistent=true` too. |
 | `PUT /kv/{key}` | Sets the key to the request body (text, at most 64 KiB) through Raft; works on any node, followers forward to the leader. Returns the previous value. |
 | `DELETE /kv/{key}` | Deletes the key through Raft. Returns the previous value. |
+| `GET /log` | A page of this node's own Raft log, oldest entry first, with its snapshot, last, commit and applied index. Key/value commands are decoded; keys and values over 256 characters are cut (with the value's size in bytes). `?limit=` entries (default 50, at most 200) from `?from=`, or the newest ones without it. Read-only. |
 | `POST /leave` | Leaves the cluster gracefully, then stops the process. |
 | `POST /network/pause` | Chaos switch: drops every message in and out, as in a network partition. The process keeps running. |
 | `POST /network/resume` | Lets messages through again. |
@@ -189,4 +197,5 @@ curl -X PUT localhost:5101/kv/color -d blue
 curl "localhost:5103/kv?consistent=true"
 curl -X POST localhost:5102/network/pause
 curl localhost:5101/status
+curl "localhost:5101/log?limit=10"
 ```

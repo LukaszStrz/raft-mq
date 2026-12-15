@@ -94,6 +94,16 @@ public sealed class ClusterMonitorTests : IAsyncLifetime
         view = await WaitForViewAsync(static view =>
             view.Keys.Contains("color") && view.Nodes.All(static row => row.Items?.GetValueOrDefault("color") == "blue"));
 
+        // Each node's own log holds the write, decoded, and applied.
+        foreach (var row in view.Nodes)
+        {
+            var log = await _monitor.ReadLogAsync(row.Id, from: null, limit: 50, Ct);
+            log.Id.Should().Be(row.Id.ToString());
+            var write = log.Entries.Should().ContainSingle(static e => e.Operation == "set").Subject;
+            write.Should().BeEquivalentTo(new { Key = "color", Value = "blue", Kind = "Command" });
+            LogPageFormat.State(log, write).Should().Be(LogEntryState.Applied);
+        }
+
         // The leader dies: the view shows it silent, then the other two elect a new leader.
         var oldLeader = view.LeaderId!.Value;
         var oldTerm = view.Term;

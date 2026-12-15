@@ -95,6 +95,9 @@ internal sealed class FakeControlClient : INodeControlClient
     public Task<IReadOnlyDictionary<string, string>> GetItemsAsync(Uri controlUrl, CancellationToken ct) =>
         Task.FromResult<IReadOnlyDictionary<string, string>>(Items.GetValueOrDefault(controlUrl) ?? []);
 
+    public Task<NodeLogReport> GetLogAsync(Uri controlUrl, long? from, int limit, CancellationToken ct) =>
+        Task.FromException<NodeLogReport>(new HttpRequestException("Connection refused"));
+
     public async Task<string?> WriteAsync(Uri controlUrl, string key, string? value, CancellationToken ct)
     {
         await RecordAsync(controlUrl, value is null ? $"delete {key}" : $"set {key}={value}");

@@ -92,6 +92,11 @@ In the **Key/value** box, type `color` and `blue`, keep "through any node" and p
 leader (a follower would have forwarded it), was committed by a majority, and every node applied it.
 The **Commit / applied** numbers go up by one on every node.
 
+Now look at the **Raft log** panel. It shows the notebook itself: every entry the cluster agreed
+on, newest first. Your write is there as `set color = blue`, next to the leader's first `no-op` entry
+and the `config` entries that record who the members are. Each entry says whether the node has it
+**committed** (a majority has it, so it is final) and **applied** (the node has acted on it).
+
 ### Kill the leader
 
 In the leader's row, press **Kill**. This ends the process instantly, like a crash.
@@ -131,6 +136,13 @@ dropped, as if its network cable were unplugged.
 **Look for:** after 3 seconds it shows as `stale` and the event log says it **went silent**. The
 cluster carries on, since the others are still a majority. Press **Resume network**: the node **is
 heard again** and catches up on anything it missed.
+
+While the follower is cut off, write a value or two, then pick that node in the **Raft log** panel.
+Its log is **shorter** than the leader's: it simply never received the new entries. Resume its
+network and, a moment later, its log matches the others again. Every node keeps its own copy of the
+log, and the panel shows each copy as that node holds it.
+
+![The cut-off node-1 holds entries 1 to 6, while the leader already has 8](https://raw.githubusercontent.com/LukaszStrz/raft-mq/main/wiki/images/dashboard-raft-log.png)
 
 Now try it on the **leader**. The others elect a new leader in a new term. The cut-off node can't
 reach anyone, so it can't win an election: it shows up as `PreCandidate`, checking whether it could

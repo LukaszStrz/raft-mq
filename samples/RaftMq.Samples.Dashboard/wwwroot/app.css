@@ -236,3 +236,93 @@ ol.events li.election .kind {
 ol.events li.liveness .kind {
   color: var(--danger);
 }
+
+.log-panel {
+  grid-column: 1 / -1;
+}
+
+.log-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.log-controls .spacer {
+  flex: 1;
+}
+
+.log-controls select {
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+
+.node-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.node-tabs button.selected {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.log-summary {
+  margin: 4px 0 8px;
+}
+
+table.log {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+table.log th,
+table.log td {
+  text-align: left;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+table.log td.entry {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+table.log td.kind {
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+table.log tr.configuration td.kind,
+table.log tr.configuration td.entry {
+  color: var(--accent);
+}
+
+table.log tr.noop td.entry,
+table.log tr.session td.entry {
+  color: var(--muted);
+}
+
+table.log tr.committed td.state {
+  color: var(--accent);
+}
+
+table.log tr.uncommitted td.state {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+table.log tr.snapshot td {
+  color: var(--muted);
+  font-style: italic;
+}

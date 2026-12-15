@@ -809,3 +809,16 @@ RaftMq.RaftNodeBuilder.UseMeterFactory(System.Diagnostics.Metrics.IMeterFactory!
 const RaftMq.RaftMqDiagnostics.ActivitySourceName = "RaftMq" -> string!
 const RaftMq.RaftMqDiagnostics.MeterName = "RaftMq" -> string!
 static Microsoft.Extensions.DependencyInjection.RaftMqHealthChecksBuilderExtensions.AddRaftMqHealthCheck(this Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder! builder, string! name = "raftmq", Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus? failureStatus = null, System.Collections.Generic.IEnumerable<string!>? tags = null) -> Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder!
+RaftMq.IRaftNode.ReadLogAsync(long fromIndex, int maxCount, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<RaftMq.RaftLogPage!>!
+RaftMq.RaftLogPage
+RaftMq.RaftLogPage.CommitIndex.get -> long
+RaftMq.RaftLogPage.Entries.get -> System.Collections.Generic.IReadOnlyList<RaftMq.RaftLogPageEntry!>!
+RaftMq.RaftLogPage.LastIndex.get -> long
+RaftMq.RaftLogPage.RaftLogPage(long snapshotIndex, long snapshotTerm, long lastIndex, long commitIndex, System.Collections.Generic.IReadOnlyList<RaftMq.RaftLogPageEntry!>! entries) -> void
+RaftMq.RaftLogPage.SnapshotIndex.get -> long
+RaftMq.RaftLogPage.SnapshotTerm.get -> long
+RaftMq.RaftLogPageEntry
+RaftMq.RaftLogPageEntry.Configuration.get -> RaftMq.ClusterConfiguration?
+RaftMq.RaftLogPageEntry.Entry.get -> RaftMq.LogEntry!
+RaftMq.RaftLogPageEntry.ProposalId.get -> RaftMq.ProposalId?
+RaftMq.RaftLogPageEntry.RaftLogPageEntry(RaftMq.LogEntry! entry, RaftMq.ProposalId? proposalId, RaftMq.ClusterConfiguration? configuration) -> void
