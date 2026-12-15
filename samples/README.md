@@ -41,6 +41,44 @@ everything with Ctrl+C.
 
 ![A write traced from the raft-mq dashboard through a node's proposal, in the Aspire dashboard](../docs/images/aspire-trace.png)
 
+## Run it in GitHub Codespaces
+
+You can run the same Aspire stack on a private cloud machine instead of your own computer, from any
+browser. The repository's dev container (`.devcontainer/devcontainer.json`) brings the .NET SDK, the
+Aspire CLI and Docker, so there is nothing to install.
+
+1. On GitHub, switch to the branch you want to try, then **Code** > **Codespaces** > **Create
+   codespace on `<branch>`**. To pick a machine size, use **...** > **New with options**. The
+   first start takes a few minutes (it builds the container and runs `dotnet restore`); later starts
+   of the same codespace are quicker.
+2. In the codespace's terminal, from the repository root:
+
+   ```sh
+   aspire run
+   ```
+
+3. Open the Aspire dashboard link the CLI prints. Codespaces forwards the ports and rewrites the
+   links to `https://<codespace>-<port>.app.github.dev` addresses. From there, open the
+   `dashboard` resource's URL and press **Start cluster**, as above. If a link doesn't open, find
+   its port in the **Ports** tab and open it from there.
+4. To try a newer commit of the branch, stop with Ctrl+C, run `git pull`, then `aspire run` again.
+
+**Keep the ports private.** Forwarded ports are private by default: only your GitHub account can
+open them. Never switch one to **Public** in the **Ports** tab: the raft-mq dashboard has no login,
+and anyone who can reach it can kill nodes and write keys. RabbitMQ's own ports are not reachable
+from outside the codespace unless you forward them, so don't.
+
+**Save your quota.** A personal GitHub account includes free Codespaces hours each month (compute is
+counted per core, so a 2-core machine uses them twice as fast as the hours on the clock, and a
+4-core machine four times as fast), plus storage for stopped codespaces. A codespace stops on its
+own after 30 idle minutes by default, but stop it yourself when you're done: **...** > **Stop
+codespace** on <https://github.com/codespaces>. Delete codespaces you no longer need from the same
+page, since a stopped codespace still uses storage. Without a payment method on file, Codespaces is
+blocked once the free quota is used up, so it never costs anything; with one, set a budget for
+Codespaces in your billing settings to cap what it can spend. See
+[GitHub Codespaces billing](https://docs.github.com/en/billing/concepts/product-billing/github-codespaces)
+for the current quota and prices.
+
 The rest of this page runs the same apps by hand, without Aspire.
 
 ## RabbitMQ

@@ -156,7 +156,9 @@ aspire run
 It starts RabbitMQ and the raft-mq dashboard. Open the `dashboard` link in the Aspire dashboard,
 press **Start cluster**, and kill the leader to watch a new election. The Aspire dashboard shows
 every node's logs, raft-mq metrics and traces. See
-[the samples README](../samples/README.md#run-it-with-aspire) for a tour.
+[the samples README](../samples/README.md#run-it-with-aspire) for a tour. Without Docker or the .NET
+SDK on your machine, you can run it in a private
+[GitHub Codespace](../samples/README.md#run-it-in-github-codespaces) instead.
 
 ## Write your own state machine
 
