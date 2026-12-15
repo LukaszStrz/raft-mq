@@ -33,7 +33,8 @@ namespace RaftMq.Engine;
 /// Wait: a node never locks within <see cref="ListeningWindow"/> of its start, so that it hears
 /// every live node once, and it does not lock while it hears members of an existing cluster of its
 /// name (any role, as long as their heartbeat names a first configuration that hashes to their
-/// incarnation), for at most <see cref="Timeout"/> after it first heard one. Such a cluster may be
+/// incarnation), for at most <see cref="Timeout"/> after it first heard one (counted again after
+/// a silence longer than <see cref="PeerExpiry"/>). Such a cluster may be
 /// electing a leader; once the leader is heard, the node joins it. Without this wait, nodes that
 /// start together while that cluster has no leader would form a rival cluster of the same name.
 /// Waiting only delays a lock, so it does not touch the safety rule below.
@@ -204,7 +205,12 @@ internal sealed class BootstrapHandshake
         if (member)
         {
             // A member of an existing cluster, of any role: wait for its leader rather than form a rival.
-            _memberFirstHeard ??= now;
+            // After a silence longer than the peer expiry, a new wait starts with its own timeout.
+            if (_memberFirstHeard is null || now - _memberLastHeard > PeerExpiry)
+            {
+                _memberFirstHeard = now;
+            }
+
             _memberLastHeard = now;
         }
 

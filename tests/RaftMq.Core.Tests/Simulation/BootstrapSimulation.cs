@@ -214,7 +214,8 @@ internal sealed class BootstrapSimulation : IDisposable
     /// <summary>
     /// A node decided to lock <paramref name="set"/>. It must have listened for the listening
     /// window since it started, and must not have heard a member of a committed cluster within the
-    /// peer expiry, unless it first heard one at least the bootstrap timeout ago.
+    /// peer expiry, unless it first heard one at least the bootstrap timeout ago, counted from the
+    /// end of the last silence longer than the peer expiry.
     /// </summary>
     public void OnLocking(NodeId node, ImmutableSortedSet<NodeId> set, DateTimeOffset startedAt, DateTimeOffset? memberFirstHeard, DateTimeOffset memberLastHeard)
     {
@@ -579,7 +580,11 @@ internal sealed class BootstrapSimNode : IDisposable
 
             if (envelope.Body is Heartbeat && _simulation.IsCommitted(envelope.Incarnation))
             {
-                _memberFirstHeard ??= now;
+                if (_memberFirstHeard is null || now - _memberLastHeard > _simulation.PeerExpiry)
+                {
+                    _memberFirstHeard = now;
+                }
+
                 _memberLastHeard = now;
             }
 

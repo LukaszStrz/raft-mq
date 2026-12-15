@@ -333,6 +333,23 @@ public sealed class BootstrapHandshakeTests
     }
 
     [Fact]
+    public void A_member_heard_again_after_a_silence_starts_a_new_wait()
+    {
+        var handshake = Create(D, Window);
+        ImmutableSortedSet<NodeId> own = [D, E, L];
+        Hear(handshake, B, incarnation: Incarnation, incarnationSet: Abc, at: T0);
+
+        // Long after B fell silent and the timeout passed, C of the same cluster is heard.
+        var later = T0 + Timeout + Expiry;
+        Hear(handshake, C, incarnation: Incarnation, incarnationSet: Abc, at: later);
+        Hear(handshake, E, proposed: own, at: later);
+        Hear(handshake, L, proposed: own, at: later).Should().Be(BootstrapDecision.None, "a new wait started when C was heard");
+
+        handshake.Tick(later + Expiry).Should().Be(BootstrapDecision.None);
+        handshake.Lock.Should().BeNull();
+    }
+
+    [Fact]
     public void A_heartbeat_whose_set_does_not_hash_to_its_incarnation_does_not_hold_the_lock()
     {
         var handshake = Create(D, Window);
