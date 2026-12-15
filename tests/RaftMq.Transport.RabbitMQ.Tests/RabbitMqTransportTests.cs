@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 
 namespace RaftMq.Transport.RabbitMQ.Tests;
 
@@ -155,6 +157,140 @@ public sealed class RabbitMqTransportTests : IAsyncLifetime
 
         await WaitUntilAsync(() => !received.IsEmpty);
         received.Should().ContainSingle().Which.Should().Equal(1);
+    }
+
+    [Fact]
+    public async Task Incoming_message_larger_than_MaxMessageSize_is_dropped_counted_and_acked()
+    {
+        // The sender allows larger messages than the receiver, as a misconfigured peer would. The
+        // receiver's prefetch of 1 shows that dropped messages are acked: otherwise the first one
+        // would hold the window and the small message would never arrive.
+        var cluster = NewClusterName();
+        var received = new ConcurrentQueue<byte[]>();
+        var logger = new FakeLogger<RabbitMqTransport>();
+        var receiver = Track(new RabbitMqTransport(
+            new RabbitMqTransportOptions { ConnectionString = RabbitMqTestBroker.ConnectionString, MaxMessageSize = 1024, PrefetchCount = 1 },
+            logger));
+        var sender = Track(new RabbitMqTransport(new RabbitMqTransportOptions { ConnectionString = RabbitMqTestBroker.ConnectionString, MaxMessageSize = 1024 * 1024 }));
+        var receiverId = NodeId.New();
+        await receiver.StartAsync(new TransportContext(cluster, receiverId, m => Collect(received, m)), Ct);
+        await sender.StartAsync(new TransportContext(cluster, NodeId.New(), NoOp), Ct);
+
+        await sender.SendAsync(receiverId, new byte[1025], Ct);
+        await sender.SendAsync(receiverId, new byte[64 * 1024], Ct);
+        await sender.SendAsync(receiverId, new byte[1024], Ct);
+        await sender.SendAsync(receiverId, Encoding.UTF8.GetBytes("fits"), Ct);
+
+        await WaitUntilAsync(() => received.Count == 2);
+        received.Select(m => m.Length).Should().Equal(1024, 4);
+        receiver.DroppedMessageCount.Should().Be(2);
+        sender.DroppedMessageCount.Should().Be(0);
+        receiver.State.Should().Be(TransportState.Connected);
+
+        // One warning per minute; the rest go to Debug.
+        var drops = logger.Collector.GetSnapshot().Where(r => r.Id.Id == 13).ToList();
+        drops.Select(r => r.Level).Should().Equal(LogLevel.Warning, LogLevel.Debug);
+        drops[0].Message.Should().Contain("1025 bytes").And.Contain("MaxMessageSize (1024 bytes)");
+    }
+
+    [Fact]
+    public async Task Deliveries_whose_callback_throws_are_acked()
+    {
+        var received = new ConcurrentQueue<byte[]>();
+        var transport = Track(new RabbitMqTransport(new RabbitMqTransportOptions { ConnectionString = RabbitMqTestBroker.ConnectionString, PrefetchCount = 1 }));
+        var self = NodeId.New();
+        await transport.StartAsync(
+            new TransportContext(NewClusterName(), self, m =>
+                m.Payload.Span[0] == 0 ? throw new InvalidOperationException("boom") : Collect(received, m)),
+            Ct);
+
+        for (var i = 0; i < 5; i++)
+        {
+            await transport.SendAsync(self, new byte[] { 0 }, Ct);
+        }
+
+        await transport.SendAsync(self, new byte[] { 1 }, Ct);
+
+        await WaitUntilAsync(() => !received.IsEmpty);
+        received.Should().ContainSingle().Which.Should().Equal(1);
+    }
+
+    [Fact]
+    public async Task Batched_acks_never_stall_delivery()
+    {
+        // With a prefetch of 16 the transport acks every 4th delivery, so up to 3 handled messages
+        // wait for their ack. Odd counts and pauses between bursts must not leave the window stuck.
+        var received = 0;
+        var transport = Track(new RabbitMqTransport(new RabbitMqTransportOptions { ConnectionString = RabbitMqTestBroker.ConnectionString, PrefetchCount = 16 }));
+        var self = NodeId.New();
+        await transport.StartAsync(
+            new TransportContext(NewClusterName(), self, _ =>
+            {
+                Interlocked.Increment(ref received);
+                return ValueTask.CompletedTask;
+            }),
+            Ct);
+
+        var sent = 0;
+        foreach (var burst in new[] { 1, 3, 15, 17, 1001, 1 })
+        {
+            for (var i = 0; i < burst; i++)
+            {
+                await transport.SendAsync(self, new byte[] { 1 }, Ct);
+            }
+
+            sent += burst;
+            await WaitUntilAsync(() => Volatile.Read(ref received) == sent);
+        }
+    }
+
+    [Fact]
+    public async Task A_slow_handler_leaves_waiting_messages_in_the_broker()
+    {
+        const int Prefetch = 4;
+        const int Count = 100;
+        var cluster = NewClusterName();
+        var self = NodeId.New();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var received = 0;
+        var transport = Track(new RabbitMqTransport(new RabbitMqTransportOptions
+        {
+            ConnectionString = RabbitMqTestBroker.ConnectionString,
+            PrefetchCount = Prefetch,
+            MessageTtl = TimeSpan.FromMinutes(1),
+        }));
+        await transport.StartAsync(
+            new TransportContext(cluster, self, async _ =>
+            {
+                await release.Task;
+                Interlocked.Increment(ref received);
+            }),
+            Ct);
+
+        for (var i = 0; i < Count; i++)
+        {
+            await transport.SendAsync(self, new byte[] { (byte)i }, Ct);
+        }
+
+        try
+        {
+            // The broker's statistics lag by a few seconds.
+            var inbox = RabbitMqTopology.Inbox(cluster, self);
+            var stopwatch = Stopwatch.StartNew();
+            (long Ready, long Unacked) counts;
+            while ((counts = await RabbitMqManagementApi.QueueMessageCountsAsync(inbox, Ct)) != (Count - Prefetch, Prefetch))
+            {
+                stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(30), $"the inbox should hold {Count - Prefetch} ready and {Prefetch} unacked messages, but holds {counts}");
+                await Task.Delay(200, Ct);
+            }
+        }
+        finally
+        {
+            // A handler that never returns would keep the transport from closing.
+            release.TrySetResult();
+        }
+
+        await WaitUntilAsync(() => Volatile.Read(ref received) == Count);
     }
 
     // Reconnecting, with the management API breaking the connection from outside.

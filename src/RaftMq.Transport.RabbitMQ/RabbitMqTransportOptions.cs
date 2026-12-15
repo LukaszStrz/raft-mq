@@ -22,6 +22,11 @@ public sealed class RabbitMqTransportOptions
     public const int MaxAllowedMessageSize = 512 * 1024 * 1024;
 
     /// <summary>
+    /// The default for <see cref="PrefetchCount"/>: 256 messages.
+    /// </summary>
+    public const int DefaultPrefetchCount = 256;
+
+    /// <summary>
     /// The default for <see cref="MessageTtl"/>: 4 seconds, twice the default maximum election timeout.
     /// </summary>
     public static readonly TimeSpan DefaultMessageTtl = TimeSpan.FromSeconds(4);
@@ -51,9 +56,19 @@ public sealed class RabbitMqTransportOptions
 
     /// <summary>
     /// Gets or sets the largest payload, in bytes, the transport sends or receives. Keep it at or below
-    /// the broker's <c>max_message_size</c>. Larger outgoing payloads are dropped.
+    /// the broker's <c>max_message_size</c>. Larger payloads are dropped, outgoing and incoming, so
+    /// every node of a cluster should use the same value: a node drops whatever a peer with a larger
+    /// value sends above its own limit.
     /// </summary>
     public int MaxMessageSize { get; set; } = DefaultMaxMessageSize;
+
+    /// <summary>
+    /// Gets or sets how many delivered messages the node's inbox consumer may hold before it has
+    /// handled them (the consumer's <c>basic.qos</c> prefetch). While a node falls behind, the rest
+    /// wait in the broker, where <see cref="MessageTtl"/> discards stale ones, instead of piling up
+    /// in the node's memory. Between 1 and 65535.
+    /// </summary>
+    public int PrefetchCount { get; set; } = DefaultPrefetchCount;
 
     /// <summary>
     /// Gets or sets how long the transport waits before its first attempt to reconnect after it
@@ -96,6 +111,13 @@ public sealed class RabbitMqTransportOptions
             throw new ArgumentException(
                 $"MaxMessageSize must be between 1 and {MaxAllowedMessageSize} bytes, but was {MaxMessageSize}.",
                 nameof(MaxMessageSize));
+        }
+
+        if (PrefetchCount is < 1 or > ushort.MaxValue)
+        {
+            throw new ArgumentException(
+                $"PrefetchCount must be between 1 and {ushort.MaxValue}, but was {PrefetchCount}.",
+                nameof(PrefetchCount));
         }
 
         if (ReconnectInitialDelay < TimeSpan.FromMilliseconds(1) || ReconnectInitialDelay.TotalMilliseconds > int.MaxValue)

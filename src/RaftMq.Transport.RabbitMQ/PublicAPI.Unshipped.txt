@@ -32,3 +32,6 @@ static readonly RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultReconn
 static readonly RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultReconnectMaxDelay -> System.TimeSpan
 Microsoft.Extensions.DependencyInjection.RabbitMqRaftMqBuilderExtensions
 static Microsoft.Extensions.DependencyInjection.RabbitMqRaftMqBuilderExtensions.UseRabbitMq(this RaftMq.Hosting.IRaftMqBuilder! builder, System.Action<RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions!>! configure) -> RaftMq.Hosting.IRaftMqBuilder!
+const RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.DefaultPrefetchCount = 256 -> int
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.PrefetchCount.get -> int
+RaftMq.Transport.RabbitMQ.RabbitMqTransportOptions.PrefetchCount.set -> void

@@ -73,6 +73,21 @@ internal static class RabbitMqManagementApi
         return true;
     }
 
+    /// <summary>
+    /// Reads how many messages a queue in the default vhost holds: ready for delivery, and delivered
+    /// but not yet acked. The broker refreshes these statistics every few seconds.
+    /// </summary>
+    public static async Task<(long Ready, long Unacked)> QueueMessageCountsAsync(string queue, CancellationToken ct)
+    {
+        using var response = await s_client.Value.GetAsync(new Uri("api/queues/%2F/" + Uri.EscapeDataString(queue), UriKind.Relative), ct);
+        response.EnsureSuccessStatusCode();
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        var root = json.RootElement;
+        return (
+            root.TryGetProperty("messages_ready", out var ready) ? ready.GetInt64() : 0,
+            root.TryGetProperty("messages_unacknowledged", out var unacked) ? unacked.GetInt64() : 0);
+    }
+
     private static HttpClient CreateClient()
     {
         var uri = new Uri(BaseUri);
