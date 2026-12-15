@@ -11,9 +11,10 @@ namespace RaftMq.Engine;
 /// <remarks>
 /// <para>
 /// All forwarding state belongs to the event loop. A forwarded proposal waits in
-/// <see cref="_forwards"/> until the leader answers, the leader it went to stops being the known
-/// leader, or the RPC message TTL (2 × max election timeout) passes; the last two report its
-/// outcome as unknown, since the forward or its answer may be lost, or still be applied.
+/// <see cref="_forwards"/> until the leader answers, another leader becomes known, the term moves
+/// on, or the RPC message TTL (2 × max election timeout) passes; the last three report its outcome
+/// as unknown, since the forward or its answer may be lost, or still be applied. A pre-vote keeps
+/// the term, so it keeps the forwards too: the leader may still be alive and answer them.
 /// </para>
 /// <para>
 /// Every proposal carries the <see cref="ProposalId"/> and the client's floor that the node's
@@ -46,7 +47,7 @@ internal sealed partial class RaftNode
         }
 
         var expiry = new CancellationTokenSource(_forwardTimeout, _time);
-        _forwards.Add(id, new PendingForward(leader, request.Completion, expiry));
+        _forwards.Add(id, new PendingForward(leader, _machine.CurrentTerm, request.Completion, expiry));
         expiry.Token.Register(
             static state =>
             {
@@ -187,17 +188,27 @@ internal sealed partial class RaftNode
     }
 
     /// <summary>
-    /// Reports the forwarded proposals whose leader is not <paramref name="leader"/> any more as
-    /// of unknown outcome; with <see langword="null"/>, after a stop, all of them.
+    /// After a status change, reports as of unknown outcome the forwarded proposals whose leader
+    /// is not <paramref name="leader"/> any more: another leader is known, or no leader is known
+    /// and the term moved on. A pre-vote clears the leader in the same term; its forwards wait,
+    /// since the leader may still answer them, and the TTL still bounds how long.
     /// </summary>
-    private void FailForwards(NodeId? leader)
+    private void FailStaleForwards(NodeId? leader, long term) =>
+        FailForwards(f => f.Leader != leader && (leader is not null || f.Term != term));
+
+    /// <summary>
+    /// After a stop, reports every forwarded proposal as of unknown outcome.
+    /// </summary>
+    private void FailAllForwards() => FailForwards(static _ => true);
+
+    private void FailForwards(Func<PendingForward, bool> stale)
     {
         if (_forwards.Count == 0)
         {
             return;
         }
 
-        foreach (var (id, pending) in _forwards.Where(f => leader is null || f.Value.Leader != leader).ToList())
+        foreach (var (id, pending) in _forwards.Where(f => stale(f.Value)).ToList())
         {
             _forwards.Remove(id);
             pending.Expiry.Dispose();
@@ -225,7 +236,7 @@ internal sealed partial class RaftNode
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
 
-    private sealed record PendingForward(NodeId Leader, TaskCompletionSource<ReadOnlyMemory<byte>> Completion, CancellationTokenSource Expiry);
+    private sealed record PendingForward(NodeId Leader, long Term, TaskCompletionSource<ReadOnlyMemory<byte>> Completion, CancellationTokenSource Expiry);
 
     private sealed record ForwardReply(NodeId To, ProposalId Id, Task<ReadOnlyMemory<byte>> Outcome);
 

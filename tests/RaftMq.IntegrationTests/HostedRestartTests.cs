@@ -41,7 +41,7 @@ public sealed class HostedRestartTests : IAsyncLifetime
 
         var leader = await WaitForLeaderAsync();
         leader.Node.Configuration.IsVoter(id).Should().BeTrue("a node on durable storage does not leave by default");
-        await leader.Node.ProposeAsync(HostedCluster.Set("while", "down"), TestContext.Current.CancellationToken);
+        await HostedCluster.ProposeAsync(leader, HostedCluster.Set("while", "down"));
 
         var second = await _cluster.StartAsync(SlowStaleness, raft => raft.UseFileStorage(directory));
 
@@ -75,7 +75,7 @@ public sealed class HostedRestartTests : IAsyncLifetime
         var second = await _cluster.StartAsync(Configure, raft => raft.UseFileStorage(directory));
 
         second.Node.Id.Should().Be(replacement, "the stored replacement id wins over the configured id the cluster removed");
-        await (await WaitForLeaderAsync()).Node.ProposeAsync(HostedCluster.Set("after", "restart"), TestContext.Current.CancellationToken);
+        await HostedCluster.ProposeAsync(await WaitForLeaderAsync(), HostedCluster.Set("after", "restart"));
         await HostedCluster.WaitUntilAsync(() => second.State.TryGetValue("after", out _), "the restarted replacement to apply a command");
         (await WaitForLeaderAsync()).Node.Configuration.IsVoter(replacement).Should().BeTrue();
     }
