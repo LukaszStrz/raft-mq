@@ -236,6 +236,11 @@ For your own dashboards and checks:
 - **Status.** `IRaftNode.GetStatus()` returns a `RaftNodeStatus` with the node's id, role, term,
   leader, configuration, last log index, commit and applied indexes, `IsDegraded` and
   `SplitBootstrapIncarnations`. It is a snapshot, so it is cheap to poll.
+- **Log.** `IRaftNode.ReadLogAsync(fromIndex, maxCount)` returns a `RaftLogPage` of the entries
+  this node holds, committed or not, with its snapshot, last and commit index. Command entries carry
+  the application's command as the state machine receives it, plus the `ProposalId` that made it;
+  configuration entries carry their `ClusterConfiguration`. The read runs on the node's event loop,
+  so read small pages (a few hundred entries at most). The sample dashboard's Raft log panel uses it.
 - **Events.** `LeaderChanged`, `RoleChanged` and `MembershipChanged` on `IRaftNode`. They are raised
   one at a time, in order, on the thread pool; a handler may see a state that has already moved on.
 - **Discovery.** `IRaftNode.DiscoveredNodes` lists the nodes heard on the control channel, members

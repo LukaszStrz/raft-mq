@@ -18,6 +18,12 @@ internal interface INodeControlClient
     Task<IReadOnlyDictionary<string, string>> GetItemsAsync(Uri controlUrl, CancellationToken ct);
 
     /// <summary>
+    /// <c>GET /log</c>: a page of the node's own Raft log, from <paramref name="from"/> or, when it
+    /// is <see langword="null"/>, the newest <paramref name="limit"/> entries.
+    /// </summary>
+    Task<NodeLogReport> GetLogAsync(Uri controlUrl, long? from, int limit, CancellationToken ct);
+
+    /// <summary>
     /// <c>PUT /kv/{key}</c>, or <c>DELETE /kv/{key}</c> when <paramref name="value"/> is
     /// <see langword="null"/>, through Raft. Returns the key's previous value.
     /// </summary>

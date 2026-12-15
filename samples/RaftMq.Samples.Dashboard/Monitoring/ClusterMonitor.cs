@@ -105,6 +105,21 @@ internal sealed partial class ClusterMonitor : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Reads a page of the Raft log that <paramref name="node"/> holds, from its own control endpoint:
+    /// from <paramref name="from"/>, or the newest <paramref name="limit"/> entries when it is
+    /// <see langword="null"/>. Throws <see cref="HttpRequestException"/> with the node's reason.
+    /// </summary>
+    public async Task<NodeLogReport> ReadLogAsync(NodeId node, long? from, int limit, CancellationToken ct)
+    {
+        var row = _view.Nodes.FirstOrDefault(row => row.Id == node)
+            ?? throw new InvalidOperationException("The dashboard does not know that node.");
+        var url = row.ControlUrl ?? throw new InvalidOperationException($"{row.Name} has no control endpoint the dashboard can reach.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(PollTimeout);
+        return await _control.GetLogAsync(url, from, limit, timeout.Token).ConfigureAwait(false);
+    }
+
     /// <summary>Runs one round: polls every node, then updates <see cref="View"/>.</summary>
     internal async Task PollOnceAsync(CancellationToken ct)
     {

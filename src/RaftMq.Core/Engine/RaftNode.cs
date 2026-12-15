@@ -424,6 +424,63 @@ internal sealed partial class RaftNode : IRaftNode
     }
 
     /// <inheritdoc/>
+    public async Task<RaftLogPage> ReadLogAsync(long fromIndex, int maxCount, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(fromIndex, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxCount, 1);
+        cancellationToken.ThrowIfCancellationRequested();
+        var completion = new TaskCompletionSource<LogSlice>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!Enqueue(new LogReadRequest(fromIndex, maxCount, completion)))
+        {
+            throw Stopped();
+        }
+
+        // The loop only copies the entries; decoding them happens here, off the loop.
+        var slice = await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var entries = new RaftLogPageEntry[slice.Entries.Count];
+        for (var i = 0; i < entries.Length; i++)
+        {
+            entries[i] = Describe(slice.Entries[i]);
+        }
+
+        return new RaftLogPage(slice.BaseIndex, slice.BaseTerm, slice.LastIndex, slice.CommitIndex, entries);
+    }
+
+    /// <summary>
+    /// Decodes what the engine adds to an entry: the proposal header of a command, or the
+    /// configuration of a configuration entry.
+    /// </summary>
+    private static RaftLogPageEntry Describe(LogEntry entry)
+    {
+        switch (entry.Kind)
+        {
+            case LogEntryKind.Command when ProposalHeader.TryRead(entry.Payload, out var header, out var command):
+                return new RaftLogPageEntry(new LogEntry(entry.Index, entry.Term, entry.Kind, entry.Timestamp, command), header.Id, null);
+            case LogEntryKind.Configuration when ConfigurationPayload.TryDecode(entry.Payload.Span, out var configuration):
+                return new RaftLogPageEntry(entry, null, configuration);
+            default:
+                return new RaftLogPageEntry(entry, null, null);
+        }
+    }
+
+    /// <summary>
+    /// Copies up to <paramref name="request"/>'s count of entries from the loop's log. Call only on the loop.
+    /// </summary>
+    private LogSlice SliceLog(LogReadRequest request)
+    {
+        var log = _machine.Log;
+        var from = Math.Max(request.FromIndex, log.FirstIndex);
+        var count = (int)Math.Clamp(log.LastIndex - from + 1, 0, request.MaxCount);
+        var entries = new LogEntry[count];
+        for (var i = 0; i < count; i++)
+        {
+            entries[i] = log[from + i];
+        }
+
+        return new LogSlice(log.BaseIndex, log.BaseTerm, log.LastIndex, _machine.CommitIndex, entries);
+    }
+
+    /// <inheritdoc/>
     public RaftNodeStatus GetStatus()
     {
         var status = Volatile.Read(ref _status).Status;
@@ -905,6 +962,9 @@ internal sealed partial class RaftNode : IRaftNode
                 break;
             case ProposeRequest request:
                 await ProposeAsync(request, ct).ConfigureAwait(false);
+                break;
+            case LogReadRequest request:
+                request.Completion.TrySetResult(SliceLog(request));
                 break;
             case ReadBarrierRequest request:
                 _reads[request.RequestId] = request.Completion;
@@ -1389,6 +1449,10 @@ internal sealed partial class RaftNode : IRaftNode
             {
                 read.Completion.TrySetException(Stopped());
             }
+            else if (item is LogReadRequest logRead)
+            {
+                logRead.Completion.TrySetException(Stopped());
+            }
             else if (item is TransferRequest transfer)
             {
                 transfer.Completion.TrySetException(Stopped());
@@ -1466,6 +1530,10 @@ internal sealed partial class RaftNode : IRaftNode
     private sealed record ApplierFailed(Exception Error);
 
     private sealed record ReadBarrierRequest(Guid RequestId, TaskCompletionSource<long> Completion);
+
+    private sealed record LogReadRequest(long FromIndex, int MaxCount, TaskCompletionSource<LogSlice> Completion);
+
+    private sealed record LogSlice(long BaseIndex, long BaseTerm, long LastIndex, long CommitIndex, IReadOnlyList<LogEntry> Entries);
 
     /// <summary>
     /// A proposal for the loop, with its id and floor: an attempt of a local proposal, or one another

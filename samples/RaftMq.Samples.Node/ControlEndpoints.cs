@@ -6,8 +6,8 @@ using RaftMq.Hosting;
 namespace RaftMq.Samples.Node;
 
 /// <summary>
-/// The node's local HTTP control endpoint: status, key/value reads and writes, leave, and the
-/// pause/resume network switch. It listens on 127.0.0.1 only and has no authentication: it is a demo
+/// The node's local HTTP control endpoint: status, key/value reads and writes, a read-only view of
+/// the node's Raft log, leave, and the pause/resume network switch. It listens on 127.0.0.1 only and has no authentication: it is a demo
 /// control surface for the dashboard and for a person with curl, not an API to expose.
 /// </summary>
 internal static class ControlEndpoints
@@ -22,6 +22,7 @@ internal static class ControlEndpoints
         app.MapGet("/kv/{key}", GetItemAsync);
         app.MapPut("/kv/{key}", SetAsync);
         app.MapDelete("/kv/{key}", DeleteAsync);
+        app.MapGet("/log", LogEndpoint.GetLogAsync);
         app.MapPost("/leave", LeaveAsync);
         app.MapPost("/network/pause", (NetworkSwitch network) =>
         {
@@ -232,5 +233,6 @@ internal sealed record NetworkResponse(bool Paused, long DroppedWhilePaused);
 [JsonSerializable(typeof(WriteResponse))]
 [JsonSerializable(typeof(LeaveResponse))]
 [JsonSerializable(typeof(NetworkResponse))]
+[JsonSerializable(typeof(LogResponse))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 internal sealed partial class ControlJsonContext : JsonSerializerContext;
