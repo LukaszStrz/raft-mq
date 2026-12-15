@@ -16,6 +16,9 @@ public sealed class RaftNodeBootstrapTests
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    private static NodeId Numbered(char prefix, int i) =>
+        NodeId.Parse(prefix + i.ToString("x31", System.Globalization.CultureInfo.InvariantCulture));
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -90,6 +93,63 @@ public sealed class RaftNodeBootstrapTests
 
         late.Configuration.Voters.Should().Equal(B, C, D);
         kit.Nodes.Where(n => n.Id != A).Should().AllSatisfy(n => n.Configuration.Voters.Should().Equal(B, C, D));
+    }
+
+    /// <summary>
+    /// Three new nodes, whose ids sort before the existing members', start together beside a
+    /// cluster that holds data, at several points of its leader's heartbeat cycle, either while the
+    /// leader runs or just after it crashed (the others need an election to replace it). They must
+    /// join that cluster instead of forming a rival of the same name, which would be permanent.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 500)]
+    [InlineData(true, 0)]
+    [InlineData(true, 300)]
+    [InlineData(true, 600)]
+    [InlineData(true, 900)]
+    public async Task New_nodes_started_together_join_an_existing_cluster_instead_of_forming_a_rival(bool killLeader, int offsetMs)
+    {
+        await using var kit = new NodeTestKit();
+        var existing = Enumerable.Range(1, killLeader ? 4 : 3).Select(i => Numbered('5', i)).ToArray();
+        var newcomers = Enumerable.Range(1, 3).Select(i => Numbered('1', i)).ToArray();
+        var seed = 1;
+        foreach (var id in existing)
+        {
+            await kit.StartAsync(id, null, seed: seed++, configure: b => b.WithBootstrap(BootstrapMode.ExpectInitialMembers(existing.Length)));
+        }
+
+        await kit.RunUntilAsync(() => kit.Leaders.Count() == 1 && kit.Nodes.All(n => !n.IsBootstrapping), Limit, "the existing cluster forms");
+        var write = kit.Leaders.Single().ProposeAsync(KeyValueStateMachine.SetCommand("k", "v"u8), Ct);
+        await kit.RunUntilAsync(() => write.IsCompleted, Limit, "the existing cluster holds data");
+        await write;
+        await kit.RunForAsync(TimeSpan.FromSeconds(3) + TimeSpan.FromMilliseconds(offsetMs));
+        var incarnation = BootstrapHandshake.IncarnationOf(existing);
+        if (killLeader)
+        {
+            await kit.StopAsync(kit.Leaders.Single());
+        }
+
+        var started = new List<RaftNode>();
+        foreach (var id in newcomers)
+        {
+            started.Add(await kit.StartAsync(id, null, seed: seed++));
+        }
+
+        await kit.RunUntilAsync(() => started.All(n => !n.IsBootstrapping), Limit + Limit, "the new nodes leave the handshake");
+        started.Should().AllSatisfy(n =>
+        {
+            n.IsRemoved.Should().BeFalse();
+            n.Configuration.Voters.Should().BeSubsetOf(existing, "node {0} joined the existing cluster", n.Id);
+        });
+
+        // Let any split detection run: nobody may see a second cluster of the same name.
+        await kit.RunForAsync(TimeSpan.FromSeconds(10));
+        kit.Nodes.Should().AllSatisfy(n =>
+        {
+            n.GetStatus().SplitBootstrapIncarnations.Should().BeEmpty();
+            n.DiscoveredNodes.Should().AllSatisfy(d => d.Incarnation.Should().Be(incarnation));
+        });
     }
 
     [Fact]

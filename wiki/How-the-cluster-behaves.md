@@ -44,8 +44,10 @@ far. Without it, a read is faster but may be slightly behind.
 
 You start a fourth copy while the cluster runs.
 
-1. The newcomer announces itself. It hears that the cluster already has a leader, so it doesn't try
-   to found a new one.
+1. The newcomer announces itself. It hears that the cluster already exists, so it doesn't try to
+   found a new one. If the cluster is busy choosing a new leader at that moment (say the old one
+   just crashed), the newcomer simply waits for the new leader, even when several newcomers start
+   together.
 2. The leader adds it as a **learner**: it receives the whole history (or a snapshot of it) but
    doesn't vote yet.
 3. Once it has caught up and answered the leader promptly for a couple of seconds, the leader

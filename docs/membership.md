@@ -50,6 +50,15 @@ What to expect:
 - **Extra nodes join.** If more than `n` nodes start together, the others wait for the leader and
   join as learners. A node that hears an existing leader before it locks a set joins that cluster
   instead of bootstrapping.
+- **New nodes wait for an existing cluster.** A starting node listens for one and a half
+  `DiscoveryHeartbeatInterval`s before it may lock a set, so that it hears every running node once.
+  While it hears members of an existing cluster of the same name (any role), it does not lock a set
+  either: that cluster may be electing a leader, for example right after its leader crashed, and the
+  node joins it as soon as the new leader is heard. It waits at most `BootstrapTimeout` (30 s) from
+  the first member it heard; if no leader shows up by then (only stranded members of a cluster that
+  lost its majority are left), it bootstraps as usual, and [split bootstrap](#split-bootstrap)
+  handling takes over. So starting `n` new nodes right after a leader crash adds them to the cluster
+  instead of forming a second one beside it.
 - **A lock that does not form in time gives up the identity.** A node that locked a set but has not
   committed it within `BootstrapTimeout` (30 s) wipes its storage and stops; the hosted service
   starts a new node with a new id, which discovers again. Unlocking instead would not be safe,

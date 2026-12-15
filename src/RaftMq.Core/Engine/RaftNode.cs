@@ -207,6 +207,7 @@ internal sealed partial class RaftNode : IRaftNode
                 expect.Count,
                 state.BootstrapLock,
                 settings.Timing.BootstrapPeerExpiry,
+                settings.Timing.BootstrapListeningWindow,
                 settings.Timing.BootstrapTimeout,
                 _startedAt);
             _bootstrapping = 1;

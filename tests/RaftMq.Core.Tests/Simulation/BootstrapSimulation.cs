@@ -60,11 +60,15 @@ internal sealed record BootstrapSimulationOptions(int Seed)
 /// as <see cref="RaftNode"/> does; a node that abandons its identity wipes its disk and starts again
 /// under a new id. The Raft part is left out: of the nodes that committed a set, the lowest one that
 /// is up sends leader heartbeats for its incarnation, which a committed set's real leader would.
+/// In the <c>burst</c> scenario, <c>n</c> new nodes start beside a cluster of <c>n</c> nodes that
+/// already exists and has no leader for a while (its leader crashed and the rest elect another),
+/// and their ids sort first.
 /// </summary>
 /// <remarks>
 /// After every step it checks the safety properties: a node locks at most one set, ever; a node
 /// commits a set only once every member has stored a lock on it; and no two committed sets share a
-/// node. The run ends by healing everything and checking that every node commits or joins a
+/// node; and a node does not lock a set within the listening window or while it hears members of
+/// a committed cluster, unless it has heard them for longer than the bootstrap timeout. The run ends by healing everything and checking that every node commits or joins a
 /// configuration within <see cref="BootstrapSimulationOptions.RecoveryLimit"/>.
 /// </remarks>
 internal sealed class BootstrapSimulation : IDisposable
@@ -72,6 +76,7 @@ internal sealed class BootstrapSimulation : IDisposable
     public const string LockedOnce = "A node locks at most one set";
     public const string CommitNeedsAllLocks = "A set commits only when every member locked it";
     public const string NoSharedMember = "No two committed sets share a node";
+    public const string NoRival = "A node does not lock while it listens or hears an existing cluster";
     public const string Liveness = "Liveness";
 
     private const int TraceLength = 200;
@@ -85,6 +90,9 @@ internal sealed class BootstrapSimulation : IDisposable
     private readonly Dictionary<NodeId, ImmutableSortedSet<NodeId>> _locks = [];
     private readonly Dictionary<NodeId, ImmutableSortedSet<NodeId>> _committed = [];
     private readonly TimeSpan _maxDiskLatency;
+    private readonly HashSet<string> _incarnations = [];
+    private readonly string _existingIncarnation = string.Empty;
+    private DateTimeOffset _leaderlessUntil;
     private DateTimeOffset? _healAt;
     private int _lastNodeId;
     private int _crashes;
@@ -98,15 +106,16 @@ internal sealed class BootstrapSimulation : IDisposable
         _random = new Random(Mix(options.Seed));
         Hub = new InMemoryTransportHub(InMemoryTransportHub.DefaultMaxMessageSize, InMemoryTransportHub.DefaultInboxCapacity, _time, new Random(_random.Next()));
         Expected = _random.Next(1, 6);
-        Scenario = _random.Next(3) switch
+        Scenario = _random.Next(4) switch
         {
             0 => "n",
             1 => "n + 1",
-            _ => "2n",
+            2 => "2n",
+            _ => "burst",
         };
         var count = Scenario switch
         {
-            "n" => Expected,
+            "n" or "burst" => Expected,
             "n + 1" => Expected + 1,
             _ => 2 * Expected,
         };
@@ -117,6 +126,26 @@ internal sealed class BootstrapSimulation : IDisposable
             // late, possibly after the cluster formed.
             var delay = _random.NextDouble() < 0.2 ? _random.Next(1000, 6000) : _random.Next(0, 1000);
             _nodes.Add(new BootstrapSimNode(this, NewNodeId()) { RestartAt = Start + TimeSpan.FromMilliseconds(delay) });
+        }
+
+        if (Scenario == "burst")
+        {
+            // A cluster of n formed earlier, under ids that sort after the new nodes'. Its leader is
+            // gone: the rest elect another one, which may take longer than the bootstrap timeout.
+            var existing = Enumerable.Range(0, Expected).Select(_ => NewNodeId()).ToImmutableSortedSet();
+            _existingIncarnation = BootstrapHandshake.IncarnationOf(existing);
+            _incarnations.Add(_existingIncarnation);
+            var configuration = new PersistedConfiguration(_existingIncarnation, new ClusterConfiguration(existing, [], []));
+            foreach (var id in existing)
+            {
+                _locks[id] = existing;
+                _committed[id] = existing;
+                var node = new BootstrapSimNode(this, id) { RestartAt = Start };
+                node.Preload(configuration);
+                _nodes.Add(node);
+            }
+
+            _leaderlessUntil = Start + TimeSpan.FromMilliseconds(_random.Next(0, (int)(Options.BootstrapTimeout.TotalMilliseconds * 1.5)));
         }
     }
 
@@ -164,6 +193,7 @@ internal sealed class BootstrapSimulation : IDisposable
     /// </summary>
     public bool IsLeader(BootstrapSimNode node) =>
         node.Incarnation.Length > 0 && !node.Joined
+        && (node.Incarnation != _existingIncarnation || Now >= _leaderlessUntil)
         && _nodes.Where(n => n.IsUp && !n.Joined && n.Incarnation == node.Incarnation).Min(n => n.Id) == node.Id;
 
     public void Trace(string message)
@@ -175,6 +205,33 @@ internal sealed class BootstrapSimulation : IDisposable
 
         _trace.Enqueue($"{(Now - Start).TotalMilliseconds,9:F0} ms  {message}");
     }
+
+    /// <summary>
+    /// Gets whether <paramref name="incarnation"/> is that of a committed set.
+    /// </summary>
+    public bool IsCommitted(string incarnation) => _incarnations.Contains(incarnation);
+
+    /// <summary>
+    /// A node decided to lock <paramref name="set"/>. It must have listened for the listening
+    /// window since it started, and must not have heard a member of a committed cluster within the
+    /// peer expiry, unless it first heard one at least the bootstrap timeout ago.
+    /// </summary>
+    public void OnLocking(NodeId node, ImmutableSortedSet<NodeId> set, DateTimeOffset startedAt, DateTimeOffset? memberFirstHeard, DateTimeOffset memberLastHeard)
+    {
+        if (Now - startedAt < ListeningWindow)
+        {
+            Fail(NoRival, $"{node} locked {Format(set)} {(Now - startedAt).TotalMilliseconds} ms after it started");
+        }
+
+        if (memberFirstHeard is { } first && Now - memberLastHeard <= PeerExpiry && Now - first < Options.BootstrapTimeout)
+        {
+            Fail(NoRival, $"{node} locked {Format(set)} {(Now - memberLastHeard).TotalMilliseconds} ms after it heard a member of a committed cluster");
+        }
+    }
+
+    public TimeSpan PeerExpiry => Options.DiscoveryInterval * 5;
+
+    public TimeSpan ListeningWindow => Options.DiscoveryInterval * 1.5;
 
     /// <summary>
     /// A node stored its lock on <paramref name="set"/>.
@@ -204,6 +261,7 @@ internal sealed class BootstrapSimulation : IDisposable
         }
 
         _committed[node] = set;
+        _incarnations.Add(BootstrapHandshake.IncarnationOf(set));
         foreach (var (other, otherSet) in _committed)
         {
             if (!otherSet.SetEquals(set) && otherSet.Overlaps(set))
@@ -286,6 +344,13 @@ internal sealed class BootstrapSimulation : IDisposable
         {
             var node = up[_random.Next(up.Count)];
             var downtime = TimeSpan.FromMilliseconds(_random.Next(10, 2001));
+            if (node.Incarnation == _existingIncarnation && IsLeader(node))
+            {
+                // The others elect a new leader, in one or two election timeouts.
+                _leaderlessUntil = Now + TimeSpan.FromMilliseconds(_random.Next(300, 2001));
+                Trace($"the leader of the existing cluster crashes; no leader until {(_leaderlessUntil - Start).TotalMilliseconds} ms");
+            }
+
             node.Crash();
             _crashes++;
             if (_random.NextDouble() < 0.15 && node.Incarnation.Length == 0)
@@ -419,6 +484,9 @@ internal sealed class BootstrapSimNode : IDisposable
     private ImmutableSortedSet<NodeId> _incarnationSet = [];
     private DateTimeOffset _nextHeartbeat;
     private DateTimeOffset _lastWriteDue;
+    private DateTimeOffset _startedAt;
+    private DateTimeOffset? _memberFirstHeard;
+    private DateTimeOffset _memberLastHeard;
 
     public BootstrapSimNode(BootstrapSimulation simulation, NodeId id)
     {
@@ -435,6 +503,13 @@ internal sealed class BootstrapSimNode : IDisposable
     public bool Joined { get; private set; }
 
     public DateTimeOffset? RestartAt { get; set; }
+
+    /// <summary>
+    /// Stores <paramref name="configuration"/> before the first start: the node was a member of a
+    /// cluster that formed before the run.
+    /// </summary>
+    public void Preload(PersistedConfiguration configuration) =>
+        _disk.SaveConfigurationAsync(configuration).AsTask().GetAwaiter().GetResult();
 
     public void Start(DateTimeOffset now)
     {
@@ -453,7 +528,9 @@ internal sealed class BootstrapSimNode : IDisposable
             _incarnationSet = [];
             Joined = false;
             var options = _simulation.Options;
-            _handshake = new BootstrapHandshake(Id, _simulation.Expected, state.BootstrapLock, options.DiscoveryInterval * 5, options.BootstrapTimeout, now);
+            _handshake = new BootstrapHandshake(Id, _simulation.Expected, state.BootstrapLock, _simulation.PeerExpiry, _simulation.ListeningWindow, options.BootstrapTimeout, now);
+            _startedAt = now;
+            _memberFirstHeard = null;
         }
 
         _simulation.Trace($"{Id} starts{(state.BootstrapLock is { } locked ? $" locked on {BootstrapSimulation.Format(locked)}" : string.Empty)}{(Incarnation.Length > 0 ? " with its configuration" : string.Empty)}");
@@ -500,6 +577,12 @@ internal sealed class BootstrapSimNode : IDisposable
                 continue;
             }
 
+            if (envelope.Body is Heartbeat && _simulation.IsCommitted(envelope.Incarnation))
+            {
+                _memberFirstHeard ??= now;
+                _memberLastHeard = now;
+            }
+
             Act(envelope.Body switch
             {
                 Announce announce => handshake.Observe(envelope.From, envelope.Incarnation, false, announce.ProposedSet, [], [], now),
@@ -541,6 +624,7 @@ internal sealed class BootstrapSimNode : IDisposable
         switch (decision)
         {
             case LockSet locking:
+                _simulation.OnLocking(Id, locking.Set, _startedAt, _memberFirstHeard, _memberLastHeard);
                 Write(locking.Set, null, now);
                 break;
             case CommitSet commit:
