@@ -46,7 +46,7 @@ jobs:
         run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/$LABEL" || true
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
 
@@ -54,7 +54,7 @@ jobs:
       # fork's marketplace.json points at upstream, which would install upstream.
       # Follows the fork's main, so fork changes apply with no change here.
       - name: Checkout review plugin (LukaszStrz/agent-skills)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: LukaszStrz/agent-skills
           ref: main
@@ -63,7 +63,7 @@ jobs:
           persist-credentials: false
 
       - name: Review with Claude
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           # Keyless auth via Anthropic Workload Identity Federation: the job's GitHub
           # OIDC token (id-token: write) is exchanged for a short-lived access token.

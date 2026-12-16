@@ -12,6 +12,7 @@ Follow the `agent-skills:code-review-and-quality` skill: its five axes, review p
 - **Simulation:** a consensus bug fix adds an invariant or a fixed-seed regression test to `tests/RaftMq.Core.Tests/Simulation`; never weaken an invariant to get green.
 - **Queue as transport:** messages can be delayed, duplicated, reordered or lost, so handlers must be idempotent and assume no more ordering than the spec's transport contract.
 - **Async:** races, deadlocks, `.Result`/`.Wait()`, missing `CancellationToken` flow, unobserved tasks.
+- **Workflows:** a new or changed external `uses:` is pinned to a full commit SHA with a version comment; job permissions stay minimal.
 - **Public API:** naming, nullability and breaking changes. The build already enforces `PublicAPI.Unshipped.txt`, AOT and analyzers.
 
 ## Skip
