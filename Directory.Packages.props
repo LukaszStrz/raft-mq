@@ -6,12 +6,29 @@
   </PropertyGroup>
 
   <ItemGroup Label="Runtime">
+    <PackageVersion Include="RabbitMQ.Client" Version="7.3.0" />
+  </ItemGroup>
+
+  <!--
+    Microsoft.Extensions.* follow the target framework, so a net10.0 consumer gets 10.x and keeps using
+    its shared framework instead of app-local 11.x copies. 10.0.0 is the floor: apps get patches from
+    the framework. eng/verify-packages.cs fails the build if a netX.0 dependency group asks for a later
+    major than X. "!= 'net10.0'" (not "== 'net11.0'") keeps the outer build, tests and samples on 11.x.
+  -->
+  <ItemGroup Label="Runtime (net10.0)" Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="10.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup Label="Runtime (net11.0)" Condition="'$(TargetFramework)' != 'net10.0'">
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Options" Version="11.0.1" />
-    <PackageVersion Include="RabbitMQ.Client" Version="7.3.0" />
   </ItemGroup>
 
   <ItemGroup Label="Analyzers">

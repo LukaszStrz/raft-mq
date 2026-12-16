@@ -43,6 +43,12 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
+    ignore:
+      # Microsoft.Extensions.* follow the target framework (10.x for net10.0, see Directory.Packages.props):
+      # a major update would move net10.0 consumers onto newer framework assemblies.
+      # eng/verify-packages.cs catches it if one gets through anyway.
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
 
   # Keeps the SDK pinned in global.json on the latest feature band patch.
   - package-ecosystem: dotnet-sdk

@@ -7,6 +7,9 @@
 // expression, icon, README, project and repository URLs with the commit), that each target framework
 // has its assembly, XML docs and dependency group, and that the matching .snupkg holds a portable PDB
 // per framework that matches the assembly, carries SourceLink to GitHub and covers every source file.
+// It also checks that no netX.0 dependency group asks for a framework package (Microsoft.Extensions.*,
+// System.*, Microsoft.Bcl.*) from a later .NET major than X, which would push consumers on that
+// framework onto app-local copies of newer framework assemblies.
 // Errors are printed as GitHub Actions annotations, and the exit code is 1 if any check fails.
 
 using System.IO.Compression;
@@ -134,6 +137,8 @@ foreach (var package in packages)
             Fail($"no dependency group for {tfm}.");
         }
 
+        CheckFrameworkDependencies(metadata, tfm, Fail);
+
         var pdbEntry = snupkg?.GetEntry($"lib/{tfm}/{id}.pdb");
         if (snupkg is not null && pdbEntry is null)
         {
@@ -159,6 +164,40 @@ foreach (var error in errors)
 }
 
 return errors.Count == 0 ? 0 : 1;
+
+// A netX.0 dependency group must not ask for a framework package from a later .NET major than X.
+static void CheckFrameworkDependencies(XElement metadata, string tfm, Action<string> fail)
+{
+    var match = Regex.Match(tfm, @"^net(\d+)\.\d+$");
+    if (!match.Success)
+    {
+        return;
+    }
+
+    var frameworkMajor = int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+    var ns = metadata.Name.Namespace;
+    var group = metadata.Element(ns + "dependencies")?.Elements(ns + "group")
+        .FirstOrDefault(g => string.Equals(g.Attribute("targetFramework")?.Value, tfm, StringComparison.OrdinalIgnoreCase));
+    foreach (var dependency in group?.Elements(ns + "dependency") ?? [])
+    {
+        var dependencyId = dependency.Attribute("id")?.Value ?? "";
+        if (!dependencyId.StartsWith("Microsoft.Extensions.", StringComparison.OrdinalIgnoreCase)
+            && !dependencyId.StartsWith("System.", StringComparison.OrdinalIgnoreCase)
+            && !dependencyId.StartsWith("Microsoft.Bcl.", StringComparison.OrdinalIgnoreCase))
+        {
+            continue;
+        }
+
+        // A NuGet version range such as "[11.0.1, )" or "11.0.1": its lower bound is the floor consumers get.
+        var range = dependency.Attribute("version")?.Value ?? "";
+        var floor = Regex.Match(range, @"\d+");
+        if (floor.Success
+            && int.Parse(floor.Value, System.Globalization.CultureInfo.InvariantCulture) > frameworkMajor)
+        {
+            fail($"the {tfm} dependency group asks for {dependencyId} {range}, from a later .NET than {tfm}.");
+        }
+    }
+}
 
 static byte[] ReadAll(ZipArchiveEntry entry)
 {
