@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Antiforgery;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -20,20 +21,46 @@ internal static class ControlEndpoints
         app.MapGet("/status", GetStatus);
         app.MapGet("/kv", GetItemsAsync);
         app.MapGet("/kv/{key}", GetItemAsync);
-        app.MapPut("/kv/{key}", SetAsync);
-        app.MapDelete("/kv/{key}", DeleteAsync);
         app.MapGet("/log", LogEndpoint.GetLogAsync);
-        app.MapPost("/leave", LeaveAsync);
-        app.MapPost("/network/pause", (NetworkSwitch network) =>
+
+        // Every request that changes something refuses a browser's cross-origin request. curl and the
+        // dashboard's HttpClient send no Origin or Sec-Fetch-Site header, so they are unaffected.
+        var changes = app.MapGroup(string.Empty).AddEndpointFilter(RejectCrossOriginAsync);
+        changes.MapPut("/kv/{key}", SetAsync);
+        changes.MapDelete("/kv/{key}", DeleteAsync);
+        changes.MapPost("/leave", LeaveAsync);
+        changes.MapPost("/network/pause", (NetworkSwitch network) =>
         {
             network.Pause();
             return Network(network);
         });
-        app.MapPost("/network/resume", (NetworkSwitch network) =>
+        changes.MapPost("/network/resume", (NetworkSwitch network) =>
         {
             network.Resume();
             return Network(network);
         });
+    }
+
+    /// <summary>
+    /// Against CSRF: refuses with 403 a request that a browser marks as cross-origin, by
+    /// <c>Sec-Fetch-Site</c> or by an <c>Origin</c> other than the endpoint's own, through ASP.NET Core's
+    /// <see cref="ICsrfProtection"/>. A body-less POST such as <c>/leave</c> is a CORS "simple" request
+    /// that any web page could otherwise send; the minimal API handlers carry no antiforgery metadata, so
+    /// the framework's own check does not run for them.
+    /// </summary>
+    private static async ValueTask<object?> RejectCrossOriginAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        var http = context.HttpContext;
+        var result = await http.RequestServices.GetRequiredService<ICsrfProtection>().ValidateAsync(http).ConfigureAwait(false);
+        if (!result.IsAllowed)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Cross-origin request refused",
+                detail: "The control endpoint does not take changes from web pages of another origin.");
+        }
+
+        return await next(context).ConfigureAwait(false);
     }
 
     private static IResult GetStatus(IRaftNode node, NodeSettings settings, ControlEndpoint endpoint, NetworkSwitch network)

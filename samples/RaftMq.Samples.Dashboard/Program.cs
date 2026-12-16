@@ -14,6 +14,10 @@ var settings = DashboardSettings.From(builder.Configuration);
 // OpenTelemetry and health checks; telemetry is exported only under Aspire (or another OTLP endpoint).
 builder.AddServiceDefaults();
 
+// Against DNS rebinding: only local Host headers (and a codespace's forwarded ports), unless
+// --AllowedHosts says otherwise.
+builder.UseDefaultAllowedHosts(DashboardSettings.LocalHosts);
+
 // Serve the Blazor script and CSS from the build output in every environment, not only Development,
 // so `dotnet RaftMq.Samples.Dashboard.dll` works as well as `dotnet run`.
 builder.WebHost.UseStaticWebAssets();
