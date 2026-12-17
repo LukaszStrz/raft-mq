@@ -954,6 +954,15 @@ running and the dashboard shows why, and a node that has left but not exited aft
 - **Other brokers** (Azure Service Bus, NATS, Redis Streams, SQS) — after Kafka proves the plugin
   model.
 - **Message signing / encryption at the Raft layer** — broker TLS and ACLs only in V1 (D-6).
+  Notes for the V1.1 design (from review issue #123): a forged leader `Heartbeat` can trigger a
+  split-bootstrap dissolve and a forged `Leave` can remove a member, because `From` is taken as
+  given. An optional shared-key HMAC on the envelope stops outsiders but does not bind `From` to a
+  node (any key holder can still forge any member; per-node keys or signatures would). It needs
+  replay protection (a timestamp or counter inside the MAC, with a window based on
+  `DiscoveryHeartbeatInterval`), key rotation (accept two keys during a rollover) and a protocol
+  version bump. Cheap hardening worth considering on its own: accept a split-bootstrap heartbeat
+  only from a sender heard announcing for at least a heartbeat interval, and accept `Leave` only
+  from a member of the current configuration.
 - **Lease-based reads** — need clock-drift assumptions; ReadIndex only.
 - **Joint consensus / multi-server changes at once** — single-server changes cover auto-discovery.
 - **Persistent storage beyond files** (SQLite, RocksDB, cloud blobs).

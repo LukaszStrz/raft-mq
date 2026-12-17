@@ -82,7 +82,7 @@ to a few hundred times, not high-volume data.
 
 raft-mq relies on the broker for security. Use TLS and real credentials, and don't let untrusted
 clients publish to the cluster's exchanges: in this version, anyone who can publish there can
-pretend to be a node. See [Security](https://github.com/LukaszStrz/raft-mq/blob/main/docs/concepts.md#security).
+pretend to be a node, and could make nodes wipe their data or leave the cluster. See [Security](https://github.com/LukaszStrz/raft-mq/blob/main/docs/concepts.md#security).
 
 ### Which brokers are supported?
 
