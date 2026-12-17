@@ -876,7 +876,11 @@ internal sealed partial class RaftStateMachine
 | E2E | `RaftMq.E2ETests` | Local only (excluded from `RaftMq.CI.slnf`) | Testcontainers RabbitMQ, 3–5 node processes: cluster forms, leader killed → new leader within target time, broker restart → cluster recovers, nodes added and removed under load, no committed write lost. |
 
 Coverage target: 85 % line coverage on `RaftMq.Core` reported in CI, not a hard gate
-until the engine stabilizes. The `.gitignore` already anticipates Stryker; mutation testing on the
+until the engine stabilizes. The Linux leg collects coverage for the CI tests and the RabbitMQ
+transport tests, and the `Build and test (linux)` job summary shows it per assembly (tests, samples
+and the conformance library left out); `RaftMq.Core` below 85 % adds a warning annotation, not a
+failure. The merged Cobertura file and an HTML report are in the `test-results-linux` artifact,
+under `coverage/`. The `.gitignore` already anticipates Stryker; mutation testing on the
 engine runs locally on demand, not per PR. The only scheduled jobs are the random-seed
 simulations, each kept under an hour: nightly (`.github/workflows/nightly-simulation.yml`, the
 consensus and bootstrap simulations and the split-bootstrap simulation in two parallel jobs) and
