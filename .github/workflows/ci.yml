@@ -109,15 +109,18 @@ jobs:
 
       # Merges the per-project coverage files into one report, uploaded with the test results.
       # Reported, not gated: the spec's 85 % target on RaftMq.Core only warns for now.
+      # ReportGenerator runs as a local .NET tool (.config/dotnet-tools.json, kept current by
+      # Dependabot's nuget updates): the repository's Actions policy does not allow its action.
       - name: Coverage report
         id: coverage
         if: matrix.platform == 'linux' && !cancelled()
-        uses: danielpalme/ReportGenerator-GitHub-Action@fd404d06b34ea07a99ad9bf691bfc0b2cb9fcdb4 # v5.6.3
-        with:
-          reports: artifacts/test-results/**/*.cobertura.xml
-          targetdir: artifacts/test-results/coverage
-          reporttypes: MarkdownSummaryGithub;Cobertura;HtmlInline
-          assemblyfilters: +RaftMq.*;-*.Tests;-RaftMq.Samples.*;-RaftMq.Transport.Conformance
+        run: |
+          dotnet tool restore
+          dotnet reportgenerator \
+            "-reports:artifacts/test-results/**/*.cobertura.xml" \
+            "-targetdir:artifacts/test-results/coverage" \
+            "-reporttypes:MarkdownSummaryGithub;Cobertura;HtmlInline" \
+            "-assemblyfilters:+RaftMq.*;-*.Tests;-RaftMq.Samples.*;-RaftMq.Transport.Conformance"
 
       - name: Coverage summary
         if: ${{ !cancelled() && steps.coverage.outcome == 'success' }}
