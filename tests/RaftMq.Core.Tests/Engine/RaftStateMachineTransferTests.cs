@@ -178,6 +178,32 @@ public sealed class RaftStateMachineTransferTests
     }
 
     [Fact]
+    public void Leaving_follower_ignores_TimeoutNow()
+    {
+        // Two leaving voters would otherwise hand leadership back and forth for ever (seed 710450495).
+        var node = Create(B);
+        node.Step(Heartbeat(A, 1), T0);
+        node.Step(StartLeave.Instance, T0);
+
+        node.Step(new ReceivedMessage(A, 1, new TimeoutNow()), T0 + Ms).IsEmpty.Should().BeTrue();
+
+        node.Status.Should().Be(new RaftStatus(RaftRole.Follower, 1, A));
+    }
+
+    [Fact]
+    public void Leader_does_not_pick_a_voter_it_heard_ask_to_leave()
+    {
+        var (node, now) = Leader();
+        node.Step(Ack(B, 1, 1), now);
+        node.Step(new LeaveHeard(B), now).Log.Should().BeNull("the leader's first entry is not committed yet");
+
+        node.Step(new TransferLeadership(null), now);
+
+        node.Configuration.IsVoter(B).Should().BeTrue();
+        node.TransferTarget.Should().Be(C, "B is leaving, though its log is further ahead");
+    }
+
+    [Fact]
     public void Learner_ignores_TimeoutNow()
     {
         var node = Create(L, ThreeVotersOneLearner);

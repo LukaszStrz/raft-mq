@@ -39,6 +39,18 @@ public sealed class SimulationTests
         TestContext.Current.SendDiagnosticMessage(summary);
     }
 
+    /// <summary>
+    /// Random seeds that found a bug, replayed on every run.
+    /// </summary>
+    [Theory]
+    [InlineData(710450495)] // Two leaving voters handed leadership back and forth, so neither was ever removed.
+    public void Seeds_that_found_bugs_hold_every_invariant(int seed)
+    {
+        using var simulation = new Simulation(new SimulationOptions(seed));
+        var summary = simulation.Run();
+        TestContext.Current.SendDiagnosticMessage(summary);
+    }
+
     [Fact]
     public void Nodes_far_behind_catch_up_by_snapshot()
     {

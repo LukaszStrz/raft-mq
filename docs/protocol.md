@@ -234,7 +234,8 @@ The answer to the last chunk is sent only after the snapshot is stored.
 The body is empty (`{}`). The leader hands over leadership, for example before it leaves: it picks
 the voter with the highest match index, brings its log up to date, and sends `TimeoutNow`. The
 target starts an election at once, without a PreVote, with `leadershipTransfer` set. The leader
-repeats it every heartbeat and gives up after the shortest election timeout.
+repeats it every heartbeat and gives up after the shortest election timeout. The leader skips
+voters it heard `Leave`, and a node that is leaving ignores `TimeoutNow`.
 
 ### ReadIndex
 

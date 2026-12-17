@@ -596,7 +596,7 @@ internal sealed class Simulation : IDisposable
         }
 
         var unjoined = Options.Replication.AutoMembership && !AllVoters() ? " Not every node became a voter on its own." : string.Empty;
-        var states = string.Join("; ", Nodes.Select(n => $"{n.Id}: {n.Machine!.Role} term {n.Machine.CurrentTerm}, log {n.Machine.Log.LastIndex}, applied {n.AppliedIndex}, {n.Machine.Configuration}"));
+        var states = string.Join("; ", Nodes.Select(n => $"{n.Id}: {n.Machine!.Role} term {n.Machine.CurrentTerm}, log {n.Machine.Log.LastIndex}, applied {n.AppliedIndex}, leaving {n.Machine.IsLeaving}, commit {n.Machine.CommitIndex}, base {n.Machine.Log.FirstIndex}, {n.Machine.Configuration}"));
         Fail(InvariantChecker.Liveness, $"the healed cluster did not apply a new command on every member within {Options.RecoveryLimit.TotalSeconds} s (marker {marker}).{unjoined} {states}");
     }
 

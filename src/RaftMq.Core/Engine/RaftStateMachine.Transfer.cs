@@ -45,7 +45,8 @@ internal sealed partial class RaftStateMachine
 
     /// <summary>
     /// Picks the voter with the highest match index, the one that needs the least catching up.
-    /// Ties go to the lowest node id, so the choice is reproducible.
+    /// Ties go to the lowest node id, so the choice is reproducible. Voters this leader heard ask
+    /// to leave are skipped: they refuse to take over (<see cref="HandleTimeoutNow"/>).
     /// </summary>
     private NodeId? MostUpToDateVoter()
     {
@@ -53,7 +54,7 @@ internal sealed partial class RaftStateMachine
         var bestMatch = -1L;
         foreach (var voter in Configuration.Voters)
         {
-            if (voter != Self && _progress.TryGetValue(voter, out var progress) && progress.MatchIndex > bestMatch)
+            if (voter != Self && !_leavers.ContainsKey(voter) && _progress.TryGetValue(voter, out var progress) && progress.MatchIndex > bestMatch)
             {
                 best = voter;
                 bestMatch = progress.MatchIndex;
@@ -113,8 +114,12 @@ internal sealed partial class RaftStateMachine
     private void HandleTimeoutNow(NodeId from, long term, DateTimeOffset now)
     {
         // Only this term's leader may start the election, and only once: the election raises the
-        // term, so a duplicate or late TimeoutNow is stale by then.
-        if (term != CurrentTerm || Role != RaftRole.Follower || Leader != from)
+        // term, so a duplicate or late TimeoutNow is stale by then. A leaving node does not take
+        // over: two leaving voters would otherwise hand leadership back and forth, each handing
+        // it over as soon as it leads, and the cluster would never get to remove either of them.
+        // The leader abandons the transfer after the shortest election timeout and, if it is
+        // leaving too, removes itself instead.
+        if (term != CurrentTerm || Role != RaftRole.Follower || Leader != from || IsLeaving)
         {
             return;
         }
