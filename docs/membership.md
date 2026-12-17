@@ -86,6 +86,10 @@ so it keeps its identity and reports the split the same way (`SplitBootstrapInca
 `SplitBootstrap` error, health check `Unhealthy`) until it hears its own leader again. If its
 cluster is gone, wipe the node so that it joins the other cluster.
 
+Split detection trusts the leader announcements it hears: a client that can publish to the
+cluster's discovery exchange can fake one and trigger a dissolve or a permanent split report. Keep
+publish rights to trusted nodes; see [Security](concepts.md#security).
+
 ## Joining
 
 With automatic membership (`AutoMembership = true`, the default), a running cluster grows by
@@ -129,6 +133,10 @@ Failures:
 
 A node that left is gone for good: its id is tombstoned and never returns. After you call
 `LeaveAsync` through the hosted `IRaftNode`, the host does not start a replacement.
+
+The leader takes a `Leave` message's sender id as given, so a client that can publish to the
+cluster's exchanges and knows a member's id can remove that member this way. Keep publish rights to
+trusted nodes; see [Security](concepts.md#security).
 
 ### Leaving versus restarting
 

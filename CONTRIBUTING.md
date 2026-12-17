@@ -25,7 +25,7 @@ Thank you for your interest in contributing to `raft-mq`!
   Mark every E2E test class with `[Trait("Category", "E2E")]`, and add any new CI-safe test project to `RaftMq.CI.slnf`.
 - **RabbitMQ transport tests** in `tests/RaftMq.Transport.RabbitMQ.Tests` (unit tests plus the transport conformance suite) need a RabbitMQ broker. They are the one broker-based exception: CI runs them in their own step on the Linux leg, against a `rabbitmq:4-management` service container, so the project is not in `RaftMq.CI.slnf`. Locally, start a broker and run them:
   ```sh
-  docker run -d --rm -p 5672:5672 -p 15672:15672 rabbitmq:4-management
+  docker run -d --rm -p 127.0.0.1:5672:5672 -p 127.0.0.1:15672:15672 rabbitmq:4-management
   dotnet test --project tests/RaftMq.Transport.RabbitMQ.Tests
   ```
   They connect to `amqp://guest:guest@localhost:5672` unless `RAFTMQ_RABBITMQ_URI` names another broker. The reconnect tests force-close connections through the management API at `http://guest:guest@localhost:15672`, or `RAFTMQ_RABBITMQ_MANAGEMENT_URI`.
@@ -35,6 +35,8 @@ Thank you for your interest in contributing to `raft-mq`!
   RAFTMQ_SEEDS=10000 dotnet test --project tests/RaftMq.Core.Tests -- --filter-method "*Every_invariant_holds"
   ```
   Turn every seed that finds a bug into a fixed-seed regression test.
+- **Wiki and doc links:** CI fails a pull request whose Markdown in `wiki/`, `docs/` or `README.md` links to a file on `main` (`raw.githubusercontent.com/LukaszStrz/raft-mq/main/...` or `github.com/LukaszStrz/raft-mq/blob/main/...`) that does not exist on the branch, so rename or delete an image or doc together with its links. Run the check locally with `eng/check-repo-links.sh`.
+- **Assertions:** tests use [FluentAssertions](https://fluentassertions.com/) 8, which is under the Xceed Community License: free for this open-source project, and test-only, so it never ships in the packages. Commercial use needs a paid licence, so check before you copy the test setup into commercial code.
 
 ## Pull Request Workflow
 

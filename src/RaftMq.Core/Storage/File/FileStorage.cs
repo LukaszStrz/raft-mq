@@ -568,7 +568,16 @@ public sealed class FileStorage : IRaftStorage
             for (var i = 0; i < count; i++)
             {
                 var offset = (int)(segment.Offsets[position + i] - start);
+                var recordEnd = (int)(segment.EndOf(position + i) - start);
                 var (bodyLength, checksum) = FileStorageFormat.ReadRecordHeader(span[offset..]);
+
+                // The record's extent is known from the startup scan, so its length must match it
+                // exactly; a header damaged since then must not slice past the record.
+                if (bodyLength != (uint)(recordEnd - offset - FileStorageFormat.RecordHeaderSize))
+                {
+                    throw new InvalidDataException($"The log segment '{segment.Path}' is damaged at offset {start + offset}.");
+                }
+
                 var body = span.Slice(offset + FileStorageFormat.RecordHeaderSize, (int)bodyLength);
                 if (!FileStorageFormat.TryCheckRecordBody(body, checksum, out var index, out _) || index != segment.FirstIndex + position + i)
                 {

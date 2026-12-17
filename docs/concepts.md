@@ -201,8 +201,19 @@ support rolling upgrades between versions.
 raft-mq relies on the broker for authentication and encryption:
 
 - Use TLS (an `amqps://` connection string) and credentials of your own, not `guest`.
-- Run each cluster on a dedicated virtual host, or restrict who can publish to its exchanges.
+- Run each cluster on a dedicated virtual host, and restrict who can publish to *and* consume from
+  its exchanges.
   **Anyone who can publish to a cluster's exchanges can impersonate a node**: messages are not
-  signed in V1, so such a client could disrupt elections or inject log entries.
+  signed or authenticated in V1, and a node takes the sender id in a message as given. Broker
+  permissions are the only protection. Such a client can:
+  - take over as a fake leader, disrupt elections, and inject or overwrite log entries;
+  - knowing only the cluster name, make a cluster that has applied no application command
+    [dissolve](membership.md#split-bootstrap), so that every node wipes its storage, or make any
+    cluster report a [split bootstrap](membership.md#split-bootstrap) for good (a `SplitBootstrap`
+    error that only an operator can clear);
+  - if it can also read the discovery traffic, [remove](membership.md#leaving-the-cluster) any
+    member except the leader for good, by sending `Leave` in its name: the id is tombstoned and the
+    node wipes its storage. Graceful leave is not bounded by `MinVoters`, so this can strip a
+    cluster down to its leader.
 - Discovery accepts at most 1,024 nodes and limited metadata per node, to bound what a rogue
   publisher can make a node store, but this is not a substitute for broker permissions.

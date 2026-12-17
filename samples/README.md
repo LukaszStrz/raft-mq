@@ -88,7 +88,10 @@ docker compose -f samples/docker-compose.yml up -d
 ```
 
 This starts `rabbitmq:4-management`: AMQP on `localhost:5672` and the management UI on
-<http://localhost:15672> (user and password `guest`).
+<http://localhost:15672> (user and password `guest`). Both ports listen on localhost only, so other
+machines on your network cannot reach this broker. With the default `guest` account it is for local
+trials only, not for shared or production use: see the
+[security notes](../docs/concepts.md#security).
 
 ## Dashboard
 
