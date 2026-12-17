@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using RaftMq.Storage;
 
 namespace RaftMq.Tests.Storage;
@@ -180,6 +181,33 @@ public sealed class FileStorageTests : IDisposable
         var open = () => Open();
 
         open.Should().Throw<InvalidDataException>("acknowledged entries after the damage would be lost");
+    }
+
+    [Theory]
+    [InlineData(uint.MaxValue)]
+    [InlineData(1u)]
+    [InlineData(100u)]
+    public async Task Record_length_damaged_after_the_open_fails_the_read(uint damagedLength)
+    {
+        // Windows refuses a second writer while the storage holds the segment open.
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The segment cannot be written while it is open.");
+
+        await using var storage = Open();
+        await storage.AppendAsync(Entries(1, 1, 1), Ct);
+
+        // Entries of 2-byte payloads make records of equal size; overwrite the second one's length.
+        var recordSize = FileStorageFormat.RecordHeaderSize + FileStorageFormat.RecordFixedBodySize + 2;
+        var lengthBytes = new byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(lengthBytes, damagedLength);
+        await using (var file = new FileStream(SegmentFiles().Single(), FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+        {
+            file.Position = FileStorageFormat.SegmentMagic.Length + recordSize;
+            await file.WriteAsync(lengthBytes, Ct);
+        }
+
+        var read = async () => await storage.ReadAsync(1, 3, Ct);
+
+        await read.Should().ThrowAsync<InvalidDataException>();
     }
 
     [Fact]
