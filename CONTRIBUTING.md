@@ -34,6 +34,8 @@ Thank you for your interest in contributing to `raft-mq`!
   RAFTMQ_SEEDS=10000 dotnet test --project tests/RaftMq.Core.Tests -- --filter-method "*Every_invariant_holds"
   ```
   Turn every seed that finds a bug into a fixed-seed regression test.
+- **Wiki and doc links:** CI fails a pull request whose Markdown in `wiki/`, `docs/` or `README.md` links to a file on `main` (`raw.githubusercontent.com/LukaszStrz/raft-mq/main/...` or `github.com/LukaszStrz/raft-mq/blob/main/...`) that does not exist on the branch, so rename or delete an image or doc together with its links. Run the check locally with `eng/check-repo-links.sh`.
+- **Assertions:** tests use [FluentAssertions](https://fluentassertions.com/) 8, which is under the Xceed Community License: free for this open-source project, and test-only, so it never ships in the packages. Commercial use needs a paid licence, so check before you copy the test setup into commercial code.
 
 ## Pull Request Workflow
 
