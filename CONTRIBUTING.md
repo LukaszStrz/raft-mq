@@ -16,6 +16,7 @@ Thank you for your interest in contributing to `raft-mq`!
   dotnet build RaftMq.slnx
   dotnet test --solution RaftMq.CI.slnf     # unit and integration tests, as CI runs them
   ```
+- **Test coverage:** CI's Linux leg reports line and branch coverage per library in the `Build and test (linux)` job summary, and warns (without failing) when `RaftMq.Core` drops below the 85 % target. The full HTML report is in the run's `test-results-linux` artifact, under `coverage/`. Locally, add `--coverage --coverage-output-format cobertura` to `dotnet test`.
 - **End-to-end tests** in `tests/RaftMq.E2ETests` use [Testcontainers](https://dotnet.testcontainers.org/) and need a running Docker engine. CI never runs them; run them locally with:
   ```sh
   dotnet test --project tests/RaftMq.E2ETests

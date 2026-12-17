@@ -45,10 +45,13 @@ jobs:
             os: ubuntu-latest
             # The management plugin lets the reconnect tests force-close a connection.
             rabbitmq-image: rabbitmq:4-management
+            # One coverage report is enough: only the Linux leg collects it.
+            coverage-args: --coverage --coverage-output-format cobertura
           # Service containers need a Linux runner. An empty image skips the service.
           - platform: windows
             os: windows-latest
             rabbitmq-image: ''
+            coverage-args: ''
 
     # RabbitMQ for the transport plugin's conformance tests, on the Linux leg only.
     services:
@@ -93,7 +96,7 @@ jobs:
           --configuration Release --no-build
           --filter-not-trait "Category=E2E"
           --report-trx
-          --coverage --coverage-output-format cobertura
+          ${{ matrix.coverage-args }}
           --results-directory "${{ github.workspace }}/artifacts/test-results"
 
       # Not in RaftMq.CI.slnf: these tests need the RabbitMQ service container above.
@@ -106,7 +109,51 @@ jobs:
           dotnet test --project tests/RaftMq.Transport.RabbitMQ.Tests
           --configuration Release --no-build
           --report-trx
+          ${{ matrix.coverage-args }}
           --results-directory "${{ github.workspace }}/artifacts/test-results"
+
+      # Merges the per-project coverage files into one report, uploaded with the test results.
+      # Reported, not gated: the spec's 85 % target on RaftMq.Core only warns for now.
+      # ReportGenerator runs as a local .NET tool (.config/dotnet-tools.json, kept current by
+      # Dependabot's nuget updates): the repository's Actions policy does not allow its action.
+      - name: Coverage report
+        id: coverage
+        if: matrix.platform == 'linux' && !cancelled()
+        run: |
+          dotnet tool restore
+          dotnet reportgenerator \
+            "-reports:artifacts/test-results/**/*.cobertura.xml" \
+            "-targetdir:artifacts/test-results/coverage" \
+            "-reporttypes:MarkdownSummaryGithub;Cobertura;HtmlInline" \
+            "-assemblyfilters:+RaftMq.*;-*.Tests;-RaftMq.Samples.*;-RaftMq.Transport.Conformance"
+
+      - name: Coverage summary
+        if: ${{ !cancelled() && steps.coverage.outcome == 'success' }}
+        shell: bash
+        env:
+          TARGET: '85'
+        run: |
+          report=artifacts/test-results/coverage
+          core=$(grep -oP '<package name="RaftMq\.Core" line-rate="\K[0-9.]+' "$report/Cobertura.xml" || true)
+          if [ -z "$core" ]; then
+            line="No coverage was found for \`RaftMq.Core\`."
+            echo "::warning title=Coverage::No coverage was found for RaftMq.Core."
+          else
+            percent=$(awk -v r="$core" 'BEGIN { printf "%.1f", r * 100 }')
+            if awk -v r="$core" -v t="$TARGET" 'BEGIN { exit !(r * 100 < t) }'; then
+              line="> [!WARNING]"$'\n'"> \`RaftMq.Core\` line coverage is **${percent} %**, below the ${TARGET} % target (a warning, not a gate)."
+              echo "::warning title=Coverage::RaftMq.Core line coverage is ${percent} %, below the ${TARGET} % target."
+            else
+              line="\`RaftMq.Core\` line coverage is **${percent} %** (target ${TARGET} %)."
+            fi
+          fi
+          {
+            echo "$line"
+            echo
+            cat "$report/SummaryGithub.md"
+            echo
+            echo "The merged Cobertura file and the HTML report are in the \`test-results-linux\` artifact, under \`coverage/\`."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test results
         if: ${{ !cancelled() }}
