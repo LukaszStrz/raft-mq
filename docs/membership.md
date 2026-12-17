@@ -107,7 +107,9 @@ belongs to another instance of the cluster.
 
 1. The node broadcasts `Leave`, and repeats it with every discovery heartbeat until it is removed.
 2. If it is the leader, it first hands leadership to the most up-to-date voter, so the cluster
-   keeps serving without waiting for an election timeout.
+   keeps serving without waiting for an election timeout. It skips voters it heard leave, and a
+   leaving voter refuses to take over, so nodes that leave together do not pass leadership back
+   and forth; if the handover fails, the leader removes itself.
 3. The leader removes the node through the log and tombstones its id.
 4. Once the removal commits, the node wipes its storage and stops. `LeaveAsync` completes.
 

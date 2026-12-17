@@ -202,9 +202,10 @@ from Ongaro's dissertation (§4). V1 features:
     snapshot must fit in memory (and below 2 GiB). Streaming through temporary files can come
     later without a wire change.
 - Leadership transfer (dissertation §3.10), used on graceful leader shutdown. The leader picks
-  the voter with the highest match index (ties go to the lowest NodeId), stops appending
-  proposals, brings that voter's log up to its own and sends it `TimeoutNow`. The target starts an
-  election at once, skipping PreVote, with `leadershipTransfer` set on its `RequestVote`. Proposals
+  the voter with the highest match index (ties go to the lowest NodeId) among those it has not
+  heard `Leave`; a leaving node ignores `TimeoutNow`, so leaving voters never pass leadership
+  back and forth. The leader stops appending proposals, brings that voter's log up to its own
+  and sends it `TimeoutNow`. The target starts an election at once, skipping PreVote, with `leadershipTransfer` set on its `RequestVote`. Proposals
   made meanwhile, local or forwarded, wait. Once the leader steps down they are handled as on any
   follower (forwarded, or `NotLeaderException`); if the transfer has not finished within
   `ElectionTimeoutMin`, it is abandoned and they go ahead.
