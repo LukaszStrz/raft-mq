@@ -73,6 +73,8 @@ To keep costs down:
 
 Reviews follow [REVIEW.md](REVIEW.md) and the `code-review-and-quality` skill from the owner's fork of [agent-skills](https://github.com/LukaszStrz/agent-skills), loaded as a Claude Code plugin from the fork's `main` branch, so fork updates apply without a change here.
 
+This is an accepted risk: whatever is on the fork's `main` runs in the review job, which can request the job's OIDC token (used for Anthropic Workload Identity Federation) and holds a `pull-requests: write` token. The `--allowedTools` list only limits the model's tool calls. Plugin hooks (`hooks/hooks.json`) and MCP servers (`.mcp.json`) in the plugin directory are loaded by Claude Code and run outside that list. The fork has hook scripts but no `hooks/hooks.json` today, so nothing runs now. To keep it that way, protect `main` on the fork, keep two-factor authentication on, and when syncing the fork from upstream, check that no `hooks/hooks.json` or `.mcp.json` arrives.
+
 Changes to `claude-review.yml` take effect only after they are merged: on a PR that changes that file, the review step skips itself.
 
 ## Releasing
