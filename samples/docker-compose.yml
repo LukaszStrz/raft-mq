@@ -1,10 +1,11 @@
 # RabbitMQ for the raft-mq sample: AMQP on 5672, management UI on http://localhost:15672 (guest/guest).
+# Both ports are bound to 127.0.0.1, so the broker is reachable from this machine only.
 services:
   rabbitmq:
     image: rabbitmq:4-management
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
