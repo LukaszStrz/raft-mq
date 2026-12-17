@@ -85,12 +85,12 @@ Versions are computed automatically from Conventional Commit PR titles by [relea
 - `fix:` bumps the patch version, `feat:` the minor version, and `feat!:` or a `BREAKING CHANGE:` footer the major version. Below 1.0.0, breaking changes bump the minor version.
 - Merging the release PR tags the commit `vX.Y.Z` and creates the GitHub release. The Release workflow then runs the full CI on the tag (the same `ci.yml` jobs as a PR, including the RabbitMQ transport tests and Windows), and only if it passes builds, packs and publishes `RaftMq.Core` and `RaftMq.Transport.RabbitMQ` to nuget.org through Trusted Publishing.
 - To force a version, put `Release-As: 1.0.0` in the squash commit message body when merging. That is the PR description only if the repository's squash merge message setting is "Pull request title and description".
+- Builds of PRs and `main` that are not releases are packed as prereleases (`X.Y.Z-pr.N.R`, `X.Y.Z-ci.R`) and kept as CI artifacts only.
+
 Before merging a release PR:
 
 - **Approve its workflow runs.** The release PR is opened and updated by `github-actions[bot]`, so its CI, CodeQL and dependency review runs wait for approval. Open the PR's latest commit and click **Approve and run workflows**; the required checks can't pass until you do. Each push to `main` updates the PR, so approve again on its new latest commit.
 - **Run the E2E suite locally.** Nothing in CI runs the Docker-based tests in `tests/RaftMq.E2ETests`, so run them on the release PR's branch: `dotnet test --project tests/RaftMq.E2ETests` (needs Docker).
-
-- Builds of PRs and `main` that are not releases are packed as prereleases (`X.Y.Z-pr.N.R`, `X.Y.Z-ci.R`) and kept as CI artifacts only.
 
 ## License
 
