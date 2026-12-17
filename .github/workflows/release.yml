@@ -8,7 +8,8 @@ name: Release
 #   fix: -> patch, feat: -> minor, feat!: / BREAKING CHANGE -> major
 #   (while below 1.0.0, breaking changes bump the minor version instead).
 # Merging that release PR tags the commit (vX.Y.Z), creates the GitHub release,
-# and the jobs below build, test, pack and push the packages to nuget.org.
+# and the jobs below run the full CI on the tag (ci.yml), then build, test, pack
+# and push the packages to nuget.org.
 # To force a version, put "Release-As: 1.0.0" in a commit message body.
 #
 # nuget.org authentication uses Trusted Publishing: the publish job's GitHub OIDC
@@ -55,9 +56,22 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
+  # The full PR CI (Linux with the RabbitMQ transport tests, and Windows) on the
+  # release tag. Nothing is built for release or published unless it passes.
+  ci:
+    name: CI
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.release-please.outputs.tag_name }}
+      skip-pack: true
+
   build:
     name: Build, test and pack
-    needs: release-please
+    needs: [release-please, ci]
     if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
