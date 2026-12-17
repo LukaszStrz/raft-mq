@@ -72,6 +72,11 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
+      # The wiki shows images and links docs through URLs to main: fail before a rename breaks them.
+      - name: Check repository links in docs
+        if: matrix.platform == 'linux'
+        run: eng/check-repo-links.sh
+
       - name: Set up .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:

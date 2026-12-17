@@ -9,7 +9,7 @@ You need:
 - A RabbitMQ broker. The quickest is Docker:
 
   ```sh
-  docker run -d --rm --name rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:4-management
+  docker run -d --rm --name rabbitmq -p 127.0.0.1:5672:5672 -p 127.0.0.1:15672:15672 rabbitmq:4-management
   ```
 
   From a clone of the repository, `docker compose -f samples/docker-compose.yml up -d --wait` starts
