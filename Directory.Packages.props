@@ -6,7 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup Label="Runtime">
-    <PackageVersion Include="RabbitMQ.Client" Version="7.3.0" />
+    <PackageVersion Include="RabbitMQ.Client" Version="7.3.1" />
   </ItemGroup>
 
   <!--
@@ -37,14 +37,14 @@
 
   <ItemGroup Label="Samples">
     <!-- The sample's Aspire AppHost and service defaults; samples are never packed. -->
-    <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.1" />
-    <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
-    <PackageVersion Include="Aspire.Hosting.RabbitMQ" Version="17.0.1" />
-    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="1.21.0" />
+    <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.2" />
+    <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.2" />
+    <PackageVersion Include="Aspire.Hosting.RabbitMQ" Version="17.0.2" />
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="1.22.0" />
     <!-- Transitive, through Aspire.Hosting: 18.1.0 has GHSA-r5w3-c3gf-w53h. Remove once Aspire asks for a fixed version. -->
     <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
@@ -53,7 +53,7 @@
     <PackageVersion Include="xunit.v3.mtp-v2" Version="4.0.4" />
     <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.4" />
     <PackageVersion Include="xunit.v3.assert" Version="4.0.4" />
-    <PackageVersion Include="FluentAssertions" Version="8.11.0" />
+    <PackageVersion Include="FluentAssertions" Version="8.12.1" />
     <PackageVersion Include="Microsoft.Extensions.Diagnostics.Testing" Version="11.1.0" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
