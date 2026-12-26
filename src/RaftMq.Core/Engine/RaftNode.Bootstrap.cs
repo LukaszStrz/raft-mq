@@ -52,15 +52,7 @@ internal sealed partial class RaftNode
             return;
         }
 
-        if (!TryReserveInbound(envelope.Type))
-        {
-            return;
-        }
-
-        if (!Enqueue(new BootstrapMessage(envelope)))
-        {
-            Interlocked.Decrement(ref _queuedMessages);
-        }
+        EnqueueInbound(envelope.Type, new BootstrapMessage(envelope));
     }
 
     private void OnBootstrapMessage(Envelope envelope)

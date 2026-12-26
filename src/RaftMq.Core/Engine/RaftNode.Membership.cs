@@ -98,7 +98,7 @@ internal sealed partial class RaftNode
             && (envelope.Incarnation.Length == 0 || envelope.Incarnation == _incarnation);
         if (tombstoned || heard)
         {
-            Enqueue(new NodeHeard(from));
+            EnqueueInbound(envelope.Type, new NodeHeard(from));
         }
     }
 

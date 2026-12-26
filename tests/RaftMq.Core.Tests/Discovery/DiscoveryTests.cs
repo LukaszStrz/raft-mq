@@ -1,9 +1,11 @@
 using System.Collections.Immutable;
+using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using RaftMq.Discovery;
 using RaftMq.Engine;
 using RaftMq.Messages;
+using RaftMq.Serialization;
 using RaftMq.Tests.Engine;
 using RaftMq.Transport;
 using RaftMq.Transport.InMemory;
@@ -230,6 +232,36 @@ public sealed class DiscoveryTests
 
         var fits = Enumerable.Range(0, DiscoveryTable.MaxMetadataEntries).ToImmutableDictionary(i => $"k{i}", _ => "v");
         table.Observe(DiscoveryEnvelope(D, new Announce("1.0", T0, fits, []))).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Table_ignores_an_announce_with_a_null_metadata_value()
+    {
+        var table = new DiscoveryTable(new FakeTimeProvider(T0), NullLogger.Instance);
+        var json = $$$"""{"v":"1.0","cluster":"test","from":"{{{D}}}","type":"Announce","term":1,"incarnation":"","body":{"libraryVersion":"1.0","startedAt":"2026-01-01T00:00:00+00:00","metadata":{"zone":null},"proposedSet":[]}}""";
+        var announce = JsonMessageSerializer.Default.Deserialize(Encoding.UTF8.GetBytes(json));
+
+        table.Observe(announce).Should().BeFalse("a hostile announce must not throw");
+
+        table.Nodes.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Table_ignores_a_message_with_an_incarnation_over_the_limit(bool announce)
+    {
+        var table = new DiscoveryTable(new FakeTimeProvider(T0), NullLogger.Instance);
+        MessageBody body = announce
+            ? new Announce("1.0", T0, ImmutableDictionary<string, string>.Empty, [])
+            : new RaftMq.Messages.Heartbeat(false, [], [], []);
+        Envelope WithIncarnation(int length) =>
+            new(ProtocolVersion.Current, NodeTestKit.Cluster, D, null, 1, new string('a', length), body);
+
+        table.Observe(WithIncarnation(DiscoveryTable.MaxIncarnationLength + 1)).Should().BeFalse();
+        table.Nodes.Should().BeEmpty();
+
+        table.Observe(WithIncarnation(DiscoveryTable.MaxIncarnationLength)).Should().BeTrue();
     }
 
     [Fact]

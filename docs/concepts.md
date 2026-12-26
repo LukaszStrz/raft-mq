@@ -207,6 +207,9 @@ raft-mq relies on the broker for authentication and encryption:
   signed or authenticated in V1, and a node takes the sender id in a message as given. Broker
   permissions are the only protection. Such a client can:
   - take over as a fake leader, disrupt elections, and inject or overwrite log entries;
+  - stop elections for good: a node stores the highest term it hears, so after one message with the
+    largest possible term (`long.MaxValue`) it never starts an election again, not even after a
+    restart;
   - knowing only the cluster name, make a cluster that has applied no application command
     [dissolve](membership.md#split-bootstrap), so that every node wipes its storage, or make any
     cluster report a [split bootstrap](membership.md#split-bootstrap) for good (a `SplitBootstrap`
@@ -215,5 +218,12 @@ raft-mq relies on the broker for authentication and encryption:
     member except the leader for good, by sending `Leave` in its name: the id is tombstoned and the
     node wipes its storage. Graceful leave is not bounded by `MinVoters`, so this can strip a
     cluster down to its leader.
-- Discovery accepts at most 1,024 nodes and limited metadata per node, to bound what a rogue
-  publisher can make a node store, but this is not a substitute for broker permissions.
+- Some limits bound what a rogue or broken publisher can make a node store or log, but they are not a
+  substitute for broker permissions:
+  - discovery keeps at most 1,024 nodes, each with an incarnation of at most 64 characters, a library
+    version of at most 256 and 64 metadata entries of at most 8,192 characters in total, and ignores
+    a message over these limits;
+  - a node queues at most 4,096 received messages and drops the rest;
+  - a leader records at most 64 other clusters of a split bootstrap;
+  - text from a message that a node refuses is shortened, and its control characters replaced,
+    before it is logged.
