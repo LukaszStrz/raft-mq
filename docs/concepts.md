@@ -165,6 +165,11 @@ depends on them surviving a restart.
 disk (`FlushMode.Always`). `FlushMode.MetadataOnly` is faster but can lose acknowledged entries on
 a power loss or operating system crash; use it only if you accept that risk.
 
+On Linux and macOS, `FileStorage` creates its directory with mode 0700, so that only the user the
+node runs as can read the replicated data in it. A directory that already exists keeps its mode. To
+give a group access, for example for a backup tool, create the directory yourself before the node's
+first start: `install -d -m 0750 -o <node user> -g <group> <directory>`.
+
 A node that restarts with its stored state resumes as the same member. A node with in-memory
 storage, or a new id, joins as a new member, and the leader removes its old identity once it has
 been silent for `StaleNodeTimeout` (see [Membership](membership.md)).

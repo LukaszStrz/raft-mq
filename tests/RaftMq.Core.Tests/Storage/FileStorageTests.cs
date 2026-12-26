@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using RaftMq.Hosting;
 using RaftMq.Storage;
 
 namespace RaftMq.Tests.Storage;
@@ -60,6 +61,8 @@ public sealed class FileStorageTests : IDisposable
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 10, 12, 0, 0, TimeSpan.FromHours(2));
 
+    private const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
     private readonly TempDirectory _directory = new();
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -67,6 +70,63 @@ public sealed class FileStorageTests : IDisposable
     private string Dir => _directory.Path;
 
     public void Dispose() => _directory.Dispose();
+
+    [Fact]
+    public async Task Creates_its_directory_for_the_owner_only()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows has no Unix file modes.");
+            return;
+        }
+
+        var parent = _directory.Sub("parent");
+        var directory = Path.Combine(parent, "node");
+        var other = Directory.CreateDirectory(_directory.Sub("other"));
+
+        await using (new FileStorage(directory))
+        {
+            File.GetUnixFileMode(directory).Should().Be(OwnerOnly);
+            File.GetUnixFileMode(parent).Should().Be(other.UnixFileMode, "only the storage's own directory is private");
+        }
+    }
+
+    [Fact]
+    public async Task Keeps_the_mode_of_a_directory_that_exists()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows has no Unix file modes.");
+            return;
+        }
+
+        var mode = OwnerOnly | UnixFileMode.GroupRead | UnixFileMode.GroupExecute;
+        var directory = _directory.Sub("shared");
+        Directory.CreateDirectory(directory);
+        File.SetUnixFileMode(directory, mode);
+
+        await using (new FileStorage(directory))
+        {
+            File.GetUnixFileMode(directory).Should().Be(mode);
+        }
+    }
+
+    [Fact]
+    public void The_hosts_node_id_file_creates_the_directory_for_the_owner_only_too()
+    {
+        // The host writes this file before it opens the storage, so it is what creates the directory.
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows has no Unix file modes.");
+            return;
+        }
+
+        var directory = _directory.Sub("hosted");
+
+        NodeIdFile.Write(Path.Combine(directory, NodeIdFile.FileName), NodeId.New());
+
+        File.GetUnixFileMode(directory).Should().Be(OwnerOnly);
+    }
 
     [Fact]
     public async Task Is_durable_and_keeps_its_state_across_a_restart()
