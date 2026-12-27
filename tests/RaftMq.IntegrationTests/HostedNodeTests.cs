@@ -172,7 +172,7 @@ public sealed class HostedNodeTests : IAsyncLifetime
         var oldState = victim.State;
         await HostedCluster.ProposeAsync(leader, HostedCluster.Set("before", "removal"));
 
-        await leader.Node.RemoveMemberAsync(oldId, TestContext.Current.CancellationToken);
+        await _cluster.RemoveMemberAsync(oldId);
 
         await HostedCluster.WaitUntilAsync(
             () => victim.Node.Id != oldId && leader.Node.Configuration.IsVoter(victim.Node.Id),
@@ -199,7 +199,7 @@ public sealed class HostedNodeTests : IAsyncLifetime
             }
         };
 
-        await leader.Node.RemoveMemberAsync(oldId, TestContext.Current.CancellationToken);
+        await _cluster.RemoveMemberAsync(oldId);
 
         await HostedCluster.WaitUntilAsync(() => victim.Node.Id != oldId && victim.Node.Role == RaftRole.Follower, "the new node to become a voter");
         await HostedCluster.WaitUntilAsync(
@@ -259,8 +259,7 @@ public sealed class HostedNodeTests : IAsyncLifetime
         await wait.Should().ThrowAsync<OperationCanceledException>();
         await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         _cluster.Hub.HealPartitions();
-        await HostedCluster.WaitUntilAsync(() => HostedCluster.Leader(nodes) is not null, "the cluster to settle after the partition");
-        await HostedCluster.Leader(nodes)!.Node.RemoveMemberAsync(id, TestContext.Current.CancellationToken);
+        await _cluster.RemoveMemberAsync(id);
         await HostedCluster.WaitUntilAsync(() => leaver.Node.Id != id, "the host to replace the removed node");
     }
 
