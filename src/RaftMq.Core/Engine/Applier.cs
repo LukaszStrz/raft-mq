@@ -442,7 +442,7 @@ internal sealed partial class Applier : IAsyncDisposable
         _bytesSinceSnapshot += entry.Payload.Length;
         if ((entry.Index - _snapshotIndex < policy.ThresholdEntries && _bytesSinceSnapshot < policy.ThresholdBytes)
             || entry.Index > policy.DurableLogIndex()
-            || (policy.Held() && _bytesSinceSnapshot < policy.ThresholdBytes + policy.Store.CurrentBytes))
+            || (policy.Held() && HeldLogBytes(entry.Index, policy) < policy.ThresholdBytes + policy.Store.CurrentBytes))
         {
             return;
         }
@@ -474,6 +474,14 @@ internal sealed partial class Applier : IAsyncDisposable
         _snapshotIndex = entry.Index;
         _bytesSinceSnapshot = 0;
     }
+
+    /// <summary>
+    /// Gets how far the log has grown since the last snapshot, for the limit on a held one: the
+    /// payload bytes, plus <see cref="LogEntrySize.Overhead"/> for each entry past the entry
+    /// threshold, so that many tiny entries reach the limit too.
+    /// </summary>
+    private long HeldLogBytes(long index, SnapshotPolicy policy) =>
+        _bytesSinceSnapshot + (Math.Max(0, index - _snapshotIndex - policy.ThresholdEntries) * LogEntrySize.Overhead);
 
     [LoggerMessage(EventId = 2106, Level = LogLevel.Critical, Message = "The applier stopped after applying up to index {Index}: the state machine no longer follows the log.")]
     private static partial void LogLoopFailed(ILogger logger, Exception exception, long index);
@@ -509,8 +517,8 @@ internal sealed partial class Applier : IAsyncDisposable
 /// <param name="DurableLogIndex">The highest index the node's log has stored durably.</param>
 /// <param name="Held">
 /// Whether a snapshot that is due should wait, because the node is sending the last one. It waits
-/// at most until the payload bytes applied since the last snapshot reach
-/// <paramref name="ThresholdBytes"/> plus the size of that snapshot: a follower that gets the
+/// at most until the payload bytes applied since the last snapshot, with an allowance for each entry
+/// past <paramref name="ThresholdEntries"/>, reach <paramref name="ThresholdBytes"/> plus the size of that snapshot: a follower that gets the
 /// snapshot more slowly than the log grows by as much could not catch up with the log either.
 /// </param>
 /// <param name="Stored">Called after a snapshot is stored, from the applier loop.</param>

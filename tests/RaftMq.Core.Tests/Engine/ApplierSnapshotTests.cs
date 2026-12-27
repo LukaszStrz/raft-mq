@@ -12,7 +12,6 @@ public sealed class ApplierSnapshotTests
 {
     private const int ThresholdEntries = 2;
     private const int ThresholdBytes = 1_000;
-    private const int EntryBytes = 100;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -22,29 +21,30 @@ public sealed class ApplierSnapshotTests
         // The applier asks from the second entry on, when a snapshot is due.
         var asked = 0;
 
-        var first = await FirstSnapshotAsync(lastSnapshotBytes: 0, held: () => ++asked <= 3);
+        var first = await FirstSnapshotAsync(lastSnapshotBytes: 0, entryBytes: 100, held: () => ++asked <= 3);
 
         first.Should().Be(ThresholdEntries + 3);
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(500)]
-    public async Task Held_snapshot_is_taken_once_the_log_grew_by_the_byte_threshold_and_the_last_snapshots_size(int lastSnapshotBytes)
+    [InlineData(0, 400, 3)] // 3 * 400 + 192 >= 1,000
+    [InlineData(2_000, 400, 6)] // 6 * 400 + 4 * 192 >= 1,000 + 2,000
+    [InlineData(0, ProposalHeader.Size, 7)] // 7 * 32 + 5 * 192 >= 1,000: tiny entries count too
+    public async Task Held_snapshot_is_taken_once_the_log_grew_by_the_byte_threshold_and_the_last_snapshots_size(int lastSnapshotBytes, int entryBytes, long expected)
     {
-        var first = await FirstSnapshotAsync(lastSnapshotBytes, held: () => true);
+        var first = await FirstSnapshotAsync(lastSnapshotBytes, entryBytes, held: () => true);
 
-        first.Should().Be((ThresholdBytes + lastSnapshotBytes) / EntryBytes);
+        first.Should().Be(expected);
     }
 
     /// <summary>
-    /// Applies 30 entries of <see cref="EntryBytes"/> bytes each, on a node whose last snapshot had
+    /// Applies 30 entries of <paramref name="entryBytes"/> bytes each, on a node whose last snapshot had
     /// <paramref name="lastSnapshotBytes"/> bytes, and returns the index of the first snapshot.
     /// </summary>
-    private static async Task<long> FirstSnapshotAsync(long lastSnapshotBytes, Func<bool> held)
+    private static async Task<long> FirstSnapshotAsync(long lastSnapshotBytes, int entryBytes, Func<bool> held)
     {
         var entries = Enumerable.Range(1, 30)
-            .Select(i => new LogEntry(i, 1, LogEntryKind.Command, T0, CommandPayload(new byte[EntryBytes - ProposalHeader.Size])))
+            .Select(i => new LogEntry(i, 1, LogEntryKind.Command, T0, CommandPayload(new byte[entryBytes - ProposalHeader.Size])))
             .ToArray();
         await using var storage = new InMemoryStorage();
         await storage.AppendAsync(entries, Ct);

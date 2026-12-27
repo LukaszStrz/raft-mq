@@ -155,8 +155,9 @@ A leader that is sending its snapshot to a node that joins, or that was away too
 snapshot off until that node has been sent the committed entries after it too. Otherwise the node
 would have to start over with each new snapshot, and might never catch up while the cluster is busy.
 The leader's log is longer than usual meanwhile, within limits: it takes the next snapshot anyway once
-the node makes no progress for 10 seconds, or once the payload bytes since the last snapshot reach
-`SnapshotThresholdBytes` plus the size of that snapshot.
+the node makes no progress for 10 seconds, or once the payload bytes since the last snapshot, plus 192
+bytes for each entry past `SnapshotThresholdEntries`, reach `SnapshotThresholdBytes` plus the size of
+that snapshot.
 
 ## Storage
 

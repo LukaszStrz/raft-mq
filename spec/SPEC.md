@@ -202,8 +202,8 @@ from Ongaro's dissertation (§4). V1 features:
     needs next. So a leader's applier puts a due snapshot off from the first chunk a follower
     answers until the follower was sent every committed entry after the snapshot. The wait is
     bounded: it ends once no such follower has made progress for `SnapshotHoldTimeout` (10 s,
-    internal), or once the payload bytes applied since the last snapshot reach
-    `SnapshotThresholdBytes` plus the size of that snapshot. Only the leader's log grows meanwhile.
+    internal), or once the payload bytes applied since the last snapshot, plus 192 bytes for each
+    entry past `SnapshotThresholdEntries`, reach `SnapshotThresholdBytes` plus the size of that snapshot. Only the leader's log grows meanwhile.
   - V1 holds a snapshot in memory while it is taken and while a follower assembles it, so a
     snapshot must fit in memory (and below 2 GiB). Streaming through temporary files can come
     later without a wire change.
