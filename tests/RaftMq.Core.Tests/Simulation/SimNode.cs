@@ -732,11 +732,13 @@ internal sealed class SimNode : IDisposable
     {
         var threshold = _simulation.Options.Replication.SnapshotThresholdEntries;
         // As the node does: only entries stored durably that no queued write will replace, and
-        // nothing once the node gives up its identity.
+        // nothing once the node gives up its identity or while it sends its last snapshot. (The
+        // applier's size limit on that wait is not simulated: runs write far less than it.)
         if (_givingWayTo is not null
             || entry.Index - _snapshotIndex < threshold
             || entry.Index > _durableLogIndex
-            || _pendingReplacements.Any(p => entry.Index >= p.Floor))
+            || _pendingReplacements.Any(p => entry.Index >= p.Floor)
+            || Machine!.HoldsSnapshots(_simulation.Now))
         {
             return;
         }

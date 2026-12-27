@@ -12,6 +12,10 @@ namespace RaftMq.Engine;
 /// follower assembles the chunks of one leader, term and snapshot, and installs the snapshot when
 /// the last one arrives: it keeps its log after the snapshot if it holds the snapshot's last entry,
 /// otherwise it discards the log.
+/// <para>
+/// A newer snapshot on the leader starts a transfer over, so the leader asks its applier to put
+/// snapshots off while a follower gets one (<see cref="HoldsSnapshots"/>).
+/// </para>
 /// </content>
 internal sealed partial class RaftStateMachine
 {
@@ -24,6 +28,30 @@ internal sealed partial class RaftStateMachine
     /// Gets what the node's latest snapshot covers, or <see langword="null"/> without one.
     /// </summary>
     public SnapshotMetadata? Snapshot => _snapshot;
+
+    /// <summary>
+    /// Gets whether this node leads and a follower is getting its snapshot, or the entries after
+    /// it, and got further within the last <see cref="RaftTimingOptions.SnapshotHoldTimeout"/>.
+    /// A new snapshot now would replace the one being sent and compact the entries that follow it,
+    /// so the follower would have to start over.
+    /// </summary>
+    public bool HoldsSnapshots(DateTimeOffset now)
+    {
+        if (Role != RaftRole.Leader)
+        {
+            return false;
+        }
+
+        foreach (var progress in _progress.Values)
+        {
+            if (progress.CatchingUp && progress.LastProgress is { } last && now - last < _timing.SnapshotHoldTimeout)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private void HandleCompactLog(CompactLog compact)
     {
@@ -76,7 +104,7 @@ internal sealed partial class RaftStateMachine
         return true;
     }
 
-    private void HandleInstallSnapshotResult(NodeId member, long term, InstallSnapshotResult result)
+    private void HandleInstallSnapshotResult(NodeId member, long term, InstallSnapshotResult result, DateTimeOffset now)
     {
         if (Role != RaftRole.Leader
             || term != CurrentTerm
@@ -90,7 +118,7 @@ internal sealed partial class RaftStateMachine
 
         if (result.Done)
         {
-            progress.SnapshotInstalled(sending.LastIncludedIndex);
+            progress.SnapshotInstalled(sending.LastIncludedIndex, now);
             AdvanceCommit();
             if (member == _transferTarget)
             {
@@ -99,10 +127,11 @@ internal sealed partial class RaftStateMachine
         }
         else
         {
-            progress.ChunkAnswered(result.NextOffset);
+            progress.ChunkAnswered(result.NextOffset, now);
         }
 
         SendAppend(member, progress);
+        progress.EndCatchUpIfSent(CommitIndex);
     }
 
     private void HandleInstallSnapshot(NodeId leader, long term, InstallSnapshot request, DateTimeOffset now)

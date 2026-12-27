@@ -20,9 +20,14 @@ internal sealed class NodeTestKit : IAsyncDisposable
 
     private readonly List<IAsyncDisposable> _owned = [];
 
+    /// <summary>
+    /// Creates a kit whose hub delays messages, if at all, by the kit's clock.
+    /// </summary>
+    public NodeTestKit() => Hub = new InMemoryTransportHub(Time, new Random(1));
+
     public FakeTimeProvider Time { get; } = new(T0);
 
-    public InMemoryTransportHub Hub { get; } = new();
+    public InMemoryTransportHub Hub { get; }
 
     public List<RaftNode> Nodes { get; } = [];
 

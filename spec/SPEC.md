@@ -198,6 +198,12 @@ from Ongaro's dissertation (§4). V1 features:
     AppendEntries success), keeps its log after the snapshot if it holds the snapshot's last entry
     and discards it otherwise, and restores the snapshot in its applier. A follower that has
     already committed the snapshot's last entry reports it done without installing it.
+  - A newer snapshot on the leader starts a transfer over, and compacts the entries the follower
+    needs next. So a leader's applier puts a due snapshot off from the first chunk a follower
+    answers until the follower was sent every committed entry after the snapshot. The wait is
+    bounded: it ends once no such follower has made progress for `SnapshotHoldTimeout` (10 s,
+    internal), or once the payload bytes applied since the last snapshot reach
+    `SnapshotThresholdBytes` plus the size of that snapshot. Only the leader's log grows meanwhile.
   - V1 holds a snapshot in memory while it is taken and while a follower assembles it, so a
     snapshot must fit in memory (and below 2 GiB). Streaming through temporary files can come
     later without a wire change.

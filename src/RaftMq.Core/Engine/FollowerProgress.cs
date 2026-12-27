@@ -18,6 +18,10 @@ namespace RaftMq.Engine;
 /// a time: <see cref="Snapshot"/> is set until the follower reports it installed. A chunk without
 /// an answer for a whole heartbeat round is sent again from <see cref="SnapshotOffset"/>.
 /// </para>
+/// <para>
+/// <see cref="CatchingUp"/> covers the transfer and the entries after the snapshot: until the
+/// leader has sent those too, a newer snapshot would compact them and start the transfer over.
+/// </para>
 /// </remarks>
 internal sealed class FollowerProgress
 {
@@ -77,6 +81,19 @@ internal sealed class FollowerProgress
     public bool ChunkSent { get; private set; }
 
     /// <summary>
+    /// Gets a value indicating whether the follower was sent a snapshot and has not been sent every
+    /// committed entry after it yet.
+    /// </summary>
+    public bool CatchingUp { get; private set; }
+
+    /// <summary>
+    /// Gets when the follower last got further while <see cref="CatchingUp"/>, or
+    /// <see langword="null"/> if it has not. A transfer that starts over keeps it, so starting one
+    /// for a follower that does not answer never counts as progress.
+    /// </summary>
+    public DateTimeOffset? LastProgress { get; private set; }
+
+    /// <summary>
     /// Gets a value indicating whether anything sent is still unanswered.
     /// </summary>
     public bool AwaitingAnswer => ProbeSent || ChunkSent || _inflight.Count > 0;
@@ -101,8 +118,13 @@ internal sealed class FollowerProgress
     /// position confirms where the logs match and switches to pipelining; a heartbeat's success at
     /// the old match index does not.
     /// </summary>
-    public void Succeeded(long matchIndex)
+    public void Succeeded(long matchIndex, DateTimeOffset now)
     {
+        if (CatchingUp && matchIndex > MatchIndex)
+        {
+            LastProgress = now;
+        }
+
         MatchIndex = Math.Max(MatchIndex, matchIndex);
         while (_inflight.TryPeek(out var last) && last <= MatchIndex)
         {
@@ -172,6 +194,7 @@ internal sealed class FollowerProgress
     {
         Snapshot = snapshot;
         SnapshotOffset = 0;
+        CatchingUp = true;
         ChunkSent = false;
         ProbeSent = false;
         _inflight.Clear();
@@ -186,8 +209,13 @@ internal sealed class FollowerProgress
     /// <summary>
     /// Records the follower's answer to a chunk: it expects <paramref name="nextOffset"/> next.
     /// </summary>
-    public void ChunkAnswered(long nextOffset)
+    public void ChunkAnswered(long nextOffset, DateTimeOffset now)
     {
+        if (nextOffset > SnapshotOffset)
+        {
+            LastProgress = now;
+        }
+
         SnapshotOffset = nextOffset;
         ChunkSent = false;
     }
@@ -196,8 +224,9 @@ internal sealed class FollowerProgress
     /// Records that the follower holds everything up to <paramref name="lastIncludedIndex"/>, the
     /// end of the snapshot it installed, and goes back to sending entries after it.
     /// </summary>
-    public void SnapshotInstalled(long lastIncludedIndex)
+    public void SnapshotInstalled(long lastIncludedIndex, DateTimeOffset now)
     {
+        LastProgress = now;
         Snapshot = null;
         ChunkSent = false;
         SnapshotOffset = 0;
@@ -206,5 +235,17 @@ internal sealed class FollowerProgress
         Probing = false;
         ProbeSent = false;
         _inflight.Clear();
+    }
+
+    /// <summary>
+    /// Ends <see cref="CatchingUp"/> once every entry up to <paramref name="commitIndex"/> was sent.
+    /// </summary>
+    public void EndCatchUpIfSent(long commitIndex)
+    {
+        if (CatchingUp && Snapshot is null && !Probing && NextIndex > commitIndex)
+        {
+            CatchingUp = false;
+            LastProgress = null;
+        }
     }
 }

@@ -59,6 +59,14 @@ internal sealed record RaftTimingOptions
     public TimeSpan LeaveTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
+    /// Gets how long a leader puts off its own snapshots for a node it is sending one to without
+    /// that node making progress. Shorter than the default <see cref="StaleNodeTimeout"/>, so a
+    /// node that dies during a transfer does not keep the log growing until it is removed, and long
+    /// enough for a node to store a large snapshot, during which it answers nothing.
+    /// </summary>
+    public TimeSpan SnapshotHoldTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
     /// Gets how long a member may stay silent (no discovery heartbeat and no Raft answer reaching
     /// the leader) before the leader, with automatic membership, demotes it from voter to learner,
     /// or removes it if it is a learner. Must be longer than the longest election timeout and the
@@ -87,7 +95,7 @@ internal sealed record RaftTimingOptions
     /// <summary>
     /// Throws if the timing cannot work: a non-positive value, an empty-or-inverted election range,
     /// a heartbeat interval not shorter than the shortest election timeout, a non-positive leave
-    /// timeout, a stale node timeout not longer than the longest election timeout and the discovery
+    /// or snapshot hold timeout, a stale node timeout not longer than the longest election timeout and the discovery
     /// heartbeat interval, a non-positive client
     /// session timeout, or a proposal retry window that is not positive and shorter than the
     /// client session timeout.
@@ -102,6 +110,7 @@ internal sealed record RaftTimingOptions
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DiscoveryHeartbeatInterval, TimeSpan.Zero, nameof(DiscoveryHeartbeatInterval));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(BootstrapTimeout, TimeSpan.Zero, nameof(BootstrapTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(LeaveTimeout, TimeSpan.Zero, nameof(LeaveTimeout));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(SnapshotHoldTimeout, TimeSpan.Zero, nameof(SnapshotHoldTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(StaleNodeTimeout, ElectionTimeoutMax, nameof(StaleNodeTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(StaleNodeTimeout, DiscoveryHeartbeatInterval, nameof(StaleNodeTimeout));
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(ClientSessionTimeout, TimeSpan.Zero, nameof(ClientSessionTimeout));

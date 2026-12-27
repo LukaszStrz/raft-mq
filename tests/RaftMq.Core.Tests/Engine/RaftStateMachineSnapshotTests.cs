@@ -117,6 +117,79 @@ public sealed class RaftStateMachineSnapshotTests
         node.ProgressOf(C)!.Snapshot.Should().Be(AtThree);
     }
 
+    // Leader: putting its own snapshots off during a transfer
+
+    [Fact]
+    public void Leader_holds_snapshots_from_the_first_answered_chunk_until_the_follower_was_sent_the_entries_after_it()
+    {
+        var (node, now) = CompactedLeader(new RaftReplicationOptions { MaxInflightAppends = 1, MaxBatchBytes = LogEntrySize.Overhead * 2 });
+        node.Step(new Propose(LogEntryKind.Command, CommandPayload(4)), now);
+        node.Step(new Propose(LogEntryKind.Command, CommandPayload(5)), now);
+        node.Step(new LogPersisted(5, 1), now);
+        node.Step(Ack(B, 1, 4), now);
+        node.Step(Ack(B, 1, 5), now);
+        node.CommitIndex.Should().Be(5);
+
+        node.Step(Reject(C, 1, conflictIndex: 1, conflictTerm: 0), now);
+        node.HoldsSnapshots(now).Should().BeFalse("the follower has not answered yet");
+
+        node.Step(ChunkAnswer(C, 1, nextOffset: 50, done: false), now);
+        node.HoldsSnapshots(now).Should().BeTrue("a newer snapshot would start the transfer over");
+
+        node.Step(ChunkAnswer(C, 1, nextOffset: 100, done: true), now);
+        node.ProgressOf(C)!.Snapshot.Should().BeNull();
+        node.HoldsSnapshots(now).Should().BeTrue("a newer snapshot would compact entry 5, which was not sent yet");
+
+        node.Step(Ack(C, 1, 4), now);
+        node.HoldsSnapshots(now).Should().BeFalse("every committed entry was sent");
+    }
+
+    [Fact]
+    public void Leader_stops_holding_snapshots_for_a_follower_without_progress()
+    {
+        var (node, now) = CompactedLeader();
+        node.Step(Reject(C, 1, conflictIndex: 1, conflictTerm: 0), now);
+        node.Step(ChunkAnswer(C, 1, nextOffset: 50, done: false), now);
+
+        // An answer that asks for the same bytes again is no progress.
+        node.Step(ChunkAnswer(C, 1, nextOffset: 50, done: false), now + Timing.HeartbeatInterval);
+
+        node.HoldsSnapshots(now + Timing.SnapshotHoldTimeout - TimeSpan.FromTicks(1)).Should().BeTrue();
+        node.HoldsSnapshots(now + Timing.SnapshotHoldTimeout).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Starting_a_transfer_over_with_a_newer_snapshot_is_no_progress()
+    {
+        var (node, now) = CompactedLeader();
+        node.Step(Reject(C, 1, conflictIndex: 1, conflictTerm: 0), now);
+        node.Step(ChunkAnswer(C, 1, nextOffset: 50, done: false), now);
+        node.Step(new Propose(LogEntryKind.Command, CommandPayload(4)), now);
+        node.Step(new LogPersisted(4, 1), now);
+        node.Step(Ack(B, 1, 4), now);
+        var newer = new SnapshotMetadata(4, 1, ThreeVoters);
+
+        node.Step(new CompactLog(newer), now);
+        node.Step(Tick.Instance, now += Timing.HeartbeatInterval);
+
+        node.ProgressOf(C)!.Snapshot.Should().Be(newer);
+        node.HoldsSnapshots(now).Should().BeTrue("the follower answered recently");
+        node.HoldsSnapshots(now - Timing.HeartbeatInterval + Timing.SnapshotHoldTimeout).Should().BeFalse("the restart does not extend the hold");
+    }
+
+    [Fact]
+    public void Node_that_no_longer_leads_does_not_hold_snapshots()
+    {
+        var (node, now) = CompactedLeader();
+        node.Step(Reject(C, 1, conflictIndex: 1, conflictTerm: 0), now);
+        node.Step(ChunkAnswer(C, 1, nextOffset: 50, done: false), now);
+
+        node.Step(Heartbeat(B, 2), now);
+
+        node.Role.Should().Be(RaftRole.Follower);
+        node.HoldsSnapshots(now).Should().BeFalse();
+    }
+
     // Follower: assembling and installing
 
     [Fact]
@@ -243,9 +316,9 @@ public sealed class RaftStateMachineSnapshotTests
     /// <summary>
     /// A leader of term 1 whose no-op and two commands (indexes 1 to 3) are committed with B.
     /// </summary>
-    private static (RaftStateMachine Node, DateTimeOffset Now) CommittedLeader()
+    private static (RaftStateMachine Node, DateTimeOffset Now) CommittedLeader(RaftReplicationOptions? replication = null)
     {
-        var (node, now) = Leader();
+        var (node, now) = Leader(replication: replication);
         node.Step(new Propose(LogEntryKind.Command, CommandPayload(2)), now);
         var proposed = node.Step(new Propose(LogEntryKind.Command, CommandPayload(3)), now);
         node.Step(new LogPersisted(3, 1), now);
@@ -255,9 +328,9 @@ public sealed class RaftStateMachineSnapshotTests
         return (node, now);
     }
 
-    private static (RaftStateMachine Node, DateTimeOffset Now) CompactedLeader()
+    private static (RaftStateMachine Node, DateTimeOffset Now) CompactedLeader(RaftReplicationOptions? replication = null)
     {
-        var (node, now) = CommittedLeader();
+        var (node, now) = CommittedLeader(replication);
         node.Step(new CompactLog(AtThree), now);
         return (node, now);
     }

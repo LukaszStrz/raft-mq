@@ -143,7 +143,7 @@ so one dashboard can show every node of every cluster.
 | `raftmq.log.commit_index` | `{entry}` | The highest index the node knows is committed. |
 | `raftmq.log.applied_index` | `{entry}` | The highest index the node has applied. Falling behind `commit_index` means a slow state machine. |
 | `raftmq.log.last_index` | `{entry}` | The index of the last entry in the node's log. |
-| `raftmq.log.entries` | `{entry}` | Entries kept in the log after the latest snapshot. Drops when a snapshot is taken. |
+| `raftmq.log.entries` | `{entry}` | Entries kept in the log after the latest snapshot. Drops when a snapshot is taken, which a leader puts off for a while when it is sending its last one to another node. |
 
 ### Counters
 

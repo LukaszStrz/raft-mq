@@ -180,7 +180,7 @@ internal sealed partial class RaftStateMachine
         ResendTimeoutNow();
     }
 
-    private void HandleAppendEntriesResult(NodeId member, long term, AppendEntriesResult result)
+    private void HandleAppendEntriesResult(NodeId member, long term, AppendEntriesResult result, DateTimeOffset now)
     {
         if (Role != RaftRole.Leader || term != CurrentTerm || !_progress.TryGetValue(member, out var progress))
         {
@@ -196,7 +196,7 @@ internal sealed partial class RaftStateMachine
                 return;
             }
 
-            progress.Succeeded(result.MatchIndex);
+            progress.Succeeded(result.MatchIndex, now);
             AdvanceCommit();
             if (member == _transferTarget)
             {
@@ -214,6 +214,7 @@ internal sealed partial class RaftStateMachine
         }
 
         SendAppend(member, progress);
+        progress.EndCatchUpIfSent(CommitIndex);
     }
 
     /// <summary>
