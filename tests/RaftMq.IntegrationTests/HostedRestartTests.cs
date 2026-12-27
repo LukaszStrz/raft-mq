@@ -34,7 +34,7 @@ public sealed class HostedRestartTests : IAsyncLifetime
         var directory = NewDirectory();
         var first = await _cluster.StartAsync(SlowStaleness, raft => raft.UseFileStorage(directory));
         var id = first.Node.Id;
-        await HostedCluster.WaitUntilAsync(() => LeaderOf(_cluster)?.Node.Configuration.IsVoter(id) == true, "the file storage node to become a voter");
+        await HostedCluster.WaitUntilAsync(() => _cluster.Leader()?.Node.Configuration.IsVoter(id) == true, "the file storage node to become a voter");
 
         await first.StopAsync();
         await first.DisposeAsync();
@@ -62,11 +62,11 @@ public sealed class HostedRestartTests : IAsyncLifetime
         }
 
         var first = await _cluster.StartAsync(Configure, raft => raft.UseFileStorage(directory));
-        await HostedCluster.WaitUntilAsync(() => LeaderOf(_cluster)?.Node.Configuration.IsVoter(configured) == true, "the file storage node to become a voter");
+        await HostedCluster.WaitUntilAsync(() => _cluster.Leader()?.Node.Configuration.IsVoter(configured) == true, "the file storage node to become a voter");
 
-        await RemoveAsync(configured);
+        await _cluster.RemoveMemberAsync(configured);
         await HostedCluster.WaitUntilAsync(
-            () => first.Node.Id != configured && LeaderOf(_cluster)?.Node.Configuration.IsVoter(first.Node.Id) == true,
+            () => first.Node.Id != configured && _cluster.Leader()?.Node.Configuration.IsVoter(first.Node.Id) == true,
             "the host to start a replacement that becomes a voter");
         var replacement = first.Node.Id;
         await first.StopAsync();
@@ -93,8 +93,8 @@ public sealed class HostedRestartTests : IAsyncLifetime
                 options.NodeId = removed;
             },
             raft => raft.UseFileStorage(directory));
-        await HostedCluster.WaitUntilAsync(() => LeaderOf(_cluster)?.Node.Configuration.IsVoter(removed) == true, "the file storage node to become a voter");
-        await RemoveAsync(removed);
+        await HostedCluster.WaitUntilAsync(() => _cluster.Leader()?.Node.Configuration.IsVoter(removed) == true, "the file storage node to become a voter");
+        await _cluster.RemoveMemberAsync(removed);
         await HostedCluster.WaitUntilAsync(() => first.Node.Id != removed, "the host to start a replacement");
         await first.StopAsync();
         await first.DisposeAsync();
@@ -107,7 +107,7 @@ public sealed class HostedRestartTests : IAsyncLifetime
         var second = await _cluster.StartAsync(SlowStaleness, raft => raft.UseFileStorage(directory));
 
         await HostedCluster.WaitUntilAsync(
-            () => second.Node.Id != removed && LeaderOf(_cluster)?.Node.Configuration.IsVoter(second.Node.Id) == true,
+            () => second.Node.Id != removed && _cluster.Leader()?.Node.Configuration.IsVoter(second.Node.Id) == true,
             "the cluster to turn the removed id away and the host to start a new node that joins");
         var stored = await File.ReadAllTextAsync(Path.Combine(directory, "node-id"), TestContext.Current.CancellationToken);
         stored.Should().Be(second.Node.Id.ToString());
@@ -158,7 +158,7 @@ public sealed class HostedRestartTests : IAsyncLifetime
             },
             raft => raft.UseFileStorage(directory));
         var id = node.Node.Id;
-        await HostedCluster.WaitUntilAsync(() => LeaderOf(_cluster)?.Node.Configuration.IsVoter(id) == true, "the file storage node to become a voter");
+        await HostedCluster.WaitUntilAsync(() => _cluster.Leader()?.Node.Configuration.IsVoter(id) == true, "the file storage node to become a voter");
 
         await node.StopAsync();
 
@@ -170,34 +170,7 @@ public sealed class HostedRestartTests : IAsyncLifetime
     /// </summary>
     private static void SlowStaleness(Hosting.RaftMqOptions options) => options.StaleNodeTimeout = TimeSpan.FromSeconds(60);
 
-    private static HostedNode? LeaderOf(HostedCluster cluster) => HostedCluster.Leader(cluster.Nodes);
-
-    /// <summary>
-    /// Removes <paramref name="node"/>, trying again while the leader still commits the change that
-    /// made it a voter (a configuration takes effect when appended, before it commits).
-    /// </summary>
-    private async Task RemoveAsync(NodeId node)
-    {
-        var deadline = DateTime.UtcNow + HostedCluster.WaitTimeout;
-        while (true)
-        {
-            try
-            {
-                await (await WaitForLeaderAsync()).Node.RemoveMemberAsync(node, TestContext.Current.CancellationToken);
-                return;
-            }
-            catch (Exception ex) when (ex is MembershipChangeInProgressException or NotLeaderException && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(50, TestContext.Current.CancellationToken);
-            }
-        }
-    }
-
-    private async Task<HostedNode> WaitForLeaderAsync()
-    {
-        await HostedCluster.WaitUntilAsync(() => LeaderOf(_cluster) is not null, "every running node to follow one leader");
-        return LeaderOf(_cluster)!;
-    }
+    private Task<HostedNode> WaitForLeaderAsync() => _cluster.WaitForLeaderAsync();
 
     private string NewDirectory()
     {

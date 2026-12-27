@@ -102,6 +102,38 @@ internal sealed class HostedCluster : IAsyncDisposable
 
     public HostedNode? Leader() => Leader(_nodes);
 
+    /// <summary>
+    /// Waits until every running node follows one leader, and returns it.
+    /// </summary>
+    public async Task<HostedNode> WaitForLeaderAsync()
+    {
+        HostedNode? leader = null;
+        await WaitUntilAsync(() => (leader = Leader()) is not null, "every running node to follow one leader");
+        return leader!;
+    }
+
+    /// <summary>
+    /// Removes <paramref name="node"/> through the leader, trying again while the leader still commits
+    /// the first entry of its term or another membership change (a configuration takes effect when
+    /// appended, before it commits), and when leadership moves.
+    /// </summary>
+    public async Task RemoveMemberAsync(NodeId node)
+    {
+        var deadline = DateTime.UtcNow + WaitTimeout;
+        while (true)
+        {
+            try
+            {
+                await (await WaitForLeaderAsync()).Node.RemoveMemberAsync(node, TestContext.Current.CancellationToken);
+                return;
+            }
+            catch (Exception ex) when (ex is MembershipChangeInProgressException or NotLeaderException && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50, TestContext.Current.CancellationToken);
+            }
+        }
+    }
+
     public static async Task WaitUntilAsync(Func<bool> condition, string what, TimeSpan? timeout = null)
     {
         var deadline = DateTime.UtcNow + (timeout ?? WaitTimeout);
