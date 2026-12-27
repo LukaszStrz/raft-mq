@@ -43,6 +43,22 @@ public sealed class BootstrapHandshakeTests
     }
 
     [Fact]
+    public void Keeps_a_peers_proposed_set_only_if_it_has_the_expected_size()
+    {
+        var handshake = Create(A);
+        var oversized = Enumerable.Range(1, 1000).Select(_ => NodeId.New()).ToImmutableSortedSet();
+
+        Hear(handshake, B, proposed: oversized);
+        handshake.ProposedBy(B).Should().BeEmpty("the sender chooses the set's size, and no such set can match");
+        Hear(handshake, B, proposed: [A, B]);
+        handshake.ProposedBy(B).Should().BeEmpty();
+
+        Hear(handshake, B, proposed: Abc);
+        handshake.ProposedBy(B).Should().Equal(A, B, C);
+        Hear(handshake, C, proposed: Abc).Should().BeOfType<LockSet>();
+    }
+
+    [Fact]
     public void A_node_outside_its_proposal_never_locks()
     {
         var handshake = Create(D);

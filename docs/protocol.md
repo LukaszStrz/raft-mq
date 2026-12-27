@@ -123,7 +123,7 @@ drops it:
 7. Raft messages: drop as `discovering` while the node has no incarnation yet, and as
    `other_incarnation` when the sender's differs from the node's own.
 8. Queue the message for the node's loop. If 4,096 messages are already waiting, drop it as
-   `queue_full`.
+   `queue_full`. Discovery and control messages that the loop must act on count too.
 
 Steps 1 to 3 warn once per sender and reason (at most 10 warnings a minute) and log repeats at
 debug level. Every drop is counted in the `raftmq.messages.dropped` metric with its reason (see
@@ -370,7 +370,8 @@ Every node broadcasts an `Announce` when it starts and a `Heartbeat` every secon
 node keeps a table of the nodes it hears (`IRaftNode.DiscoveredNodes`), members or not, and
 forgets the one heard longest ago once the table holds 1,024. A node that hears an unknown node
 announces itself again with its next heartbeat, so nodes that started later, or missed an
-`Announce`, still learn each other's metadata.
+`Announce`, still learn each other's metadata. The table ignores messages over its size limits (see
+[Security](concepts.md#security)).
 
 ### Bootstrap
 

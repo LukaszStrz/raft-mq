@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using RaftMq.Messages;
 
@@ -32,6 +33,12 @@ internal sealed partial class InboundEnvelopeFilter
 
     /// <summary>The most warnings the filter writes in a minute, across all senders and reasons.</summary>
     internal const int MaxWarningsPerMinute = 10;
+
+    /// <summary>The most characters of a sender's cluster name a log message shows.</summary>
+    internal const int MaxLoggedNameLength = 128;
+
+    /// <summary>The most characters of a read error a log message shows. The error can quote the payload.</summary>
+    internal const int MaxLoggedErrorLength = 512;
 
     private static readonly TimeSpan WarningWindow = TimeSpan.FromMinutes(1);
 
@@ -110,8 +117,8 @@ internal sealed partial class InboundEnvelopeFilter
         catch (FormatException ex)
         {
             var level = Level(DropReason.Malformed, default);
-            LogUnreadable(logger, level, ex);
-
+            var error = Loggable(ex);
+            LogUnreadable(logger, level, error);
             return false;
         }
 
@@ -127,7 +134,8 @@ internal sealed partial class InboundEnvelopeFilter
         {
             reason = DropReason.ForeignCluster;
             var level = Level(DropReason.ForeignCluster, header.From);
-            LogForeignCluster(logger, level, header.From, header.Cluster, clusterName);
+            var senderCluster = Printable(header.Cluster, MaxLoggedNameLength);
+            LogForeignCluster(logger, level, header.From, senderCluster, clusterName);
             return false;
         }
 
@@ -139,7 +147,8 @@ internal sealed partial class InboundEnvelopeFilter
         catch (FormatException ex)
         {
             var level = Level(DropReason.Malformed, header.From);
-            LogMalformed(logger, level, header.From, ex);
+            var error = Loggable(ex);
+            LogMalformed(logger, level, header.From, error);
             return false;
         }
     }
@@ -167,6 +176,31 @@ internal sealed partial class InboundEnvelopeFilter
 
             return ++warningsInWindow <= MaxWarningsPerMinute;
         }
+    }
+
+    /// <summary>
+    /// The error as it is logged: only its message, made safe. The original can quote the payload, such
+    /// as a metadata key in a JSON path, in its own message and in every inner exception's.
+    /// </summary>
+    private static FormatException Loggable(FormatException error) => new(Printable(error.Message, MaxLoggedErrorLength));
+
+    /// <summary>
+    /// Makes text a sender controls safe to log: cut to <paramref name="maxLength"/> characters, with
+    /// control and format characters and line separators replaced, so it can't forge or flood log lines.
+    /// </summary>
+    private static string Printable(string text, int maxLength)
+    {
+        var shown = text.Length > maxLength ? string.Concat(text.AsSpan(0, maxLength), "…") : text;
+        return string.Create(shown.Length, shown, static (span, source) =>
+        {
+            for (var i = 0; i < span.Length; i++)
+            {
+                span[i] = char.GetUnicodeCategory(source[i]) is UnicodeCategory.Control or UnicodeCategory.Format
+                    or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
+                    ? '?'
+                    : source[i];
+            }
+        });
     }
 
     private bool ShouldWarn(DropReason reason, NodeId sender)

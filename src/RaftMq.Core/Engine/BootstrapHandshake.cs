@@ -170,6 +170,12 @@ internal sealed class BootstrapHandshake
     }
 
     /// <summary>
+    /// Gets the set kept as <paramref name="node"/>'s proposal, empty if there is none. For tests.
+    /// </summary>
+    internal ImmutableSortedSet<NodeId> ProposedBy(NodeId node) =>
+        _peers.TryGetValue(node, out var peer) ? peer.Proposed : [];
+
+    /// <summary>
     /// Handles an <c>Announce</c> or <c>Heartbeat</c> from another node.
     /// </summary>
     /// <param name="from">The sender.</param>
@@ -198,7 +204,9 @@ internal sealed class BootstrapHandshake
             return BootstrapDecision.None;
         }
 
-        Track(from, new Peer(now, incarnation.Length == 0, proposed));
+        // Only a set of the expected size can match this node's proposal, so no other is kept: its size
+        // is up to the sender.
+        Track(from, new Peer(now, incarnation.Length == 0, proposed.Count == Expected ? proposed : []));
         RecordLock(from, locked);
 
         var member = incarnation.Length > 0 && incarnationSet.Count > 0 && IncarnationOf(incarnationSet) == incarnation;

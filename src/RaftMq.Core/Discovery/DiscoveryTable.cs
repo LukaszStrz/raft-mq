@@ -11,9 +11,10 @@ namespace RaftMq.Discovery;
 /// <remarks>
 /// Anyone who can publish on the control channel can make up node ids, so the table is bounded:
 /// it holds at most <see cref="Capacity"/> nodes and drops the one heard longest ago to make room
-/// (live nodes are heard every discovery interval, so they stay), and it keeps an
-/// <see cref="Announce"/>'s version and metadata only within <see cref="MaxMetadataEntries"/>,
-/// <see cref="MaxMetadataLength"/> and <see cref="MaxLibraryVersionLength"/>.
+/// (live nodes are heard every discovery interval, so they stay), and it ignores a
+/// message whose incarnation is over <see cref="MaxIncarnationLength"/>, and an <see cref="Announce"/>
+/// whose version or metadata is over <see cref="MaxMetadataEntries"/>, <see cref="MaxMetadataLength"/>
+/// or <see cref="MaxLibraryVersionLength"/>.
 /// </remarks>
 internal sealed partial class DiscoveryTable(TimeProvider time, ILogger logger, int capacity = DiscoveryTable.Capacity)
 {
@@ -36,6 +37,9 @@ internal sealed partial class DiscoveryTable(TimeProvider time, ILogger logger, 
     /// How long an announced library version may be.
     /// </summary>
     public const int MaxLibraryVersionLength = 256;
+
+    /// <summary>The longest incarnation kept, in characters. A real one is 32 hex characters.</summary>
+    public const int MaxIncarnationLength = 64;
 
     private readonly Lock _gate = new();
     private readonly Dictionary<NodeId, DiscoveredNode> _nodes = [];
@@ -73,9 +77,9 @@ internal sealed partial class DiscoveryTable(TimeProvider time, ILogger logger, 
             return false;
         }
 
-        if (envelope.Body is Announce oversized && !WithinLimits(oversized))
+        if (envelope.Incarnation.Length > MaxIncarnationLength || (envelope.Body is Announce announced && !WithinLimits(announced)))
         {
-            LogOversizedAnnounce(logger, envelope.From);
+            LogRejected(logger, envelope.Type, envelope.From);
             return false;
         }
 
@@ -125,15 +129,17 @@ internal sealed partial class DiscoveryTable(TimeProvider time, ILogger logger, 
     }
 
     /// <summary>
-    /// Whether an announce's version and metadata fit the table's limits.
+    /// Whether an announce's version and metadata fit the table's limits, and no metadata value is null
+    /// (JSON can carry one although the type does not allow it).
     /// </summary>
     internal static bool WithinLimits(Announce announce) =>
         announce.LibraryVersion.Length <= MaxLibraryVersionLength
         && announce.Metadata.Count <= MaxMetadataEntries
+        && announce.Metadata.Values.All(value => value is not null)
         && announce.Metadata.Sum(pair => (long)pair.Key.Length + pair.Value.Length) <= MaxMetadataLength;
 
-    [LoggerMessage(EventId = 3002, Level = LogLevel.Debug, Message = "Ignored an Announce from {Node}: its version or metadata is over the limits.")]
-    private static partial void LogOversizedAnnounce(ILogger logger, NodeId node);
+    [LoggerMessage(EventId = 3002, Level = LogLevel.Debug, Message = "Ignored {Type} from {Node}: its incarnation, version or metadata is invalid or over the limits.")]
+    private static partial void LogRejected(ILogger logger, MessageType type, NodeId node);
 
     [LoggerMessage(EventId = 3001, Level = LogLevel.Debug, Message = "Discovered node {Node} from its {Type}.")]
     private static partial void LogDiscovered(ILogger logger, NodeId node, MessageType type);

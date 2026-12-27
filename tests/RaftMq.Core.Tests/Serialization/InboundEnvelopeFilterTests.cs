@@ -61,6 +61,32 @@ public sealed class InboundEnvelopeFilterTests
     }
 
     [Fact]
+    public void Logs_a_foreign_cluster_name_cut_and_without_control_characters()
+    {
+        filter.TryAccept(Payload(Other, cluster: "evil\r\n\u001b[31mforged\u2028line" + new string('x', 10_000)), out _).Should().BeFalse();
+
+        var message = logger.Entries.Should().ContainSingle().Which.Message;
+        message.Should().Contain("evil???[31mforged?line").And.Contain("…");
+        message.Any(char.IsControl).Should().BeFalse();
+        message.Length.Should().BeLessThan(500);
+    }
+
+    [Fact]
+    public void Logs_a_malformed_body_without_the_senders_text()
+    {
+        // System.Text.Json names the path of a value it can't read, and a metadata key is part of it.
+        var key = "evil\\r\\n\\u001b[31mforged line" + new string('x', 10_000);
+        var json = $$$"""{"v":"1.0","cluster":"orders","from":"{{{Other}}}","type":"Announce","term":1,"incarnation":"","body":{"libraryVersion":"1.0","startedAt":"2026-01-01T00:00:00+00:00","metadata":{"{{{key}}}":5},"proposedSet":[]}}""";
+
+        filter.TryAccept(Encoding.UTF8.GetBytes(json), out _).Should().BeFalse();
+
+        var entry = logger.Entries.Should().ContainSingle().Which;
+        entry.EventId.Should().Be(1003);
+        (entry.Message + entry.Exception).Length.Should().BeLessThan(1_000);
+        (entry.Message + entry.Exception).Should().NotContain("\u001b");
+    }
+
+    [Fact]
     public void Drops_a_foreign_cluster_and_warns_once_per_sender()
     {
         filter.TryAccept(Payload(Other, cluster: "payments"), out _).Should().BeFalse();

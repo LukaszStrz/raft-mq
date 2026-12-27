@@ -812,17 +812,20 @@ internal sealed partial class RaftNode : IRaftNode
             NoteOwnLeader();
         }
 
-        if (!TryReserveInbound(envelope.Type))
-        {
-            return default;
-        }
+        EnqueueInbound(envelope.Type, ReceivedMessage.FromEnvelope(envelope));
+        return default;
+    }
 
-        if (!Enqueue(ReceivedMessage.FromEnvelope(envelope)))
+    /// <summary>
+    /// Queues what a received message asks of the loop, or drops it if <see cref="InboundCapacity"/>
+    /// messages already wait. The loop gives the place back when it takes the item.
+    /// </summary>
+    private void EnqueueInbound(MessageType type, object item)
+    {
+        if (TryReserveInbound(type) && !Enqueue(item))
         {
             Interlocked.Decrement(ref _queuedMessages);
         }
-
-        return default;
     }
 
     /// <summary>
@@ -956,6 +959,10 @@ internal sealed partial class RaftNode : IRaftNode
             case BootstrapMessage message:
                 Interlocked.Decrement(ref _queuedMessages);
                 OnBootstrapMessage(message.Envelope);
+                break;
+            case NodeHeard or LeaveHeard:
+                Interlocked.Decrement(ref _queuedMessages);
+                await StepAsync((RaftInput)item, ct).ConfigureAwait(false);
                 break;
             case RaftInput input:
                 await StepAsync(input, ct).ConfigureAwait(false);

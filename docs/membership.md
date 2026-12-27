@@ -76,7 +76,7 @@ nodes that join the other cluster.
 
 If a command was already applied, the cluster cannot dissolve without losing data. It keeps
 running, logs a `SplitBootstrap` error, and `RaftNodeStatus.SplitBootstrapIncarnations` lists the
-other instance. An operator must then merge the two clusters by hand.
+other instance (at most 64 of them). An operator must then merge the two clusters by hand.
 
 A member cut off from its own cluster when the `Dissolve` committed can't learn the outcome once
 its peers have wiped. After `StaleNodeTimeout` with no leader of its own, while it hears the other

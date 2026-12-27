@@ -137,7 +137,7 @@ internal sealed partial class RaftNode
     {
         if (IsLeader && envelope.Incarnation.Length > 0 && envelope.Incarnation == Volatile.Read(ref _incarnation))
         {
-            Enqueue(new LeaveHeard(envelope.From));
+            EnqueueInbound(envelope.Type, new LeaveHeard(envelope.From));
         }
     }
 

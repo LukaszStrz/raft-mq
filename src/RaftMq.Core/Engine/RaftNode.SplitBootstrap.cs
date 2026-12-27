@@ -31,6 +31,10 @@ internal sealed partial class RaftNode
     private const string DissolvedMessage =
         "The node's cluster formed beside another cluster of the same name and held no data, so it dissolved: the node wiped its storage and stopped. Start a new node, with a new id, to join the other cluster.";
 
+    // How many other clusters a leader records at most. The records go into every snapshot, whose
+    // split-bootstrap block has a size limit, and a client that forges announcements could add them without end.
+    internal const int MaxRecordedSplits = 64;
+
     // The last time the node knew of a leader of its own incarnation, in UTC ticks; written from
     // the transport's thread and the loop.
     private long _ownLeaderSeen;
@@ -117,15 +121,7 @@ internal sealed partial class RaftNode
             return;
         }
 
-        if (!TryReserveInbound(envelope.Type))
-        {
-            return;
-        }
-
-        if (!Enqueue(new OtherClusterHeard(envelope.From, envelope.Incarnation, set)))
-        {
-            Interlocked.Decrement(ref _queuedMessages);
-        }
+        EnqueueInbound(envelope.Type, new OtherClusterHeard(envelope.From, envelope.Incarnation, set));
     }
 
     /// <summary>
@@ -144,7 +140,7 @@ internal sealed partial class RaftNode
         if (_machine.Role == RaftRole.Leader)
         {
             NoteOwnLeader();
-            if (split.Recorded.Contains(heard.Incarnation) || DissolvePending || _machine.TransferTarget is not null)
+            if (split.Recorded.Contains(heard.Incarnation) || split.Recorded.Count >= MaxRecordedSplits || DissolvePending || _machine.TransferTarget is not null)
             {
                 return;
             }
