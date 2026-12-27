@@ -71,8 +71,11 @@ public sealed class FileStorageTests : IDisposable
 
     public void Dispose() => _directory.Dispose();
 
-    [Fact]
-    public async Task Creates_its_directory_for_the_owner_only()
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("//")]
+    public async Task Creates_its_directory_for_the_owner_only(string suffix)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -84,7 +87,7 @@ public sealed class FileStorageTests : IDisposable
         var directory = Path.Combine(parent, "node");
         var other = Directory.CreateDirectory(_directory.Sub("other"));
 
-        await using (new FileStorage(directory))
+        await using (new FileStorage(directory + suffix))
         {
             File.GetUnixFileMode(directory).Should().Be(OwnerOnly);
             File.GetUnixFileMode(parent).Should().Be(other.UnixFileMode, "only the storage's own directory is private");

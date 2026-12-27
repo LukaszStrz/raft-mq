@@ -20,6 +20,8 @@ internal static class StorageDirectory
             return;
         }
 
+        // With a trailing separator, GetDirectoryName would return the directory itself, not its parent.
+        directory = Path.TrimEndingDirectorySeparator(directory);
         var parent = Path.GetDirectoryName(directory);
         if (OperatingSystem.IsWindows())
         {
