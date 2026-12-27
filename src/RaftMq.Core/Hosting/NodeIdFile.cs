@@ -43,14 +43,14 @@ internal static class NodeIdFile
     }
 
     /// <summary>
-    /// Stores <paramref name="id"/> in <paramref name="path"/>, creating its directory if needed.
+    /// Stores <paramref name="id"/> in <paramref name="path"/>, creating its directory if needed (see <see cref="StorageDirectory"/>).
     /// </summary>
     /// <param name="path">The file's path.</param>
     /// <param name="id">The id.</param>
     public static void Write(string path, NodeId id)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
-        Directory.CreateDirectory(directory);
+        StorageDirectory.Create(directory);
         var temp = path + ".tmp";
         using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1))
         {

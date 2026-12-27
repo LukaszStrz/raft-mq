@@ -30,6 +30,8 @@ namespace RaftMq.Storage;
 /// <para>
 /// One directory belongs to one node. The storage holds a lock file open while it is in use, so a
 /// second <see cref="FileStorage"/> on the same directory fails to open, in this process or another.
+/// On Linux and macOS, a directory the storage creates is accessible to its owner only (mode 0700); one
+/// that already exists keeps its mode.
 /// The node id is not stored here: give a node the same id on every start (for example with
 /// <see cref="NodeId.FromEnvironmentOrNew()"/>), or it will not recognize its own state.
 /// </para>
@@ -86,14 +88,7 @@ public sealed class FileStorage : IRaftStorage
         _flushMode = options.FlushMode;
         _segmentSize = options.SegmentSize;
 
-        if (!Directory.Exists(_directory))
-        {
-            Directory.CreateDirectory(_directory);
-            if (Path.GetDirectoryName(_directory) is { } parent)
-            {
-                DirectorySync.Flush(parent);
-            }
-        }
+        StorageDirectory.Create(_directory);
 
         try
         {

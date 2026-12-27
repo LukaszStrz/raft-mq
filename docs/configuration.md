@@ -137,7 +137,7 @@ node it starts, and the node disposes the transport when it stops.
 | Method | Description |
 | --- | --- |
 | `UseInMemoryStorage()` | The default. The node forgets everything when the process stops, so leave `NodeId` unset. |
-| `UseFileStorage(directory, configure)` | Keeps term, vote, log and snapshots in `directory`, which belongs to this node alone and is created if missing. The host also keeps the node's id there, in a `node-id` file, so the node resumes under the same id on every start. To start over as a new node, delete the whole directory, never only that file. |
+| `UseFileStorage(directory, configure)` | Keeps term, vote, log and snapshots in `directory`, which belongs to this node alone and is created if missing, on Linux and macOS readable by its owner only (see [Storage](concepts.md#storage)). The host also keeps the node's id there, in a `node-id` file, so the node resumes under the same id on every start. To start over as a new node, delete the whole directory, never only that file. |
 | `UseStorage(provider => ...)` | A factory for any `IRaftStorage`. |
 
 `UseFileStorage` takes an optional `Action<FileStorageOptions>`:
