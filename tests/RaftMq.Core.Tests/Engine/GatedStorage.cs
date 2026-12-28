@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using RaftMq.Storage;
 
@@ -33,6 +34,14 @@ internal sealed class GatedStorage : IRaftStorage
 
     private int _completedWrites;
 
+    /// <summary>Gets the completed term, vote and log writes in order, such as <c>append 2-4</c>.</summary>
+    public ConcurrentQueue<string> Operations { get; } = [];
+
+    /// <summary>Gets how many writes wait for <see cref="Release"/> or <see cref="ReleaseOne"/>.</summary>
+    public int WaitingWrites => Volatile.Read(ref _waitingWrites);
+
+    private int _waitingWrites;
+
     /// <summary>Holds back term, vote and log writes until <see cref="Release"/>.</summary>
     public void Block()
     {
@@ -54,27 +63,37 @@ internal sealed class GatedStorage : IRaftStorage
         }
     }
 
+    /// <summary>Lets the writes that wait now through and holds back later ones.</summary>
+    public void ReleaseOne()
+    {
+        lock (_lock)
+        {
+            _gate.TrySetResult();
+            _gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
     public ValueTask<RaftStorageState> LoadAsync(CancellationToken cancellationToken = default) => _inner.LoadAsync(cancellationToken);
 
     public async ValueTask SaveTermAndVoteAsync(long term, NodeId? votedFor, CancellationToken cancellationToken = default)
     {
         await PassGateAsync(cancellationToken);
         await _inner.SaveTermAndVoteAsync(term, votedFor, cancellationToken);
-        Interlocked.Increment(ref _completedWrites);
+        Complete($"term {term}");
     }
 
     public async ValueTask AppendAsync(IReadOnlyList<LogEntry> entries, CancellationToken cancellationToken = default)
     {
         await PassGateAsync(cancellationToken);
         await _inner.AppendAsync(entries, cancellationToken);
-        Interlocked.Increment(ref _completedWrites);
+        Complete($"append {entries[0].Index}-{entries[^1].Index}");
     }
 
     public async ValueTask TruncateFromAsync(long index, CancellationToken cancellationToken = default)
     {
         await PassGateAsync(cancellationToken);
         await _inner.TruncateFromAsync(index, cancellationToken);
-        Interlocked.Increment(ref _completedWrites);
+        Complete($"truncate {index}");
     }
 
     public ValueTask<IReadOnlyList<LogEntry>> ReadAsync(long fromIndex, int maxCount, CancellationToken cancellationToken = default) =>
@@ -106,6 +125,12 @@ internal sealed class GatedStorage : IRaftStorage
         return gate;
     }
 
+    private void Complete(string operation)
+    {
+        Operations.Enqueue(operation);
+        Interlocked.Increment(ref _completedWrites);
+    }
+
     private async Task PassGateAsync(CancellationToken cancellationToken)
     {
         Task gate;
@@ -114,7 +139,16 @@ internal sealed class GatedStorage : IRaftStorage
             gate = _gate.Task;
         }
 
-        await gate.WaitAsync(cancellationToken);
+        Interlocked.Increment(ref _waitingWrites);
+        try
+        {
+            await gate.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _waitingWrites);
+        }
+
         if (FailWith is { } error)
         {
             throw error;

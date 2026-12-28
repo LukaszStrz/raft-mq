@@ -302,7 +302,9 @@ rules keep slow user code and I/O from delaying heartbeats:
   `ReadBarrierAsync` waits for the applied index).
 - **Storage writes off the loop, behind a durability barrier.** A separate storage writer
   persists term, vote and log entries (with `fsync`). The engine loop hands it a write and keeps
-  running, so timers and heartbeats keep firing during a slow disk. Any reply that depends on a
+  running, so timers and heartbeats keep firing during a slow disk. Log appends that queue up
+  behind a slow write are stored together, with one `fsync`; none counts as durable before that
+  `fsync` returns. Any reply that depends on a
   write (a granted vote, an `AppendEntries` success) is queued behind that write and sent only
   once it completes. The leader does not count its own log toward the commit quorum (its own
   match index) until the entries are durable. A term or vote change is applied to in-memory state
