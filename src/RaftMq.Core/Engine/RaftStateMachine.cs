@@ -314,7 +314,7 @@ internal sealed partial class RaftStateMachine
                 break;
             case AppendEntriesResult result:
                 RecordFollowerContact(message.From, message.Term, now);
-                HandleAppendEntriesResult(message.From, message.Term, result);
+                HandleAppendEntriesResult(message.From, message.Term, result, now);
                 RecordReadRoundAck(message.From, message.Term, result);
                 break;
             case ReadIndex request:
@@ -331,7 +331,7 @@ internal sealed partial class RaftStateMachine
                 break;
             case InstallSnapshotResult result:
                 RecordFollowerContact(message.From, message.Term, now);
-                HandleInstallSnapshotResult(message.From, message.Term, result);
+                HandleInstallSnapshotResult(message.From, message.Term, result, now);
                 break;
         }
     }

@@ -136,21 +136,29 @@ internal sealed class SnapshotStore : IDisposable
     private readonly IRaftStorage _storage;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private SnapshotMetadata? _current;
+    private long _currentBytes;
 
     /// <summary>
-    /// Creates the store over <paramref name="storage"/>, whose snapshot is <paramref name="current"/>.
+    /// Creates the store over <paramref name="storage"/>, whose snapshot is <paramref name="current"/>
+    /// and holds <paramref name="currentBytes"/> bytes (0 if unknown).
     /// </summary>
-    public SnapshotStore(IRaftStorage storage, SnapshotMetadata? current)
+    public SnapshotStore(IRaftStorage storage, SnapshotMetadata? current, long currentBytes = 0)
     {
         ArgumentNullException.ThrowIfNull(storage);
         _storage = storage;
         _current = current;
+        _currentBytes = currentBytes;
     }
 
     /// <summary>
     /// Gets what the stored snapshot covers, or <see langword="null"/> without one.
     /// </summary>
     public SnapshotMetadata? Current => Volatile.Read(ref _current);
+
+    /// <summary>
+    /// Gets the size of the stored snapshot, or 0 without one or if its size is unknown.
+    /// </summary>
+    public long CurrentBytes => Volatile.Read(ref _currentBytes);
 
     /// <summary>
     /// Stores a snapshot unless the stored one already reaches as far.
@@ -168,7 +176,9 @@ internal sealed class SnapshotStore : IDisposable
                 return false;
             }
 
+            var bytes = data.CanSeek ? data.Length - data.Position : 0;
             await _storage.SaveSnapshotAsync(metadata, data, cancellationToken).ConfigureAwait(false);
+            Volatile.Write(ref _currentBytes, bytes);
             Volatile.Write(ref _current, metadata);
             return true;
         }

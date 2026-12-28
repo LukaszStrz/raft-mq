@@ -110,6 +110,7 @@ internal sealed partial class RaftNode : IRaftNode
     private long _storedLogIndex;
     private readonly List<(long Sequence, long Floor)> _pendingReplacements = [];
     private long _logBaseIndex;
+    private bool _holdsSnapshots;
     private long _handedToApplier;
     private int _queuedMessages;
     private long _droppedMessages;
@@ -130,7 +131,8 @@ internal sealed partial class RaftNode : IRaftNode
         PersistedConfiguration? configuration,
         RaftStorageState state,
         ClientSessions sessions,
-        SplitBootstrapState split)
+        SplitBootstrapState split,
+        long snapshotBytes)
     {
         _clusterName = settings.ClusterName;
         _incarnation = configuration?.Incarnation ?? string.Empty;
@@ -169,7 +171,7 @@ internal sealed partial class RaftNode : IRaftNode
         _forwardTimeout = settings.Timing.ElectionTimeoutMax * 2;
         _retryWindow = settings.Timing.ProposalRetryWindow;
         _client = new ProposalClient(_retryWindow, settings.TimeProvider);
-        _snapshots = new SnapshotStore(settings.Storage, machine.Snapshot);
+        _snapshots = new SnapshotStore(settings.Storage, machine.Snapshot, snapshotBytes);
         _snapshotChunkBytes = settings.Replication.SnapshotChunkBytes;
         _staleNodeTimeout = settings.Timing.StaleNodeTimeout;
 
@@ -186,6 +188,7 @@ internal sealed partial class RaftNode : IRaftNode
                 settings.Timing.ClientSessionTimeout,
                 machine.CommittedConfiguration,
                 () => Volatile.Read(ref _durableLogIndex),
+                () => Volatile.Read(ref _holdsSnapshots),
                 snapshot => Post(new CompactLog(snapshot))),
             error => Enqueue(new ApplierFailed(error)),
             split,
@@ -610,12 +613,14 @@ internal sealed partial class RaftNode : IRaftNode
         // applier applies the committed entries after it.
         var sessions = new ClientSessions(settings.Timing.ClientSessionTimeout);
         var split = SplitBootstrapState.Empty;
+        var snapshotBytes = 0L;
         if (state.Snapshot is not null)
         {
             var stream = await storage.OpenSnapshotAsync(ct).ConfigureAwait(false)
                 ?? throw new InvalidDataException("The storage lists a snapshot but has no snapshot data.");
             await using (stream.ConfigureAwait(false))
             {
+                snapshotBytes = stream.CanSeek ? stream.Length : 0;
                 sessions = SnapshotFormat.ReadHeader(stream, settings.Timing.ClientSessionTimeout, out split);
                 await settings.StateMachine.RestoreSnapshotAsync(stream, ct).ConfigureAwait(false);
             }
@@ -630,7 +635,7 @@ internal sealed partial class RaftNode : IRaftNode
             state,
             log,
             settings.TimeProvider.GetUtcNow());
-        return new RaftNode(settings, machine, persisted, state, sessions, split);
+        return new RaftNode(settings, machine, persisted, state, sessions, split, snapshotBytes);
     }
 
     /// <summary>
@@ -1116,8 +1121,12 @@ internal sealed partial class RaftNode : IRaftNode
 
     private async ValueTask StepAsync(RaftInput input, CancellationToken ct, TaskCompletionSource<ReadOnlyMemory<byte>>? proposal = null, Activity? activity = null)
     {
-        var result = _machine.Step(input, _time.GetUtcNow());
+        var now = _time.GetUtcNow();
+        var result = _machine.Step(input, now);
         Volatile.Write(ref _logBaseIndex, _machine.Log.BaseIndex);
+
+        // A leader steps at least once per heartbeat, so a hold that times out ends soon enough.
+        Volatile.Write(ref _holdsSnapshots, _machine.HoldsSnapshots(now));
         if (proposal is not null && result.Log is not { Entries.Length: > 0 })
         {
             // The machine appended nothing, which a leader never does; fail rather than hang.

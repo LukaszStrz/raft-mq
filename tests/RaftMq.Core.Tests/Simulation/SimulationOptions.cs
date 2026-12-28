@@ -97,6 +97,7 @@ internal sealed record SimulationOptions(int Seed)
         HeartbeatInterval = TimeSpan.FromMilliseconds(50),
         DiscoveryHeartbeatInterval = TimeSpan.FromMilliseconds(200),
         StaleNodeTimeout = TimeSpan.FromSeconds(10),
+        SnapshotHoldTimeout = TimeSpan.FromSeconds(1),
         ClientSessionTimeout = TimeSpan.FromSeconds(2),
         ProposalRetryWindow = TimeSpan.FromSeconds(1),
     };

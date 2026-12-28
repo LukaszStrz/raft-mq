@@ -27,7 +27,9 @@ namespace RaftMq.Engine;
 /// payload bytes have been applied since the last one, it writes the sessions and the state
 /// machine's snapshot (<see cref="SnapshotFormat"/>) to memory, stores them and reports the
 /// snapshot, so that the node compacts its log. It snapshots only at an index the node's log has
-/// stored durably, because storage compacts its log against the entry the snapshot ends at. A
+/// stored durably, because storage compacts its log against the entry the snapshot ends at. It puts
+/// a snapshot off while the node, as leader, sends the last one to a follower
+/// (<see cref="SnapshotPolicy.Held"/>), until the log has grown past a limit. A
 /// snapshot the node received from the leader comes through <see cref="Restore"/>, in order with
 /// the entries, and replaces the state machine's state and the sessions.
 /// </para>
@@ -439,7 +441,8 @@ internal sealed partial class Applier : IAsyncDisposable
 
         _bytesSinceSnapshot += entry.Payload.Length;
         if ((entry.Index - _snapshotIndex < policy.ThresholdEntries && _bytesSinceSnapshot < policy.ThresholdBytes)
-            || entry.Index > policy.DurableLogIndex())
+            || entry.Index > policy.DurableLogIndex()
+            || (policy.Held() && HeldLogBytes(entry.Index, policy) < policy.ThresholdBytes + policy.Store.CurrentBytes))
         {
             return;
         }
@@ -471,6 +474,14 @@ internal sealed partial class Applier : IAsyncDisposable
         _snapshotIndex = entry.Index;
         _bytesSinceSnapshot = 0;
     }
+
+    /// <summary>
+    /// Gets how far the log has grown since the last snapshot, for the limit on a held one: the
+    /// payload bytes, plus <see cref="LogEntrySize.Overhead"/> for each entry past the entry
+    /// threshold, so that many tiny entries reach the limit too.
+    /// </summary>
+    private long HeldLogBytes(long index, SnapshotPolicy policy) =>
+        _bytesSinceSnapshot + (Math.Max(0, index - _snapshotIndex - policy.ThresholdEntries) * LogEntrySize.Overhead);
 
     [LoggerMessage(EventId = 2106, Level = LogLevel.Critical, Message = "The applier stopped after applying up to index {Index}: the state machine no longer follows the log.")]
     private static partial void LogLoopFailed(ILogger logger, Exception exception, long index);
@@ -504,6 +515,12 @@ internal sealed partial class Applier : IAsyncDisposable
 /// <param name="SessionTimeout">The client session timeout, for sessions read from a snapshot.</param>
 /// <param name="Configuration">The cluster configuration as of the index the applier starts at; the applier follows the configuration entries it applies from there.</param>
 /// <param name="DurableLogIndex">The highest index the node's log has stored durably.</param>
+/// <param name="Held">
+/// Whether a snapshot that is due should wait, because the node is sending the last one. It waits
+/// at most until the payload bytes applied since the last snapshot, with an allowance for each entry
+/// past <paramref name="ThresholdEntries"/>, reach <paramref name="ThresholdBytes"/> plus the size of that snapshot: a follower that gets the
+/// snapshot more slowly than the log grows by as much could not catch up with the log either.
+/// </param>
 /// <param name="Stored">Called after a snapshot is stored, from the applier loop.</param>
 internal sealed record SnapshotPolicy(
     SnapshotStore Store,
@@ -512,6 +529,7 @@ internal sealed record SnapshotPolicy(
     TimeSpan SessionTimeout,
     ClusterConfiguration Configuration,
     Func<long> DurableLogIndex,
+    Func<bool> Held,
     Action<SnapshotMetadata> Stored);
 
 /// <summary>

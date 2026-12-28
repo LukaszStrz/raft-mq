@@ -151,6 +151,14 @@ The engine takes a snapshot after `SnapshotThresholdEntries` entries (10,000) or
 `SnapshotThresholdBytes` payload bytes (64 MiB) since the last one, then drops the log entries the
 snapshot covers.
 
+A leader that is sending its snapshot to a node that joins, or that was away too long, puts the next
+snapshot off until that node has been sent the committed entries after it too. Otherwise the node
+would have to start over with each new snapshot, and might never catch up while the cluster is busy.
+The leader's log is longer than usual meanwhile, within limits: it takes the next snapshot anyway once
+the node makes no progress for 10 seconds, or once the payload bytes since the last snapshot, plus 192
+bytes for each entry past `SnapshotThresholdEntries`, reach `SnapshotThresholdBytes` plus the size of
+that snapshot.
+
 ## Storage
 
 Each node persists its current term, its vote, its log and its latest snapshot. Raft's safety

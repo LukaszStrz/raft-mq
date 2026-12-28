@@ -95,6 +95,9 @@ faster failover, at the cost of more needless elections when the broker is slow.
 | `SnapshotThresholdEntries` | 10,000 | Take a snapshot and compact the log after this many applied entries. |
 | `SnapshotThresholdBytes` | 64 MiB | Take a snapshot and compact the log after this many applied payload bytes. |
 
+A leader puts a snapshot that is due off while it sends its last one to another node, within limits
+(see [The state machine](concepts.md#the-state-machine)).
+
 Large messages delay the heartbeats queued behind them in a node's inbox, so raise the batch and
 chunk sizes with care.
 
